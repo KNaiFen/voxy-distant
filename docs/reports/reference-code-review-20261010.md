@@ -1,274 +1,254 @@
-# Neo Voxy 与 VSS 源码对照：当前值得学习的差异
+# Neo Voxy 和 VSS 有什么值得我们学？从玩游戏的变化说起
 
-审查日期：2026-10-10。目标是找出两份参考项目中，当前 **voxy-distant（Noxy）+ 配套 Voxy** 尚未具备、或只覆盖部分路径的机制，并判断学习价值。本文是静态源码对照，不是性能实测、移植计划或兼容性认证。
+审查日期：2026-10-10。对比对象是我们现在的 **voxy-distant（也叫 Noxy）+ 配套 Voxy**，以及 `.codex-research` 里的 Neo Voxy 和 VSS Forge。
 
-## 1. 结论与优先级
+这份报告主要回答：**如果我们学会了这些功能，你玩游戏时能多看见什么，画面会变好在哪里，会不会更卡，又有什么限制。** 后面的建议只是研究方向，本次没有把这些功能加进项目。效果根据代码判断，尚未用同一台电脑、同一个存档实际对照，不能承诺具体涨多少帧。
 
-最值得先研究的是 **Forge 模型烘焙兼容、普通请求的已有区块 NBT 读取、客户端模型上传预算**。它们能改善当前产品的画面正确性和工作负载，且不需要先引入新的远景系统。群系混色、树叶模式也是适合配套 Voxy 的增量改进。
+## 先看哪些变化最有感觉
 
-VSS 的世界生成预测，以及 Neo Voxy 的动态结构与特殊模型远景，是更大的产品方向；有独特价值，但需要新的数据、生命周期或渲染通道，不宜作为零碎优化混入现有传输链路。
+| 你玩游戏时想要的变化 | 可以学谁 | 我们现在的情况 | 好处和代价 |
+| --- | --- | --- | --- |
+| 站在山上，看到远处的 Create 火车、旋转构件和轨道 | Neo Voxy | 远景主要是地形，没有这些对象的专门显示功能 | 世界更有生气；要额外记录形状和位置，单人和多人支持不一样 |
+| 远处的精细装饰、小方块建筑、电线别糊成普通方块 | Neo Voxy 的 1.21.1 主线 | 远景数据不足以保留这些特殊形状 | 建筑更像近处看到的样子；更吃显卡和内存，需要逐个模组适配 |
+| 朋友走出普通实体显示范围后，我仍能看见他 | VSS | 没有远处玩家和载具同步 | 多人世界更有活动感；远处动作更新较慢，也要额外传数据 |
+| Xaero 世界地图显示服务器提供的远处地形 | VSS | 远景数据只交给 Voxy，没有写入地图 | 不必亲自走遍每个角落才填地图；占地图存储和处理时间 |
+| 刚进服务器，远处还没下载完就先看到山和地平线 | VSS | 要等真实地形数据或已有缓存 | 减少空白；先看到的是估算地形，可能和真实世界不一样 |
+| 用望远镜看远山时，优先补清楚正在看的地方 | VSS 的预测系统 | 请求远景不根据望远镜目标调整 | 放大后有机会更清楚；增加计算或下载量，需遵守服务器的精度限制 |
+| 冬天远山也积雪、结冰，换季后能更新 | Neo Voxy 的 1.21.1 主线 | 没有节气模组的专门适配 | 近处和远处季节更一致；换季时要重新处理画面 |
+| 整合包里的草、树叶、特殊方块在远处少出颜色或透明错误 | Neo Voxy | 这部分处理更简单 | 提高画面正确性；要针对模组和资源包验证 |
+| 远处树冠能选“更好看”或“更省性能” | Neo Voxy | 当前主要把树叶当实心处理 | 树叶更自然或更省事；好看档通常要多画一些内容 |
+| 沼泽和普通河水交界别突然换一大块颜色 | Neo Voxy | 有不同群系的水色，没有邻近颜色的平滑过渡 | 水色更柔和；生成远景画面时多做一些计算 |
+| 飞行、探索新区域时少突然顿一下 | Neo Voxy | 一部分模型处理会连续做完 | 可以把工作分摊到多帧；远景细节可能稍晚补齐 |
+| 老服务器已有存档，没先导入也能逐步显示远处旧地形 | VSS | 已有导入和后台读取，但普通请求还没充分用上 | 少折腾、少打扰正常游戏；仍然需要磁盘读取和传输 |
+| 停下来赏景时，电脑少做重复工作 | Neo Voxy 的 1.21.1 主线 | 仍会重复进行部分画面计算 | 有机会降低负担；移动时帮助有限，光影下限制更多 |
+| 同样的远景距离，少占一些内存 | Neo Voxy 的 1.21.1 主线 | 空白或完全相同的区域也会准备完整数据数组 | 可能减轻内存压力；不是所有地形都能省，也不保证提高帧率 |
 
-优先级表示对当前项目的适用性，不表示参考项目已经比我们更快或更稳定。
+这里的“1.21.1 主线”表示功能来自 Neo Voxy 的另一个版本，**不能认为它的 1.20.1 Forge 版也已经具备**。我们目前是 1.20.1 Forge，需要重新适配。
 
-| 编号 | 值得学习的点 | 当前差距 | 主要落点 | 建议 |
-| --- | --- | --- | --- | --- |
-| N1 | Forge 模型层、透明纹理与颜色处理 | 配套 Voxy 仍走较简单的模型烘焙路径 | Voxy | 优先研究，先复现具体模型问题 |
-| V1 | 普通请求直接异步读取已有区块 NBT | 已有导入/后台刷新，普通缓存未命中请求仍走活区块路径 | Noxy | 优先研究，复用现有转换器 |
-| N2 | 按帧率和积压调整模型上传预算 | Voxy 的预算参数未传到上传循环，循环排空队列 | Voxy | 优先研究；参考循环存在取出后丢失结果的风险 |
-| N3 | 树叶三档与交叉植物模型识别 | Voxy 强制树叶为实心，未见对应植物识别 | Voxy | 画质增量，需资源包回归 |
-| N4 | 网格阶段的群系混色调色板 | 已有单群系 tint，未有邻域混色 | Voxy | 画质增量，先限水体 |
-| N5 | 静止帧复用命令列表和近景遮罩 | Voxy 每次执行主工作时构建 Hi-Z 并遍历 | Voxy | 有条件研究，涉及 GPU 资源失效 |
-| N6 | uniform 区段的延迟数组分配 | Voxy 每个区段构造即获得完整数组 | Voxy + Noxy 兼容层 | 内存方向，影响面较大 |
-| V2 | 列消费者接口与 Xaero 地图桥接 | 接收路径直接写 Voxy，未有独立地图消费者 | Noxy | 有明确地图需求时做 |
-| N7 | 特殊模型/动态结构独立远景与统一 LOD 判据 | 当前列数据不携带模型数据、结构形状或姿态 | 两者 | 按实际整合包需求选择一项 |
-| N8 | 季节外观与持久地形数据分离 | 未有季节网格视图 | Voxy | 有节气适配需求时研究 |
-| V3 | 世界生成快照驱动的客户端预测地形 | 当前只有移动预测，没有世界生成预测 | 两者或独立模块 | 独立评估的大功能 |
-| V4 | 预测工作的屏幕误差与望远镜焦点调度 | Voxy 绘制已有屏幕面积判据；Noxy 请求只按距离/移动选择 | Noxy 请求策略 | 借鉴调度原则，不照搬预测四叉树 |
-| V5 | 远处玩家和载具独立同步 | 当前同步对象是地形列 | Noxy 或独立扩展 | 可选产品功能 |
-| N9 | 接通改进后的 compute Hi-Z | Voxy 已有未启用的旧 compute 原型 | Voxy | 第二阶段 GPU 对照实验 |
+## 能多看见什么
 
-## 2. 审查基线与证据边界
+### 1. 能看见远处的 Create 火车，但必须分清它是不是在实时跑
 
-| 对象 | 实际目录 | 基线 |
+**游戏里的变化：** 现在我们主要让远处的山、地面和普通建筑留在画面里。火车和旋转构件是会活动的对象，不会因为地形能显示得很远，就自动跟着显示很远。Neo Voxy 另外记录这些对象的样子和位置，所以能把它们放进远景；轨道也有专门处理。
+
+对于你举的“看远处火车”，答案是：**这是值得学的实际新功能，但“能看见车厢”和“看见车厢一直准确地往前跑”是两件事。**
+
+- **单人世界：** Neo 的 Forge 代码会向内置服务器读取车厢和旋转构件的信息，因此具备在近处对象离开普通显示范围后继续更新远处位置的路径。仍受它能取得哪些对象数据、距离设置和模组适配影响。
+- **多人服务器：** 只有客户端记下以前见过的火车，不足以知道它后来开到哪里。旧记录可能停在最后一次知道的位置。不能把这份 Forge 代码当成“随便进一个多人服务器就能看到远处火车实时运行”。要做到实时显示，服务器也得提供位置更新；Neo 的 1.21.1 主线有这方面的额外通道。
+
+**其他能带来的变化：** 1.21.1 主线还专门处理伪装方块（Copycat）、装饰构件（Domum）、小方块（LittleTiles）和电网（PowerGrid）等模组的外观。远处的小方块建筑、装饰构件和电线可以保留更多形状，而不是只剩粗略轮廓。它支持的是具体适配过的模组，不是所有模组方块都能自动变精细。
+
+**好处：** 山上看铁路、工厂或城市时，远景不再只剩地形。**代价：** 多占显卡和内存，动态位置还需要更新；做不好会看到旧车厢、重复显示，或近处和远处切换时突然消失。我们的数据目前不包含这些活动对象和特殊形状，属于需要单独做的新功能。最适合从“Create 火车”这一项开始，不必一次把所有联动都搬过来。
+
+### 2. 朋友和载具走远后，仍能在远景里看见
+
+**游戏里的变化：** 比如朋友沿着铁路跑到远处，已经超过原版通常显示玩家的范围，你还能看到他的简化形象和位置。VSS 有单独传送远处玩家、装备和载具状态的功能。我们现在没有。
+
+**好处：** 多人世界不再是“地形很远，人物一走远就没了”。站在高处观察朋友的活动会更直观。
+
+**代价和限制：** 远处信息不是每个游戏刻都更新，动作可能不如近处流畅。还会多用服务器处理时间和带宽。显示出来不等于把远处玩家变成可以正常交互的近处实体，也不代表所有模组载具都支持。朋友进入近处范围后，需要顺利换回原版显示，避免画出两个同样的人。
+
+### 3. Xaero 世界地图也能用上远景数据
+
+**游戏里的变化：** 开地图时，服务器已经提供的远处地形也能被画进去，不必只靠你亲自走近、让普通区块加载来逐块填图。VSS 能把收到的地形交给 Xaero 世界地图，甚至可以只用地图、不装 Voxy。
+
+**好处：** 规划铁路、挑选路线、了解服务器已有地形更方便。一份远景数据除了供你看风景，还能供地图使用。
+
+**代价和限制：** 地图要多做处理，也会保存更多内容。它画的是服务器提供的数据，不会凭空显示任何地方。我们现在会把很远的地形简化后再传，简化地形不能直接还原成精确地图；如果要做，得决定是多下载完整信息，还是接受粗略地图。还有 Xaero 版本适配成本。这是一个有明确玩法用途的功能，不是单纯加一个接口就结束。
+
+### 4. 真实地形没下载完，先显示一个“估算版地平线”
+
+**游戏里的变化：** 刚进服务器或飞到没看过的地方，远处数据还没传完，VSS 可以先根据服务器提供的世界种子和生成设置，在你的电脑上估算山脉、水面及部分地表内容。你先看到一个大致地平线，随后再由真实数据替换。
+
+**好处：** 网速慢、第一次进入世界、已有缓存少的时候，远处不必一直空着。这是 VSS 很独特的方向。我们当前的“移动预测”只是提前猜测你会往哪里走、早点请求真实地形，**不会自己猜出山长什么样**。
+
+**坏处：** 先显示的地形可能有偏差。你造的房子、挖掉的山不会自然出现在估算中；某些模组生成的地形也可能不一致。真实数据来了之后，画面可能发生变化。它还会占用你电脑的计算资源和存储，服务器也要愿意提供种子与生成信息。
+
+**是否值得做：** 适合“先有大致风景，再慢慢变准确”的目标；如果重点是准确显示服务器的建筑和玩家改动，它不能代替真实远景。实现规模大，建议单独评估，别和普通传输优化混在一起。
+
+### 5. 用望远镜看哪里，就优先把哪里补清楚
+
+**游戏里的变化：** 你用望远镜看一座远山，或者远处的一片树林，系统优先给这个小区域增加细节，不必把周围整圈都提到同样质量。VSS 的预测系统有这类按观看目标安排工作的做法。
+
+**好处：** 比较适合放大观察和摄影。相比一口气提高全部远景质量，资源可以用在你正在看的地方。
+
+**代价和限制：** 频繁转动镜头会让系统不断换目标；更细的地形需要更多计算或下载。我们现在并不是完全不会根据画面选择显示精度，但下载请求没有专门照顾望远镜目标。服务器还限制各个距离能给多细的数据，所以只改客户端、加一个“望远镜优先”开关，并不能突破服务器给出的精度。这个思路可学，实际效果需要两边配合。
+
+### 6. 冬天的远山也能变白，换季时跟着更新
+
+**游戏里的变化：** 安装节气模组后，近处已经是冬季积雪，远山也能按相应规则显示雪和结冰效果。季节改变后，远景外观能刷新，而不是一直保留先前看到的样子。Neo 的 1.21.1 主线有专门适配，我们没有。
+
+**好处：** 同一片风景的近处和远处更一致，季节变化更完整。值得学习的一点是：可以从原来的地形记录重新画季节外观，不必每换季就把整个世界重新下载一遍。
+
+**代价和限制：** 换季时仍要重新处理一部分画面，可能出现一段时间的更新过程。积雪条件、天空光和边界要处理对；这里说的是适配节气模组，不是给所有天气模组自动提供支持。只有确实要照顾这个模组时才值得做。
+
+## 画面能好看在哪里
+
+### 7. 整合包里的特殊方块、草和透明贴图，远处少出错
+
+**游戏里的变化：** 一些模组方块在近处看着正常，转成远景后可能颜色不对、草变成黑色方片，或者某些面没显示出来。Neo 的 Forge 版针对模型的显示方式、贴图透明部分和颜色增加了处理，代码中还专门照顾了群峦传说（TFC）的草。
+
+**好处：** 这是让远景更像原物体的改进。比如你玩含 TFC 或特殊植物贴图的整合包，收益可能比单纯把视距加远更明显。
+
+**代价和限制：** 要逐个模组、资源包验证。我们当前的处理更简单，但本次没有实机证明上述每种错误都能在我们这里出现；如果你的整合包一直显示正常，这项收益可能不明显。它也不能解决所有伪装方块和精细模型，后者可能需要第 1 项那样的专门支持。
+
+### 8. 树叶和草能更自然，也能给性能留一个省事档
+
+**游戏里的变化：** 我们当前主要把远处树叶按实心处理。Neo 的 Forge 版提供三档：偏性能、折中、偏质量。质量方向保留更多透明纹理，远处树冠有机会少一些厚重的“实心块”感觉；它还识别一类交叉形状的草花，改善远处的形状表现。
+
+**好处：** 喜欢看森林的人可以选更自然的树冠，电脑吃力的人可以选省性能的处理。
+
+**代价和限制：** 保留更多树叶细节通常意味着多画一些内容，密林里可能更吃显卡。远景本身仍然会简化，不能承诺每片叶子都像近处。资源包、树种和草的模型不同，也会影响效果。适合先做两档可对照的效果，再决定是否需要第三档。
+
+### 9. 河水跨过不同群系时，颜色过渡更柔和
+
+**游戏里的变化：** 河流从普通群系进入沼泽，水色本来就会变。我们已经有不同群系的颜色，但远处的交界可能是一块颜色突然接上另一块。Neo 的 Forge 版会把附近的颜色混合，让过渡更平滑；默认主要照顾水，也可以扩大到草地。
+
+**好处：** 航拍、海岸和长河的远景更自然，不那么像拼接的色块。
+
+**代价和限制：** 生成远景画面时需要多算一些颜色。相邻区域还没准备好时，过渡也可能暂时不完整。它改善颜色，不会增加建筑细节或扩大视距。建议先只做水，收益容易观察，也比较好控制成本。
+
+## 哪些东西有机会让游戏更顺
+
+下面几项主要改善卡顿、计算负担或内存，**不会让你多看见一种新物体**。本次没有测量实际提升，因此不能把“少做工作”直接写成“帧率一定更高”。
+
+### 10. 把一口气做完的画面准备工作，分摊到多帧
+
+**游戏里的变化：** 刚进世界、快速飞行、遇到大量新方块种类时，远景需要准备很多模型。Neo 的 Forge 版会根据当前帧率和工作积压，限制每帧做多少。我们现在有一部分模型处理仍会连续做到队列清空。
+
+**好处：** 如果卡顿确实来自这部分工作，有机会少出现突然的一顿，转镜头和飞行更稳。
+
+**代价：** 每帧少做一点，远处的新细节就可能稍晚出现。想更快补齐和想更少卡顿，需要有一个取舍。它不一定提高平均帧率，更可能改善偶尔很长的一帧。
+
+**参考代码也有问题：** 我发现其上传循环可能先拿走下一份结果，随后发现本帧时间用完，却没有把这份结果处理或放回去。学习的是“分摊工作”的思路，不能原样复制这个循环。真做时，既要比较卡顿，也要确认没有模型丢失。
+
+### 11. 服务器已有旧地形，直接读存档来补远景
+
+**游戏里的变化：** 比如一个老服务器的玩家早已探索了很大片区域，后来才装上我们的模组。那些远处地形已经存在硬盘里，但还没进入我们的远景库。VSS 的普通请求可以先读这些已保存的区块，不必先把它们变成正在运行的游戏区块。
+
+**好处：** 新装模组后，可以按玩家需求逐步显示旧地形，减少必须先跑一遍导入的麻烦；关闭“生成新地形”时，也仍然能利用已经存在的存档。读这些地形有机会少打扰服务器正常游戏。
+
+**我们不是完全没有：** 已有手动导入和后台读取。缺的是把这条路充分用于普通玩家请求。因此这一项比从零做火车或地形预测更接近现有项目。
+
+**代价和限制：** 仍然要读磁盘、制作远景、通过网络传给你，不会马上把整张地图填满。硬盘上没有的区域也不能凭空读取。正在被玩家修改的区块必须使用新数据，不能拿旧存档覆盖刚建好的房子。
+
+### 12. 停下来赏景时，复用没变的画面计算
+
+**游戏里的变化：** 你站在原地，镜头也没动，Neo 的 1.21.1 主线可以少做一部分重复计算。
+
+**好处：** 有机会让静止赏景时电脑负担小一点，帧率更稳；如果游戏有帧率上限，也可能表现为较低的使用率，而不是数字继续涨。
+
+**代价和限制：** 飞行和转镜头时帮助有限。不能只判断“玩家没动”就偷懒：这时服务器可能还在送新地形，或者旧远景正在补细节。处理错了会更新迟缓、闪烁或缺块。带光影时条件更复杂，参考代码本身也对部分复用设了限制。我们当前没有这套复用，但应该先在无光影的静止场景里试。
+
+### 13. 空白或完全相同的远景区域，少占内存
+
+**游戏里的变化：** 画面原则上不变，主要是内存占用有机会下降。比如一整片区域都是同样的空气和光照，就记成“这里全一样”，不用为里面每个位置都准备一份数据。Neo 的 1.21.1 主线这么做，我们当前还会准备完整数组。
+
+**好处：** 电脑内存紧张、远景距离较大时，可能减轻内存压力和由此带来的停顿。
+
+**代价和限制：** 地形越复杂，可省的比例越不确定；它不会减少所有数据，更不能直接承诺省一半内存。改动还会碰到读取、更新、保存和退出世界等多处代码。做不好可能损坏远景记录，因此应独立验证。它比增加一个设置开关复杂得多。
+
+### 14. 让显卡更省事地排除被挡住的远景
+
+**游戏里的变化：** 理想情况下你看见的内容相同，显卡用更省事的方法判断哪些远景被挡住，不需要画出来。Neo 的 1.21.1 主线接通并完善了这种计算方式。
+
+**好处：** 如果这部分判断是显卡的主要负担，有机会省一些时间。
+
+**代价和限制：** 不同显卡、驱动、分辨率和光影，效果都可能不同，也可能没有提升。我们的 Voxy 已经有遮挡处理，还留有一份未启用的旧计算版本，所以这里值得学的是完善和接通，不是“别人有遮挡优化，我们没有”。优先级应低于已经明确出现的卡顿或画面问题。
+
+## 还有几项，效果明确，但没必要急着加
+
+| 项目 | 游戏里会有什么变化 | 需要注意什么 |
 | --- | --- | --- |
-| 当前 Noxy | 仓库根目录 | `cbba0d4f76b5342584cee69c59416facb6dbc97c`；版本 0.2.27，协议 17 |
-| 当前配套 Voxy | `.materials/voxy/` | `d3c0db2de8cf7f4a026fbab54abd9b0479a070cb` |
-| Neo Voxy | `.codex-research/neo-voxy-multiversion-20261001/` | `59b103b4949434a8885cb1006687dfb56ab51648` |
-| VSS Forge | `.codex-research/vss-forge-20261001/` | `da9725aecdc1ff99e347116afa0074b56392bccf`；配置/构建目标 1.20.1 Forge |
+| 近处和远处平滑交接 | 飞近一座山时，普通地形和简化远景逐渐切换，减少突然换样子的感觉 | Neo 1.21.1 主线有；过渡带可能有噪点或闪烁，和光影自己的过渡效果叠加也可能出问题 |
+| 世界曲率 | 特别远的地形会向下弯，产生类似地球曲面的地平线观感 | Neo Forge 有；属于审美选项，不是修复地形，也不保证更流畅 |
+| FTB Chunks 强制加载分批处理 | 特定整合包启动或恢复大量强制加载区块时，有机会少一次性卡很久 | VSS 有针对性处理；没有这个场景就未必有用，不应该默认修改其他模组行为 |
+| 按服务器支持情况显示设置 | 服务器不支持远处火车或实体时，相关选项显示不可用，不让你误以为开了就有效 | Neo 主线有细分检查；我们已有基本的服务器支持检查，增加新功能时再补细项即可 |
 
-Noxy 开发指南固定依赖 Voxy `2294097bca526f6a629f7955afdd6d4c45b3cef0`。本地当前 Voxy 在此后有两个构建/发布提交；`git diff 2294097… HEAD -- src/main versions/1.20.1-forge` 无差异，因此本文的生产源码结论也适用于该固定依赖。[编译基线](../development.md#编译依赖)与[当前架构](../architecture.md)可交叉参考。
+## 我觉得哪些最值得做
 
-`.materials/voxy-compat-build/` 的引用同样指向 `2294097…`，但它的 Git alternates 仍引用已不存在的 `E:/Downloads/Code/voxy/.git/objects`，不能正常读取历史。因此最终基线身份和版本差异核对使用完整的 `.materials/voxy/` 仓库，没有修复或改动本地依赖。
+**如果你主要关心“多看见什么”：** 最有感觉的是远处 Create 火车和特殊建筑，其次是远处朋友、Xaero 地图。它们是真正扩展游玩体验的功能。火车要首先定清楚“单人可用”还是“多人实时”，两者成本不同。
 
-Neo Voxy 必须分开看：根 `src/main/` 是 **1.21.1 NeoForge 主线**，`editions/forge-1.20.1-client/` 是单独的 **1.20.1 Forge 客户端实现**，另有 26.1.2 版本。下文标注了能力来源，主线功能不能自动视为 Forge 版已有。VSS README 含 1.21.1/NeoForge 的地形适配说明，本文只据此定位方向，再检查 Forge 快照中的实现；不把 README 的跨版本宣称当作验证结果。
+**如果你主要关心“看起来更好”：** 先处理你正在用的整合包里实际有问题的方块和植物，再考虑树叶档位、水色过渡。这样容易直接看出改进，不必先增加很大的系统。
 
-“未有”指在上述两套当前生产源码、配置、协议及兼容入口中未发现对应实现；“部分已有”会明确指出路径差别。本文未证明任意资源包或模组一定出现故障，也未编译/运行参考项目，不能据源码和测试文件的存在宣布其实机功能通过。
+**如果你主要关心“少卡一点”：** 先研究每帧分摊模型工作，以及普通请求读取旧存档。之后根据实际测量，再选静止复用或省内存。不要一次改好几种优化，否则很难知道哪种有用、哪种带来问题。
 
-## 3. Neo Voxy：渲染器侧的学习点
+**地形预测建议单独考虑。** 它能明显减少刚进世界的空白，但也最容易出现“远处看着有，走近发现不一样”。如果你更重视真实建筑和准确地形，这个取舍未必符合你的习惯。
 
-### N1. Forge 模型烘焙应遵循模型自己的渲染层和颜色语义
+本次也排除了我们已经有的东西：提前照顾移动方向、多人共享下载带宽、地形改动后刷新、记住本地远景、先显示粗略地形再补细节，以及服务器忙时减速。不能把这些再包装成“从别人那里新增的功能”。
 
-**来源：1.20.1 Forge。** [SoftwareModelTextureBakery.bakeBlockModel][n-forge-bakery] 调用模型的 `getRenderTypes(state, random, ModelData.EMPTY)`，再按每个 layer 调用 Forge 的 `getQuads(..., ModelData.EMPTY, modelLayer)`。当前 [SoftwareModelTextureBakery][o-bakery] 使用三参数 `getQuads`，并按传入的单个 layer 分类。对于自行声明渲染层的 Forge 模型，两者会产生实际行为差别；参考代码明确以 TFC 草模型为例。
+## 附录：代码依据与版本范围
 
-[ReuseVertexConsumer][n-forge-vertex] 还处理两类输入：SOLID 模型的 sprite 实际有透明像素时启用 alpha discard；读取顶点 packed color，并在 alpha 字节为零时补为不透明。当前 [顶点捕获][o-vertex] 没有读取 quad 的 packed color，也没有 sprite 透明度探测，因此这里的差异还包含顶点颜色支持；不能直接声称当前实现一定触发“零 alpha 乘法抹掉纹理”的问题。参考 [ModelFactory][n-forge-colour] 通过 `BlockColors.getColor` 入口获取颜色，针对 TFC 草采用其空位置采样语义；当前 [ModelFactory][o-colour] 直接查颜色 provider 表。
+前面可以直接按游戏体验阅读。这里保留代码位置，方便开发时确认结论；“源码中有实现”不等于已经在我们的环境中测试通过。
 
-**值得学什么：** 对 Forge 的模型 API、纹理 alpha 和颜色 provider 分别处理，不用一条“模型都相同”的规则烘焙全部模组方块。先用 TFC 草、带透明纹理的 SOLID 植物、零 alpha 顶点模型和普通方块建立视觉对照，再决定采用哪些规则。
+| 对象 | 代码基线 |
+| --- | --- |
+| 我们的 Noxy | `cbba0d4f76b5342584cee69c59416facb6dbc97c`，0.2.27，协议 17 |
+| 配套 Voxy | `.materials/voxy/`，`d3c0db2de8cf7f4a026fbab54abd9b0479a070cb` |
+| Neo Voxy | `59b103b4949434a8885cb1006687dfb56ab51648`；根源码是 1.21.1 主线，Forge 版在 `editions/forge-1.20.1-client/` |
+| VSS Forge | `da9725aecdc1ff99e347116afa0074b56392bccf`，构建目标是 1.20.1 Forge |
 
-**边界：** 参考代码仍使用 `ModelData.EMPTY`，不能据此声称支持依赖 BlockEntity/ModelData 的所有伪装方块。其 `catch (Throwable ignored)` 等兜底也不应照搬；某个模组需要真实世界上下文时，应有具体适配或明确诊断。该点主要属于 Voxy 模型烘焙，Noxy 的网络协议无需因此改变。
+[开发指南](../development.md#编译依赖)固定依赖的 Voxy 是 `2294097…`；它与上述当前 Voxy 的生产源码无差异。`.materials/voxy-compat-build/` 的 Git 历史依赖旧路径，无法正常读取，因此版本核对使用完整的 `.materials/voxy/`。VSS README 混有其他游戏版本的说明，本报告按 Forge 快照的代码判断，没有据此承诺所有地形模组兼容。
 
-### N2. 模型上传预算需要真正到达上传循环
-
-**来源：1.20.1 Forge。** [VoxyRenderSystem][n-forge-budget] 根据 FPS 和 `renderGen.getTaskCount()` 选择预算，五档压力对应低 FPS、繁忙、空闲三组纳秒值，并联动顶层节点处理速率。[ModelBakerySubsystem.tick][n-forge-subsystem] 将预算传给 `ModelFactory.processUploads(totalBudget)`。当前 [ModelBakerySubsystem.tick][o-subsystem] 虽然接收 `totalBudget`，却调用无参数的 `processUploads()`；当前 [上传循环][o-uploads] 持续取出结果直到队列为空。
-
-**价值：** 冷缓存、刚进入大量新方块种类的整合包、快速移动等场景下，限制主渲染线程每帧处理量，让模型追赶速度和帧时间有可调取舍。Noxy 已有后台接收节奏和服务器负载控制，但它们不等于 Voxy 的渲染线程上传预算。
-
-**不能原样复制的细节：** 参考 [processUploads][n-forge-uploads] 在上传/释放当前结果后，先 `poll()` 下一项，再在循环条件中检查 deadline。如果此时预算到期，下一项已经离开队列，却没有被上传、释放或重新入队。源码足以确认这条分支的所有权缺口；本文未运行参考项目测量其发生频率。借鉴预算机制时，应保证“只有确定本轮处理才取出结果”，或保留未处理结果，不能沿用该循环。
-
-**验证标准：** 同一冷缓存路线比较帧时间 P95/P99、最长帧和模型追赶时间；同时证明全部入队结果最终处理、资源释放数量一致。每次至少处理一项意味着预算是软上限，不能把配置纳秒数写成严格的帧耗时保证。
-
-### N3. 树叶质量模式与交叉植物识别
-
-**来源：1.20.1 Forge。** [VoxyConfig][n-forge-config] 提供 FAST/BALANCED/QUALITY。参考 [烘焙入口][n-forge-bakery] 仅 FAST 强制树叶为实心；[ModelFactory][n-forge-leaf] 给 BALANCED 设置同类面剔除与专用模型标记。当前 [Voxy 的树叶处理][o-leaf] 直接将树叶 layer 改成 SOLID，当前烘焙还对树叶直接传 `forceSolid=true`。
-
-参考烘焙通过无方向面、两组对角面和面中心位置识别居中的交叉植物，再由 [ModelFactory][n-forge-cross] 将侧面深度固定到中间位置。这是针对植物形状的模型表达改进，区别于增加采样距离或多传一层体素。
-
-**价值与取舍：** 树冠在透明度、内部面数量和远处观感之间提供明确选择；植物避免被统一盒状深度表现破坏。提高质量可能增加 overdraw、面数和烘焙成本，不能默认质量档一定更快。
-
-**最小落地：** 先改 FAST 与保留透明纹理两条路径，再评估是否需要 BALANCED；植物识别单独做视觉回归。无需新增 Noxy 传输层级。验证树叶资源包、稀疏树冠、交叉草花、藤蔓和含透明像素的非植物，防止误判。
-
-### N4. 群系混色在网格阶段完成，持久体素保持原群系身份
-
-**来源：1.20.1 Forge。** [RenderDataFactory.applyBiomeBlend][n-forge-blend] 对目标体素读取 X/Z 邻域群系，计算模型颜色平均值；默认只处理水，可选水与草。结果由 [BiomeBlendPalette][n-forge-palette] 量化、去重，上传到有限的 GPU 调色板，并用 quad 位字段标识混色索引。
-
-当前 Voxy 已有群系颜色表，Noxy [LodColumn][d-column] 也传递群系编号，但“有群系颜色”不等于“有群系边界的邻域混色”。上述混色器和调色板在当前配套源码中未有。
-
-**价值：** 水色交界可以更柔和，保持现有列和磁盘数据格式。代价在网格生成、调色板容量和着色器表达上，不在网络传输本身。
-
-**边界：** 参考实现对区段外只读取已准备的侧面切片；缺失样本使用中心群系，不能称为任意半径的完整跨区段混色。半径按 LOD 体素计算，不应直接当作原版方块半径。建议先只做水体，验证区段边界、不同 LOD、调色板饱和与资源重载，再考虑草/树叶。
-
-### N5. 静止画面可复用，但失效条件必须覆盖资源变化
-
-**来源：1.21.1 主线；不是 Forge 版现成能力。** [AbstractRenderPipeline.innerPrimaryWork][n-hold] 将相机、MVP、viewport、分辨率、细分值与近景距离和“上次真正构建”比较，最多连续复用有限帧。仍然处理后台几何结果；只要 `nodeManager.tick()` 消费了结果就强制重建，因为移动/释放 geometry arena 会使旧命令中的 baseVertex 失效。
-
-[ChunkBoundRenderer][n-mask] 对近景遮罩另设 content generation、相机、MVP、距离和 valid 标记；有光影管线时关闭该复用，避免 TAA jitter 与遮罩不一致。失败原因和复用次数可观测。当前 [Voxy 主工作][o-pipeline] 每次运行时构建 Hi-Z、tick 节点并遍历，未有这一组开关和失效记录。
-
-**值得学什么：** 缓存键覆盖实际输入，且资源变动有硬失效路径；不能只看“玩家没有移动”。对 Noxy 尤其需要测试静止时仍持续收到列、精度补齐、节点合并和旧网格淘汰。
-
-**取舍：** 遮挡变化可能延迟到强制重建帧；复用次数上限不是正确性的替代物。移植必须逐个核对我们已有的网格 generation 和父子替换补丁。[NodeCollapseMixin][d-node] 的正确性保证不能因跳过 traversal/cleaner 而失效。建议先测无光影静止帧，不同时引入两种复用。
-
-### N6. uniform 区段避免立即分配 256 KiB 数组
-
-**来源：1.21.1 主线。** [WorldSection][n-uniform] 用 `data == null` 表示全区段同一 mapping，保留 `uniformValue`，单体素读取不 materialize，需要密集数组访问时才创建并填充数组。[SaveLoadSystem3][n-uniform-io] 在调色板只有一项时保留 uniform，序列化保持原格式，避免仅为了保存就展开数组。数组池上限也能配置，缩小时主动 trim。
-
-当前 [WorldSection][o-section] 构造时立即从池中取数组或分配 `32×32×32` 个 long，即每个约 256 KiB；池固定最多 400 个，已有池化，不是没有内存复用。新的差异是 **全同值区段不必拥有完整数组** 和 **可调整并实际收缩的池上限**。
-
-**价值：** 空气/同光照区段和高层同值 LOD 可能显著减少常驻堆；收益取决于真实数据分布，本文没有量化比例。空气的光照 mapping 仍须保存，不能一律写零。
-
-**影响面：** updater、网格读取、邻区读取、保存加载和释放语义都要接受 uniform。Noxy [CoarseLodReceiver][d-receiver] 调用 Voxy 的 insertLevel，兼容层也依赖原数组访问约定；这不是仅改一个字段即可完成的优化。建议独立进行读写/保存/重开/并发释放回归，再叠加传输场景。
-
-### N7. 地形列之外的特殊模型和动态结构远景
-
-**来源分两层：** Forge 版已有 [CreateSnapshotStore][n-create-store] 和 [DistantCreateRenderer][n-create-render]，缓存结构 mesh、局部矩阵、位置、signature 与光照；客户端采集已见结构，内置服务器路径每五 tick 采样旋转构件与车厢信息。轨道由 [TrackLodReplacement][n-track] 和专属模型联动替换。**这不能当作 Forge 专用多人服务器已提供同等实时姿态协议。**
-
-1.21.1 主线进一步具有 Copycat、Domum、LittleTiles、PowerGrid 等专属模型渲染。可学习的关键是 [NativeLodSelection][n-native-lod]：在 CPU 使用地形区段的投影面积判据，跨区段模型采用覆盖范围中最细层级，避免每帧读回 GPU 列表。[DistantMeshLod][n-mesh-lod] 仅保留确实显著减少索引量的粗级别，并对细长物体按宽高共同判断 subpixel，避免轨道/电线因面积小而消失。[SectionHandoff][n-handoff] 依据本帧参与近景绘制的区段交接；动态结构的 [LiveHandoffState][n-live] 在重新接管前等待稳定。
-
-当前 Noxy [LodColumn][d-column] 只包含 BlockState、群系、光照及各级体素，未携带 BlockEntity 模型数据、微型几何、结构形状或连续姿态。普通 terrain LOD 不能自然表达这些对象。
-
-**值得学什么：** 将形状缓存和位置更新分开，保持专属网格与地形使用一致的细分/交接依据；先选一个确有需求的模组做闭环。它需要额外 CPU/GPU/磁盘预算和删除/卸载规则，不建议一开始引入全部联动框架。
-
-### N8. 季节外观通过临时网格视图应用
-
-**来源：1.21.1 主线。** [SeasonalLod][n-season] 把第三方模组类型放在可选实现后面；[SeasonalMeshView][n-season-view] 对缓存中的原 mapping 作判定，只有发生替换才复制本次输入数组，同时对邻面作同样替换，保持边界剔除一致。季节变更和资源重载清除判定缓存。
-
-当前未有节气专用网格视图。独特价值是 **将可变的显示状态与地形存储分开**：季节改变不必把全库当作玩家修改来重新传输或污染真实列版本。可以借鉴到其他由客户端规则决定的外观变化。
-
-**边界：** 这里肯定的是 `substituteSection` 的临时视图机制，不代表参考项目所有季节刷新代码都完全不改持久数据。适配仍需考虑季节数据来源、邻区未知、天空光、旧缓存和刷新量；没有节气需求时不必为其先创建抽象。
-
-### N9. compute Hi-Z 的差异是完善与接通，不是从零发明
-
-**来源：1.21.1 主线。** [HiZBuffer2][n-hiz] 使用 shared memory，一次 dispatch 最多输出六层，处理纹理尺寸、RenderProperties、barrier、失败诊断和 draw-chain 回退。[Viewport][n-viewport] 实际按实验开关选择后端。
-
-当前配套 Voxy **已经有**旧 [HiZBuffer2][o-hiz] compute 原型，但 [Viewport][o-viewport] 的选择仍是 `HiZBuffer`，compute 声明被注释。不能把“有 Hi-Z / 有 compute 文件”算作 Neo 独有；值得学习的是接入完整管线、减少 dispatch 并明确兼容边界。
-
-建议在已有帧时间测量确定 Hi-Z 占比后再做。GPU/驱动差异、正反深度、分辨率和光影都会改变结果；必须比较总 GPU 时间与画面正确性，不能以 dispatch 数下降直接推导 FPS 上升。
-
-## 4. VSS Forge：数据与新用途的学习点
-
-### V1. 普通缓存未命中也能读取已保存区块，而不先装入活世界
-
-[ColumnStorageReadPipeline][v-nbt] 的存储读取顺序包含有效的内存/持久列缓存、已有区块 NBT、活区块及允许时的生成。具体是否尝试 NBT 受 `enableChunkNbtColumnSync`、生成许可和 cacheProbe 控制，不能概括为所有请求都必定先读 NBT。[startNbtRead][v-nbt-read] 通过 Minecraft `chunkMap.read(ChunkPos)` 异步读取，再到工作通道序列化；用生命周期、维度和列位置合并同列读取，并设置并发/等待入口。
-
-我们不是没有 NBT 转换：[RegionNbtImporter][d-importer] 和 [submitSavedChunk][d-saved] 已用于导入和后台缺失/脏列处理。但 [RemoteServer.processWork][d-work] 的普通需求路径，在 LOD 缓存未命中且区块未载入时，会受 `SERVER_GENERATE` 限制，或申请 ticket 等待载入/生成；后台 saved-chunk 分支只在 `backgroundKind != 0` 且无 demands 时走。已保存但未载入的 region 不因此成为普通请求的独立数据来源。
-
-**实际价值：** 服务器已有大面积存档、但 Noxy 库还未建立时，允许查询已有地形而不增加活区块/光照/ticking 负担；关闭生成时仍可读取已经保存的区块。也能减少必须先全量导入的使用门槛。
-
-**最小落地：** 在普通缓存未命中与活区块路径之间复用现有 NBT→快照→列转换；沿用当前 Work 合并、字节预算和版本校验，无需仿制参考项目所有 coordinator/runtime 类。Minecraft 异步读取入口可避免另开 RegionFile 与游戏写入状态脱节，但其数据版本升级、线程和 light-correct 语义应单独核验。
-
-**成功标准：** 已存盘且未载入的区块能在禁止新生成时返回；未存盘位置保持 unavailable；正在编辑的活区块最终以最新版本为准；多个玩家同列合并工作；取消/关服后不留下 ticket 或延迟写入。此处不能以旧磁盘快照覆盖我们已有的脏列与近景优先保证。
-
-### V2. 一份列数据可同时服务地形渲染和世界地图
-
-[VSSApi][v-api] 提供列消费者、带处理结果的消费者与会话查询；[VSSClientNetworking][v-dispatch] 在确认请求仍有效后分发，接收成功再记录真实覆盖。[XaeroMapCompat][v-xaero] 注册消费者，因此可以在没有 Voxy 的安装中使用地图用途。
-
-桥接有具体值得学习的工作划分：[XaeroTileExtractor][v-tile] 在解码侧计算地表、群系、光照与透明覆盖层；主线程在 Xaero 的写入约束下提交。latest-wins 队列同时限制数量和估算字节，主线程有时间预算，高低水位控制接收，地图纹理更新按区域合并。全空气列也生成空地图块，用于擦除旧地形。
-
-当前 [RemoteClient.fragment][d-apply] 直接解码 LodColumn 并调用 `CoarseLodReceiver.receive`；[会话建立][d-session] 需要 Voxy engine，未有外部列消费者或地图桥接。不能仅因有公共 `receive` 方法就称为稳定消费 API。
-
-**取舍：** VSS 的 `VoxelColumnData` 是真实 `LevelChunkSection` 加光照；我们可只发送 L1～L4，粗体素不能还原 Xaero 的逐方块地表语义。若有地图需求，应先明确只消费 L0、独立表面摘要、还是接受近似地图，不能把粗列伪造为完整区块。
-
-**最小落地：** 先做一个真实地图消费者，再抽取必要接口。明确回调线程、数组所有权、会话/版本以及失败是否影响地形；可选地图失败不应触发整圈重新下载。参考反射桥接覆盖面很大，需逐版本适配，不能照搬其所有 catch/静默 no-op 作为通用标准。
-
-### V3. 种子加实际生成快照，在客户端先构建近似地平线
-
-这是 VSS 最独特、也最昂贵的方向。它和我们的 MovementPrediction 不同：后者预测玩家将去哪里，仍请求服务端真实列；VSS 预测的是地形本身。
-
-[WorldgenProfileBuilder][v-profile] 发送种子、维度高度、生成器编码及相关注册表快照，并建立 fingerprint；[ClientWorldgenProfileDecoder][v-decoder] 重建 Java 生成上下文，检查是否有可复现数据，再选择采样后端。[RustTerrainSampler][v-rust] 具备 JNI 原生核心、批量缓冲和明确算法身份，失败时保留 Java 路径；本快照内确实包含多个平台的原生资源，但本文没有验证其 ABI 或输出。
-
-它不是“同步种子后调用原版生成器”这么简单。模组注册表、密度函数、群系路由、feature 与结构模板都会改变结果。缓存 [PredictionCacheStorage][v-predict-cache] 将世界身份、profile fingerprint、生成器数据、采样器/算法及选项纳入隔离范围，避免生成快照变了还复用旧预测。
-
-真实列到来后，[分发入口][v-dispatch] 通知 `onExactColumn`；[PredictionExactCoverageMask][v-exact] 将真实覆盖快照与帧深度配对，抑制预测重叠。这种 **预测/真实数据来源隔离与交接** 比“多算几列”更值得学习。我们目前没有 worldgen profile 协议、采样后端、独立预测网格或预测缓存；现有 CoverageStore 证明的是真实接收精度，不能直接记录预测为已完成。
-
-**适用场景：** 冷缓存或低带宽下尽早显示未知地平线；允许一定近似，且服务器愿意发送种子/生成信息。预测不包含玩家修改，也不能据 README 推导任意 Forge 整合包都准确。
-
-**建议：** 作为独立功能评估。若需要试验，先只做一个受支持维度的粗地形，预测层与真实 Voxy 库完全分离，验证真实列替换、开关/断线/切维度、生成参数变化和失败停用，再讨论 Rust、植被与建筑。不能把大型预测系统作为当前传输优化的前置依赖。
-
-### V4. 屏幕误差可以影响“要做什么工作”，而不仅是“画什么”
-
-[PredictionLodPlanner][v-planner] 先保留有界径向骨架，再优先细分屏幕误差最大的 tile；替换父节点前保证可见子节点都能放进预算。还限制遍历展开数，而不仅限制返回列表长度。[VssLodFocus][v-focus] 为望远镜目标提供焦点放大并稳定小幅变化；[PredictionTransitionPlan][v-transition] 平衡相邻层级，且子网格未齐时继续保留父覆盖。
-
-当前 Voxy 的 [screenspace.glsl][o-screenspace] 已有投影面积、Hi-Z 与 TAA 相关处理。因此“屏幕空间 LOD”本身不是当前缺失；差距在 Noxy 的 **网络/生成需求选择**：[DistanceBands][d-bands] 与 RequestShape 由水平距离、玩家位置和移动趋势决定，不携带 FOV、屏幕分辨率或望远镜目标。
-
-**可借鉴的有限方向：** 放大观看远处时，对焦点范围提前请求更细真实列；传输预算紧张时优先改善画面中的显著区域，同时保留基础覆盖。服务器仍拥有允许的距离/层级边界。当前 [请求层级选择][d-request-level] 使用 `Math.max(want.desired(), bands.select(...))`，更小的层级值不能突破服务器距离档位；因此仅增加客户端焦点参数不会自动获得更细数据，需先明确服务端许可或只调整现有合法请求的顺序。
-
-**成本：** 镜头转动可能造成请求抖动与重复工作；需要稳定焦点、老化公平性和近景优先。Voxy 是三维八叉树，VSS 预测是独立地表 tile 四叉树，不能直接复制其叶节点布局。我们已有 [NodeCollapseMixin][d-node] 保留替换网格的机制，“等网格真正就绪再交接”属于已有原则，应保留而不是重新发明。
-
-### V5. 远处玩家与载具用单独低频状态通道
-
-[FarPlayerBroadcaster][v-far] 按维度/空间桶筛选同世界内的玩家，以可配置 tick 间隔发送位置、姿态、装备、模型部件和载具；[FarVehicleSyncPolicy][v-vehicle] 将载具初始化信息与频繁姿态更新分开，并对完整数据刷新设置间隔。[FarPlayerClientRenderer][v-far-client] 处理客户端远处替身及已有原版玩家的交接。
-
-当前 Noxy 协议和 Voxy terrain 路径没有远处玩家/载具状态同步。该功能能让多人远景具备活动对象，但不是地形传输算法的优化，也不等于完整远距离实体模拟。
-
-**建议：** 有多人可见性需求时，先支持玩家的位置与基础外观；测原版实体进入/离开跟踪范围、重生、维度变化、载具链和断线清理。装备/Curios/复杂载具是后续独立成本。不要让实体同步挤占真实列接收信用，或让客户端替身参与玩法逻辑。
-
-## 5. 值得记录，但不建议现在扩大范围的点
-
-| 方向 | 已核对的参考机制 | 当前判断 |
+| 对应体验 | 参考代码依据 | 我们的差距或移植时要保留的约束 |
 | --- | --- | --- |
-| 平滑近远交接 | 主线 [LodBoundaryFade][n-fade] 统一距离，着色器在过渡区分配覆盖；水下和脱离玩家的相机有独立处理 | 当前的圆形远景裁剪/粗节点恢复不等于平滑交接。可作为 Voxy 画质选项，需无光影与 Oculus/TAA 视觉对照 |
-| 世界曲率 | Forge [MDICSectionRenderer][n-curve-uniform] 上传曲率参数，[quad_util.glsl][n-curve] 在 GPU 变换远景顶点 | 是视觉功能，收益不在传输性能；需深度/剔除/光影一致性，优先级低 |
-| 可选功能按服务器能力启用 | 主线 [ServerCapabilities][n-capabilities] 分别探测远处实体和列车通道 | 我们已有 Noxy 通道存在性与协议检查。只有增加可选子功能时才需要更细能力位，当前不必另建能力框架 |
-| FTB Chunks 强制加载分摊 | [FTBChunksForceLoadCompat][v-ftb] 对特定模组的加 ticket 操作排队，按 tick 预算执行 | 有特定启动卡顿问题时再复现；修改其他模组 ticket 行为超出普通 LOD 管线，不建议作为通用优化默认引入 |
+| 远处火车、旋转构件、轨道 | Forge 的 [结构记录][n-create-store]、[单人位置读取][n-create-render]、[轨道替换][n-track] | [当前地形数据][d-column] 不包含结构形状和连续姿态；多人实时需要额外服务端信息 |
+| 特殊建筑保留形状 | 主线的 [细节选择][n-native-lod]、[形状简化][n-mesh-lod]、[近远交接][n-handoff] | 专属模型和地形保持一致的细节规则；这几项不是 Forge 版现成能力 |
+| 远处朋友、载具 | [服务端更新][v-far]、[载具信息刷新][v-vehicle]、[客户端显示][v-far-client] | 当前没有这条同步链路，不能当成完整实体模拟 |
+| Xaero 地图 | [地图桥接][v-xaero]、[地图地表提取][v-tile]、[数据分发][v-api] | [当前接收][d-apply] 直接写 Voxy，[会话][d-session] 也需要 Voxy；粗略数据不足以恢复精确地图 |
+| 估算地平线 | [服务器生成信息][v-profile]、[客户端重建][v-decoder]、[原生计算后端][v-rust]、[独立缓存][v-predict-cache]、[真实地形覆盖][v-exact] | [当前移动预测][d-motion] 预测玩家方向；不能把估算地形记成已收到的真实地形 |
+| 望远镜目标优先 | [工作选择][v-planner]、[观看目标][v-focus]、[细节交接][v-transition] | 当前 [下载精度][d-bands] 按距离选择，[服务端限制][d-request-level] 不允许客户端任意提高远处精度 |
+| 季节外观 | 主线的 [季节入口][n-season]、[临时显示替换][n-season-view] | 当前无节气专门适配；这里只确认临时显示机制，不断言参考项目所有刷新都不改存储 |
+| 模组方块颜色与透明度 | Forge 的 [模型读取][n-forge-bakery]、[透明与顶点颜色][n-forge-vertex]、[颜色采样][n-forge-colour] | 对照当前 [模型读取][o-bakery]、[顶点捕获][o-vertex]；参考仍用 `ModelData.EMPTY`，并非所有特殊模型都支持 |
+| 树叶、草花 | Forge 的 [树叶设置][n-forge-config]、[植物形状处理][n-forge-cross] | 当前 [树叶处理][o-leaf] 强制实心；需分别核对资源包 |
+| 水色过渡 | Forge 的 [邻近颜色混合][n-forge-blend]、[颜色表][n-forge-palette] | 当前有单群系颜色，没有此邻域混合；参考跨区域取样也不是完全无缝 |
+| 分摊模型工作 | Forge 的 [预算选择][n-forge-budget]、[上传循环][n-forge-uploads] | 当前 [预算入口][o-subsystem] 没有把参数传到 [上传循环][o-uploads]；参考循环先取下一项再检查时间，有丢失未处理结果的缺口 |
+| 读取旧地形 | VSS 的 [读取链路][v-nbt]、[异步读存档][v-nbt-read] | 当前已有 [导入][d-importer] 和 [后台读取][d-saved]；[普通请求][d-work] 尚未充分复用，最新改动仍须优先 |
+| 静止少做重复工作 | 主线的 [绘制结果复用][n-hold]、[近景遮罩复用][n-mask] | 对照当前 [每次主工作][o-pipeline]；新地形到来、显卡数据变化时必须重新计算，保留 [父子替换保证][d-node] |
+| 省内存 | 主线的 [同值区域表示][n-uniform]、[保存加载][n-uniform-io] | 当前 [区段构造][o-section] 即获得完整数组；需核对 [接收写入][d-receiver] 等依赖 |
+| 显卡遮挡计算 | 主线的 [改进后端][n-hiz]；当前已有 [旧原型][o-hiz]，但 [入口][o-viewport] 未启用 | 不是缺少遮挡处理；仅适合作为经过测量的后端对照 |
+| 平滑交接、世界曲率 | 主线 [过渡距离][n-fade]，Forge [曲率变换][n-curve] | 当前粗节点恢复不等于平滑交接；与光影的深度和画面过渡要配合 |
+| 特定整合包与服务器选项 | VSS 的 [FTB Chunks 处理][v-ftb]、Neo 主线的 [服务器能力检查][n-capabilities] | 只在对应场景有需求时扩展，不必先做通用框架 |
 
-## 6. 已有能力与不应重复学习的部分
+我们已有的带宽轮询见 [发送链路][d-send]，服务器减速与恢复见 [负载控制][d-governor]；整体数据流程见 [架构说明](../architecture.md)。
 
-以下不是当前缺失的独特点。参考项目可以用于细节对照，但没有证据支持整体替换我们的实现。
+另外，Neo 快照的 [许可证][n-license] 标明保留所有权利、禁止再分发；VSS 的 [许可证][v-license] 为 MIT。学习设计和直接复制代码是不同的事，后续引入代码需按来源处理。
 
-| 参考项目常见卖点 | 当前已有证据 | 结论 |
-| --- | --- | --- |
-| 移动预测、前方优先 | [MovementPrediction][d-motion]、RequestShape、PendingRequests | 已有；与 VSS 世界生成预测严格区分 |
-| 多玩家共享带宽与公平轮询 | [RemoteServer.flushSends][d-send]、ByteBudget、玩家并发/内存预算 | 已有；不能把 round-robin 单列为 VSS 独有 |
-| 分片、压缩、线程外解码 | Protocol、ColumnCodec、BatchCodec、[RemoteClient.fragment][d-apply] | 已有；我们还有按接收信用计算内存预留 |
-| 脏列和版本刷新 | RemoteServer 的 block/light dirty、客户端版本和 request ID、[CoarseLodReceiver][d-receiver] | 已有；新功能须服从这些版本边界 |
-| 磁盘存在性、持久索引、避免全库启动扫描 | CoverageStore、RegionDiscovery、LodDatabase；[现有架构](../architecture.md#线程与生命周期) | 已有；“当前内存没有”不意味着磁盘缺失 |
-| 粗覆盖再补细、父子替换不留洞 | 稀疏 L0～L4、CoverageStore mesh generation、[NodeCollapseMixin][d-node] | 已有；VSS 预测交接值得看数据来源隔离，不应重复描述为我们没有父子覆盖 |
-| 服务端负载减速/暂停/恢复 | [LoadGovernor][d-governor]、PriorityState、主线程快照预算 | 已有；区别于 N2 的渲染线程预算 |
-| GUI、配置热应用、诊断、真实客户端验证 | ClientEvents、DistantScreen、ServerConfigScreen、DebugLog、`src/smoke/` 与 `tools/` | 已有；不因参考项目文件更多就判断工程机制更完善 |
-| 多版本构建 | 当前 Voxy 已有 Stonecutter 的 Fabric/Forge/NeoForge 源码布局 | Neo 的多版本目录本身不是独有算法；它的 Forge/主线功能不齐更需要明确维护成本 |
+本轮只重写文档并更新入口，保留原先代码结论，补充玩家能感受到的好处与代价。已检查源码引用、链接和文档格式，没有运行游戏或新增业务测试。没有创建游戏副本、远景缓存、JAR 或录制，没有测试进程和大体积临时产物需要清理。
 
-## 7. 建议研究顺序与验收方式
-
-1. **先复现 N1/N3 的模型差异。** 同存档、资源包、视角与距离对照普通方块、TFC 草、透明 SOLID 植物与树叶。没有目标用户问题时不扩展所有模型适配。
-2. **独立验证 V1。** 复用小型 region 输入，用未载入的已保存区块和真正不存在的区块区分“读取”与“生成”。记录返回正确性、活区块/ticket 数、MSPT 和读取量。
-3. **独立验证 N2。** 优先帧时间尾部和所有上传结果的完整性，其次才看平均 FPS；修正参考循环的结果所有权问题。
-4. **确认瓶颈后再选 N4/N5/N6/N9。** 分别做画质、GPU 时间或堆/GC 测量，不同时修改多个机制，以便归因。
-5. **产品需求决定 V2/N7/N8/V3/V5。** 地图、特定模组远景、季节、预测地形和远处实体各自闭环；不要为尚不存在的消费者或模组先搭通用框架。
-
-研究“值得学习”不代表获得直接复制许可：Neo 快照根与 Forge edition 的 [LICENSE.md][n-license] 写明 “All rights reserved / Do not redistribute”；VSS 的 [LICENSE][v-license] 为 MIT。本文只整理机制与代码定位；若后续引入具体代码，需按相应来源和授权处理。
-
-## 8. 本轮验证与产物
-
-本轮仅修改本文及文档入口，没有修改运行代码。已核对四个仓库的本地版本身份、当前 Voxy 与固定依赖的生产源码差异、各学习点的入口/调用路径，以及当前源码中对应能力是否已有。相对链接、固定提交源码链接对应的本地文件及行号范围、Markdown 空白错误和 Git diff 检查通过。源码链接按本地 Git 对象核验，未联网检查 GitHub 可访问性。
-
-没有运行 Gradle、游戏或参考项目测试；本文不报告性能提升数值。没有创建游戏副本、LOD 库、JAR、原始日志或截图，未启动测试进程，也没有新增需清理的大体积临时产物。仅保留正式 Markdown 对照文档；已有 `.materials/`、`.codex-research/` 与测试基线继续用于开发与对照，未清理用户资料。
-
-<!-- 固定提交链接使报告在参考目录未随仓库分发时仍可定位源码。 -->
-[n-forge-bakery]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/bakery/SoftwareModelTextureBakery.java#L104-L188
-[n-forge-vertex]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/bakery/ReuseVertexConsumer.java#L145-L217
-[n-forge-colour]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L877-L1020
-[n-forge-budget]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/VoxyRenderSystem.java#L403-L415
-[n-forge-subsystem]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/ModelBakerySubsystem.java#L44-L50
-[n-forge-uploads]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L335-L350
-[n-forge-config]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/config/VoxyConfig.java#L26-L78
-[n-forge-leaf]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L425-L427
-[n-forge-cross]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L524-L564
-[n-forge-blend]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/rendering/building/RenderDataFactory.java#L233-L301
-[n-forge-palette]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/BiomeBlendPalette.java#L12-L62
-[n-hold]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/core/AbstractRenderPipeline.java#L294-L365
-[n-mask]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/core/rendering/ChunkBoundRenderer.java#L186-L215
-[n-uniform]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/common/world/WorldSection.java#L41-L164
-[n-uniform-io]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/common/world/SaveLoadSystem3.java#L37-L116
+<!-- 固定提交链接使参考目录未随仓库分发时仍可定位源码。 -->
 [n-create-store]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/compat/create/CreateSnapshotStore.java#L23-L118
 [n-create-render]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/compat/create/DistantCreateRenderer.java#L391-L459
 [n-track]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/compat/distant/TrackLodReplacement.java#L10-L55
 [n-native-lod]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/core/rendering/NativeLodSelection.java#L47-L157
 [n-mesh-lod]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/compat/create/DistantMeshLod.java#L27-L118
 [n-handoff]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/compat/SectionHandoff.java#L9-L38
-[n-live]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/compat/LiveHandoffState.java#L3-L34
 [n-season]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/core/compat/eclipticseasons/SeasonalLod.java#L11-L46
 [n-season-view]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/core/compat/eclipticseasons/SeasonalMeshView.java#L164-L264
+[n-forge-bakery]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/bakery/SoftwareModelTextureBakery.java#L104-L188
+[n-forge-vertex]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/bakery/ReuseVertexConsumer.java#L145-L217
+[n-forge-colour]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L877-L1020
+[n-forge-config]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/config/VoxyConfig.java#L26-L78
+[n-forge-cross]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L524-L564
+[n-forge-blend]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/rendering/building/RenderDataFactory.java#L233-L301
+[n-forge-palette]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/BiomeBlendPalette.java#L12-L62
+[n-forge-budget]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/VoxyRenderSystem.java#L403-L415
+[n-forge-uploads]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L335-L350
+[n-hold]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/core/AbstractRenderPipeline.java#L294-L365
+[n-mask]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/core/rendering/ChunkBoundRenderer.java#L186-L215
+[n-uniform]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/common/world/WorldSection.java#L41-L164
+[n-uniform-io]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/common/world/SaveLoadSystem3.java#L37-L116
 [n-hiz]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/core/rendering/util/HiZBuffer2.java#L27-L153
-[n-viewport]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/core/rendering/Viewport.java#L87-L90
 [n-fade]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/core/rendering/LodBoundaryFade.java#L32-L75
-[n-curve-uniform]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/java/me/cortex/voxy/client/core/rendering/section/backend/mdic/MDICSectionRenderer.java#L176-L177
 [n-curve]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/editions/forge-1.20.1-client/src/main/resources/assets/voxy/shaders/lod/quad_util.glsl#L265-L276
 [n-capabilities]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/src/main/java/me/cortex/voxy/client/ServerCapabilities.java#L11-L33
 [n-license]: https://github.com/NHblock-Johnsnow/neo-voxy-multiversion/blob/59b103b4949434a8885cb1006687dfb56ab51648/LICENSE.md
-[v-nbt]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/networking/server/request/ColumnStorageReadPipeline.java#L215-L301
-[v-nbt-read]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/networking/server/request/ColumnStorageReadPipeline.java#L359-L416
-[v-api]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/api/VSSApi.java#L11-L82
-[v-dispatch]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/networking/client/VSSClientNetworking.java#L322-L349
+[v-far]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/networking/server/broadcast/FarPlayerBroadcaster.java#L60-L179
+[v-vehicle]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/networking/server/broadcast/FarVehicleSyncPolicy.java#L14-L57
+[v-far-client]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/networking/client/FarPlayerClientRenderer.java#L221-L272
 [v-xaero]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/compat/XaeroMapCompat.java#L27-L99
 [v-tile]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/compat/XaeroTileExtractor.java#L29-L135
+[v-api]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/api/VSSApi.java#L11-L82
 [v-profile]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/networking/server/session/WorldgenProfileBuilder.java#L23-L78
 [v-decoder]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/client/prediction/ClientWorldgenProfileDecoder.java#L54-L158
 [v-rust]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/client/prediction/RustTerrainSampler.java#L18-L105
@@ -277,14 +257,12 @@ Neo Voxy 必须分开看：根 `src/main/` 是 **1.21.1 NeoForge 主线**，`edi
 [v-planner]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/client/prediction/PredictionLodPlanner.java#L104-L211
 [v-focus]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/client/prediction/VssLodFocus.java#L3-L38
 [v-transition]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/client/prediction/PredictionTransitionPlan.java#L16-L77
-[v-far]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/networking/server/broadcast/FarPlayerBroadcaster.java#L60-L179
-[v-vehicle]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/networking/server/broadcast/FarVehicleSyncPolicy.java#L14-L57
-[v-far-client]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/networking/client/FarPlayerClientRenderer.java#L221-L272
+[v-nbt]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/networking/server/request/ColumnStorageReadPipeline.java#L215-L301
+[v-nbt-read]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/networking/server/request/ColumnStorageReadPipeline.java#L359-L416
 [v-ftb]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/compat/ftbchunks/FTBChunksForceLoadCompat.java#L31-L103
 [v-license]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/LICENSE
 [o-bakery]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/bakery/SoftwareModelTextureBakery.java#L98-L115
 [o-vertex]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/bakery/ReuseVertexConsumer.java#L136-L147
-[o-colour]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L810-L823
 [o-subsystem]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/ModelBakerySubsystem.java#L44-L50
 [o-uploads]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L327-L341
 [o-leaf]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L288-L290
@@ -292,17 +270,16 @@ Neo Voxy 必须分开看：根 `src/main/` 是 **1.21.1 NeoForge 主线**，`edi
 [o-section]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/common/world/WorldSection.java#L38-L86
 [o-hiz]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/rendering/util/HiZBuffer2.java#L22-L70
 [o-viewport]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/rendering/Viewport.java#L12-L15
-[o-screenspace]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/resources/assets/voxy/shaders/lod/hierarchical/screenspace.glsl#L34-L197
 [d-column]: ../../src/main/java/dev/voxydistant/data/LodColumn.java
-[d-receiver]: ../../src/main/java/dev/voxydistant/compat/CoarseLodReceiver.java
-[d-node]: ../../src/main/java/dev/voxydistant/compat/mixin/NodeCollapseMixin.java
+[d-apply]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/client/RemoteClient.java#L492-L524
+[d-session]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/client/RemoteClient.java#L160-L187
+[d-motion]: ../../src/main/java/dev/voxydistant/movement/MovementPrediction.java
+[d-bands]: ../../src/main/java/dev/voxydistant/config/DistanceBands.java
+[d-request-level]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/server/RemoteServer.java#L712-L726
 [d-importer]: ../../src/main/java/dev/voxydistant/server/RegionNbtImporter.java
 [d-saved]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/server/RemoteServer.java#L644-L673
 [d-work]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/server/RemoteServer.java#L861-L912
-[d-request-level]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/server/RemoteServer.java#L712-L726
-[d-apply]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/client/RemoteClient.java#L492-L524
-[d-session]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/client/RemoteClient.java#L160-L187
-[d-bands]: ../../src/main/java/dev/voxydistant/config/DistanceBands.java
-[d-motion]: ../../src/main/java/dev/voxydistant/movement/MovementPrediction.java
+[d-node]: ../../src/main/java/dev/voxydistant/compat/mixin/NodeCollapseMixin.java
+[d-receiver]: ../../src/main/java/dev/voxydistant/compat/CoarseLodReceiver.java
 [d-send]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/server/RemoteServer.java#L1258-L1324
 [d-governor]: ../../src/main/java/dev/voxydistant/server/LoadGovernor.java
