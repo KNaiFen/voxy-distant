@@ -17,7 +17,7 @@ git checkout 2294097bca526f6a629f7955afdd6d4c45b3cef0
 ./gradlew test build -PvoxyJar=/绝对路径/voxy-0.2.15-beta+1.20.1-legacyforge.jar
 ```
 
-Windows 将 `./gradlew` 换成 `./gradlew.bat`。后续 Gradle 命令同样需要 `-PvoxyJar=...`；也可将该属性放入本机 `~/.gradle/gradle.properties`。未设置时默认读取 `.materials/voxy-compat-build/versions/1.20.1-forge/build/devlibs/` 下的同名 JAR，此本地依赖不随仓库提供。
+Windows 将 `./gradlew` 换成 `./gradlew.bat`。后续 Gradle 命令同样需要 `-PvoxyJar=...`；也可将该属性放入本机 `~/.gradle/gradle.properties`。未设置时默认读取 `.materials/voxy-compat-build/versions/1.20.1-forge/build/devlibs/` 下的同名 JAR，此本地依赖不随仓库提供。该目录当前仅保留项目使用的开发 JAR，不再是源码检出；需要重新构建依赖时使用完整的 `.materials/voxy/`，并按上述固定提交构建。
 
 正式可安装 JAR 位于 `build/libs/`。生产依赖打包包含 RocksDB、Zstd 和 MixinExtras；Voxy 不随 Noxy 打包。当前原生库裁剪目标为 Windows x64 和 Linux x64。
 
@@ -123,3 +123,18 @@ python tools/server-smoke.py --respawn
 | 其余标准 Gradle 输出、开发启动参数及最新测试报告 | 118,407,060 字节 | 复用编译、打包和启动环境；可再生成，需要全量重建时按需清理 |
 
 清理前后，基线、配置、启动参数和最新双包共 1,023 个文件的 SHA-256 一致；精简保留的 72 份证据文件也逐一核验。历史 `live/`、47 个旧集成目录、25 个旧对照/诊断目录和 12 份旧版本包/校验文件已删除。本轮简洁清理结果另记于本地 `.logs/build-cleanup.md`。
+
+### 当前本地参考资料与依赖
+
+2026-10-10 清理 `.materials/`：按文件长度合计从 **3,728,205,017 字节（3.47 GiB）**降至 **598,888,094 字节（571.14 MiB）**，清理释放 **3,129,316,923 字节（2.91 GiB，83.94%）**。删除两套 Voxy 的可再生成构建缓存、Fabric/Flashback 重复产物、旧下载包、重复 Gradle 运行时及压缩包、旧日志分析和启动/缓存测试环境。用户级 Gradle Wrapper 运行时与现有回归基线继续复用。随后用户自行删除不再需要的地形样本 `r.-1.-1.mca`（16,625,664 字节），并同步自己的 Voxy 分支；最终保留 **582,263,103 字节（555.29 MiB）**。
+
+| 路径 | 保留体积 | 用途与清理条件 |
+| --- | ---: | --- |
+| `.materials/voxy/` | 323,861,826 字节 | 自有仓库 `https://github.com/KNaiFen/voxy.git` 的完整源码与历史，`multiversion` 已同步至 `678c6ea5`，用于四项远景改进设计；保留同步前的 Forge 安装/开发/源码 JAR 作打包对照，这些 JAR 尚未按新提交重建，改进完成或被新基线替代后清理对应产物 |
+| `.materials/voxy-compat-build/` | 89,931,342 字节 | 仅保留默认构建及已有客户端启动参数引用的开发 JAR；替换依赖并重新验证后清理，不能随缓存删除 |
+| `.materials/distant-horizons/` | 125,589,340 字节 | DH 参考源码与历史；不再需要对照其远景设计后可删除 |
+| `.materials/voxy-server-side-forge/` | 42,880,595 字节 | VSS 参考源码与历史，用于远景体验对照；不再需要对照后可删除 |
+
+清理前核对无 Java/Gradle 进程占用；旧 `voxy-compat-build` 的 324 个源码文件与固定提交 `2294097…` 在统一行尾后完全一致，没有独有源码。删除完成后、Voxy 源码同步前，保留的 2,283 个文件 SHA-256 全部一致；用户删除地形样本后仍保留 2,282 个文件。三个参考仓库工作区干净，开发 JAR 的 ZIP 完整性检查通过。默认依赖 JAR 的 SHA-256 为 `a3895859c40223dc1bb41c130c8854994bfc67266c1cb54dad72d4b540e91502`。本次没有升级依赖或修改 Noxy 业务代码。
+
+验证命令：`./gradlew test build smokeClasses --offline --console=plain` 成功，复用已有编译、打包和烟测类输出；`./gradlew test --rerun --offline --console=plain` 实际重新运行现有 **17 项单测，全部通过**。未启动游戏集成场景，未生成新游戏副本；验证结束后无 Java/Gradle 进程遗留。核对完成后删除本轮临时清理清单、校验清单及原始构建日志，只保留本节结果。
