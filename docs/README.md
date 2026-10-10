@@ -37,5 +37,6 @@
 | [修复性能对照](reports/lod-fix-performance.md) | `dd21d22` → `69c9883`，2026-10-07 | 量化正确性修复的客户端与服务端成本 |
 | [游玩生命周期](reports/gameplay-lifecycle.md) | 截至 `40da0a7`，2026-10-09 | 三项最新问题的复现、修复和验证 |
 | [0.2.27 发行核验](reports/release-0.2.27.md) | 0.2.27，2026-10-10 | 当前发行安装包身份、验证命令与产物管理 |
+| [Neo Voxy / VSS 源码对照](reports/reference-code-review-20261010.md) | Noxy `cbba0d4` + Voxy `d3c0db2d`，2026-10-10 | 独特学习点、已有能力排除、版本边界与适用性判断；静态审查 |
 
 报告中的路径、哈希和统计描述对应测试当时的版本。Git 不包含大型测试环境或原始录制；复测准备以[开发指南](development.md)为准，不能把历史报告的 JAR 哈希当作当前构建哈希。
