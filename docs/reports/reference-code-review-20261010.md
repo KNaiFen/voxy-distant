@@ -1,6 +1,6 @@
 # Neo Voxy 和 VSS 有什么值得我们学？从玩游戏的变化说起
 
-审查日期：2026-10-10。对比对象是我们现在的 **voxy-distant（也叫 Noxy）+ 配套 Voxy**，以及 `.codex-research` 里的 Neo Voxy 和 VSS Forge。
+审查日期：2026-10-10。对比对象是我们现在的 **Voxy Distant + 配套 Voxy**，以及 `.codex-research` 里的 Neo Voxy 和 VSS Forge。
 
 这份报告主要回答：**如果我们学会了这些功能，你玩游戏时能多看见什么，画面会变好在哪里，会不会更卡，又有什么限制。** 后面的建议只是研究方向，本次没有把这些功能加进项目。效果根据代码判断，尚未用同一台电脑、同一个存档实际对照，不能承诺具体涨多少帧。
 
@@ -183,7 +183,7 @@
 
 | 对象 | 代码基线 |
 | --- | --- |
-| 我们的 Noxy | `cbba0d4f76b5342584cee69c59416facb6dbc97c`，0.2.27，协议 17 |
+| 我们的 Voxy Distant | `cbba0d4f76b5342584cee69c59416facb6dbc97c`，0.2.27，协议 17 |
 | 配套 Voxy | `.materials/voxy/`，`d3c0db2de8cf7f4a026fbab54abd9b0479a070cb` |
 | Neo Voxy | `59b103b4949434a8885cb1006687dfb56ab51648`；根源码是 1.21.1 主线，Forge 版在 `editions/forge-1.20.1-client/` |
 | VSS Forge | `da9725aecdc1ff99e347116afa0074b56392bccf`，构建目标是 1.20.1 Forge |
@@ -261,25 +261,25 @@
 [v-nbt-read]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/networking/server/request/ColumnStorageReadPipeline.java#L359-L416
 [v-ftb]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/src/main/java/dev/xantha/vss/compat/ftbchunks/FTBChunksForceLoadCompat.java#L31-L103
 [v-license]: https://github.com/wish131400/voxy-server-side-forge/blob/da9725aecdc1ff99e347116afa0074b56392bccf/LICENSE
-[o-bakery]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/bakery/SoftwareModelTextureBakery.java#L98-L115
-[o-vertex]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/bakery/ReuseVertexConsumer.java#L136-L147
-[o-subsystem]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/ModelBakerySubsystem.java#L44-L50
-[o-uploads]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L327-L341
-[o-leaf]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L288-L290
-[o-pipeline]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/AbstractRenderPipeline.java#L190-L217
-[o-section]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/common/world/WorldSection.java#L38-L86
-[o-hiz]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/rendering/util/HiZBuffer2.java#L22-L70
-[o-viewport]: https://github.com/KNaiFen/voxy-forge-1.20.1/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/rendering/Viewport.java#L12-L15
+[o-bakery]: https://github.com/KNaiFen/voxy/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/bakery/SoftwareModelTextureBakery.java#L98-L115
+[o-vertex]: https://github.com/KNaiFen/voxy/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/bakery/ReuseVertexConsumer.java#L136-L147
+[o-subsystem]: https://github.com/KNaiFen/voxy/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/ModelBakerySubsystem.java#L44-L50
+[o-uploads]: https://github.com/KNaiFen/voxy/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L327-L341
+[o-leaf]: https://github.com/KNaiFen/voxy/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/model/ModelFactory.java#L288-L290
+[o-pipeline]: https://github.com/KNaiFen/voxy/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/AbstractRenderPipeline.java#L190-L217
+[o-section]: https://github.com/KNaiFen/voxy/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/common/world/WorldSection.java#L38-L86
+[o-hiz]: https://github.com/KNaiFen/voxy/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/rendering/util/HiZBuffer2.java#L22-L70
+[o-viewport]: https://github.com/KNaiFen/voxy/blob/d3c0db2de8cf7f4a026fbab54abd9b0479a070cb/src/main/java/me/cortex/voxy/client/core/rendering/Viewport.java#L12-L15
 [d-column]: ../../src/main/java/dev/voxydistant/data/LodColumn.java
-[d-apply]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/client/RemoteClient.java#L492-L524
-[d-session]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/client/RemoteClient.java#L160-L187
+[d-apply]: https://github.com/KNaiFen/voxy-distant/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/client/RemoteClient.java#L492-L524
+[d-session]: https://github.com/KNaiFen/voxy-distant/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/client/RemoteClient.java#L160-L187
 [d-motion]: ../../src/main/java/dev/voxydistant/movement/MovementPrediction.java
 [d-bands]: ../../src/main/java/dev/voxydistant/config/DistanceBands.java
-[d-request-level]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/server/RemoteServer.java#L712-L726
+[d-request-level]: https://github.com/KNaiFen/voxy-distant/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/server/RemoteServer.java#L712-L726
 [d-importer]: ../../src/main/java/dev/voxydistant/server/RegionNbtImporter.java
-[d-saved]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/server/RemoteServer.java#L644-L673
-[d-work]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/server/RemoteServer.java#L861-L912
+[d-saved]: https://github.com/KNaiFen/voxy-distant/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/server/RemoteServer.java#L644-L673
+[d-work]: https://github.com/KNaiFen/voxy-distant/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/server/RemoteServer.java#L861-L912
 [d-node]: ../../src/main/java/dev/voxydistant/compat/mixin/NodeCollapseMixin.java
 [d-receiver]: ../../src/main/java/dev/voxydistant/compat/CoarseLodReceiver.java
-[d-send]: https://github.com/KNaiFen/noxy/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/server/RemoteServer.java#L1258-L1324
+[d-send]: https://github.com/KNaiFen/voxy-distant/blob/cbba0d4f76b5342584cee69c59416facb6dbc97c/src/main/java/dev/voxydistant/server/RemoteServer.java#L1258-L1324
 [d-governor]: ../../src/main/java/dev/voxydistant/server/LoadGovernor.java

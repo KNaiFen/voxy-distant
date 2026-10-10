@@ -4,14 +4,14 @@
 
 ## 先看实际效果和改动规模
 
-建议直接修改我们维护的配套 Voxy，再让 Noxy 使用这个版本。四项都要接触 Voxy 内部；只改 Noxy 的配置无法实现。但直接改 Voxy 源码时，前三项不需要新增 Mixin，第四项需要同时调整 Noxy 已有的保存 Mixin。
+建议直接修改我们维护的配套 Voxy，再让 Voxy Distant 使用这个版本。四项都要接触 Voxy 内部；只改 Voxy Distant 的配置无法实现。但直接改 Voxy 源码时，前三项不需要新增 Mixin，第四项需要同时调整 Voxy Distant 已有的保存 Mixin。
 
 | 功能 | 玩游戏时的变化 | 最小方案 | 主要代价 | 建议落点 |
 | --- | --- | --- | --- | --- |
 | 分摊模型上传 | 飞进包含许多新方块的区域时，有机会少突然顿一下 | 用上现成的每帧 0.9 毫秒预算，没做完的下一帧继续；未上传的模型继续等待 | 一些远景会稍晚补齐；单个特别慢的上传仍可能超时 | Voxy 两个模型处理类，加网格准备处的就绪检查 |
 | 树叶两档 | 可以选择更结实、更省事的树冠，或带孔隙、更自然的树冠 | 只做“省性能”和“自然”两档；自然档保留透明孔隙，同时省掉相同树叶之间的内侧面 | 自然档仍可能增加绘制量，尤其是混合树种和零散树叶 | Voxy 模型处理与设置页面 |
 | 方块颜色、透明度兼容 | 一部分模组草花不再消失、变成黑色方片，带模型颜色的方块更接近近景 | 按 Forge 模型声明读取各层；识别贴图空洞；保留模型顶点的 RGB 颜色 | 首次处理这些模型稍多做一些 CPU 工作；正确显示的内容也可能比错误画面更费显卡 | Voxy 的模型读取、临时顶点和贴图生成代码 |
-| 同值区域省内存 | 相同远景距离下，空气区较多的世界有机会少占内存 | 整块数据完全相同时只记一个值；真正出现差异时再分配数组 | 改动范围最大；复杂地形收益有限；第一次出现差异时仍要分配和填充 | Voxy 区段读写、绘制、保存，加 Noxy 三处适配 |
+| 同值区域省内存 | 相同远景距离下，空气区较多的世界有机会少占内存 | 整块数据完全相同时只记一个值；真正出现差异时再分配数组 | 改动范围最大；复杂地形收益有限；第一次出现差异时仍要分配和填充 | Voxy 区段读写、绘制、保存，加 Voxy Distant 三处适配 |
 
 推荐顺序：**先上传预算，再把方块兼容与树叶档位一起完成，最后独立做省内存。** 这样能分别判断少卡顿、画面变化和内存收益来自哪里。这四项改善现有地形远景，不会新增远处火车或玩家的显示能力。
 
@@ -47,7 +47,7 @@ Voxy 已经把模型贴图的生成放到后台线程。但后台生成好的结
 
 ### 如果要求只用 Mixin
 
-这一项可以较小地放进 Noxy，具体需要：
+这一项可以较小地放进 Voxy Distant，具体需要：
 
 | 接入点 | 做什么 |
 | --- | --- |
@@ -138,7 +138,7 @@ Forge 模型可以把一部分面声明成实心、一部分声明成带孔贴�
 
 当前每个 Voxy 区段有 32×32×32 个位置，完整 `long[]` 的数据部分是 **256 KiB**。若整块区域的完整值都一样，只保存一个 `long` 就可以省掉这份数组。1,000 个始终保持这种表示的区段，理论上少保留约 250 MiB 的数组数据。
 
-这里的“都一样”包含方块、群系和光照等完整编码。全是空气却有不同光照，也可能不能合并。上述数字只是数组账，不是整款游戏总内存降幅；显卡数据、Noxy 覆盖索引、接收缓冲等不会因此消失。
+这里的“都一样”包含方块、群系和光照等完整编码。全是空气却有不同光照，也可能不能合并。上述数字只是数组账，不是整款游戏总内存降幅；显卡数据、Voxy Distant 覆盖索引、接收缓冲等不会因此消失。
 
 ### 第一版只做这一种表示
 
@@ -159,7 +159,7 @@ Forge 模型可以把一部分面声明成实心、一部分声明成带孔贴�
 
 把数组引用设成 `volatile`，填完整个数组后用一次 CAS 原子操作发布；同时尝试展开的其他线程使用已发布的数组，未发布的候选数组返回现有复用池。`uniformValue` 在区段公开后不再修改，因此读者不会看到半初始化的数组。
 
-不在这个过程里 `synchronized(section)`。Noxy 的保存路径是“区段锁 → 覆盖索引锁”，接收路径持有覆盖索引锁；再引入相反顺序会有相互等待风险。CAS 只发生在首次展开，普通批量读写直接使用已经取得的数组，不为每个格子做原子操作。
+不在这个过程里 `synchronized(section)`。Voxy Distant 的保存路径是“区段锁 → 覆盖索引锁”，接收路径持有覆盖索引锁；再引入相反顺序会有相互等待风险。CAS 只发生在首次展开，普通批量读写直接使用已经取得的数组，不为每个格子做原子操作。
 
 这保证表示转换正确，不额外改写 Voxy 原有网格并发一致性策略。对象释放仍遵循现有引用计数；`data == null` 不再作为“已经释放”的依据，只有真实数组才进入复用池。
 
@@ -177,17 +177,17 @@ Forge 模型可以把一部分面声明成实心、一部分声明成带孔贴�
 
 旧 raw 接口保留是为了不破坏外部代码，但主要读取路径必须避开它，否则“看一眼”就会把省掉的数组重新分配出来。这里不增加每个工作线程的新 32³ 临时缓冲，也不重写整个网格生成器。
 
-磁盘仍使用现有“索引 + 调色板”格式：同值记录写 32³ 个零索引、一个完整值及原有子节点掩码。**无需修改存储格式版本、迁移旧缓存或改变 Noxy 网络协议。** 保存时仍会使用现有序列化工作缓冲；收益是少保留区段数组，不是完全没有临时内存。
+磁盘仍使用现有“索引 + 调色板”格式：同值记录写 32³ 个零索引、一个完整值及原有子节点掩码。**无需修改存储格式版本、迁移旧缓存或改变 Voxy Distant 网络协议。** 保存时仍会使用现有序列化工作缓冲；收益是少保留区段数组，不是完全没有临时内存。
 
-### Noxy 也要适配三处
+### Voxy Distant 也要适配三处
 
-| Noxy 文件 | 改什么 |
+| Voxy Distant 文件 | 改什么 |
 | --- | --- |
 | `VoxyBridge.occupancy` 两个重载 | 同值空气直接得出空占用，同值非空气直接得出全部占用；局部版本只修改传入的子区域位，其余位保留；数组表示继续原循环 |
 | `CoverageStore.rebuildIndex` | 加载到同值区段时直接判断各子区域有无几何，避免为了检查而展开；空气仍不能被误记成已收到完整几何 |
 | 已有 `SaveMixin.distant$saved` | 在原覆盖索引锁内，同值源直接建立同值保存快照，普通源才复制数组；保留原保存顺序、版本确认和重存逻辑 |
 
-保留 `WorldUpdater.insertSectionLvlIntoWorld` 的方法名、参数和返回值，Noxy 的 `UpdaterAccessor` 可以继续使用。`MeshMixin` 的方法头/返回注入、子节点重定向，以及 `EmptyMeshMixin` 必须一起验证，确保空网格仍有版本标记，仍遵守粗远景保留规则。实现空空气快速路径时复用 `generateMesh` 原有的空网格返回处，保留其两处 `getNonEmptyChildren` 调用，避免改变现有 `require = 2` 重定向的目标数量。
+保留 `WorldUpdater.insertSectionLvlIntoWorld` 的方法名、参数和返回值，Voxy Distant 的 `UpdaterAccessor` 可以继续使用。`MeshMixin` 的方法头/返回注入、子节点重定向，以及 `EmptyMeshMixin` 必须一起验证，确保空网格仍有版本标记，仍遵守粗远景保留规则。实现空空气快速路径时复用 `generateMesh` 原有的空网格返回处，保留其两处 `getNonEmptyChildren` 调用，避免改变现有 `require = 2` 重定向的目标数量。
 
 ### 复用池会影响观察到的节省
 
@@ -200,11 +200,11 @@ Forge 模型可以把一部分面声明成实心、一部分声明成带孔贴�
 | 上传预算 | 改 `ModelBakerySubsystem`、`ModelFactory`、`RenderDataFactory` | 时间截断有两个小接入点，但还要注入模型/群系上传就绪检查 | 直接改源码，完整方案更容易验证 |
 | 树叶两档 | 改模型读取、模型分类/去重、配置与语言资源 | 要注入多处强制实心逻辑和去重规则，再接入设置/重建 | 直接改源码 |
 | 模型兼容 | 改 `SoftwareModelTextureBakery`、`ReuseVertexConsumer`、`SoftwareRasterizer` | 要改私有读取流程、24 字节步长、颜色读取和贴图生成；普通方法头尾注入不足以完成 | 直接改源码 |
-| 同值省内存 | 改七个现有 Voxy 类，加上述三处 Noxy 适配 | 要绕开构造分配，并覆盖所有直接数组访问、保存、释放和网格路径，版本耦合很强 | 直接改源码；不建议纯 Mixin 实现 |
+| 同值省内存 | 改七个现有 Voxy 类，加上述三处 Voxy Distant 适配 | 要绕开构造分配，并覆盖所有直接数组访问、保存、释放和网格路径，版本耦合很强 | 直接改源码；不建议纯 Mixin 实现 |
 
-推荐路线下，优化本身不新增 Mixin 类。Noxy 的 `SaveMixin` 是需要修改的已有 Mixin；其余两处是普通 Noxy 代码。树叶/模型兼容不需要新增 Minecraft、Sodium 或光影 Mixin，也不需要新着色器。
+推荐路线下，优化本身不新增 Mixin 类。Voxy Distant 的 `SaveMixin` 是需要修改的已有 Mixin；其余两处是普通 Voxy Distant 代码。树叶/模型兼容不需要新增 Minecraft、Sodium 或光影 Mixin，也不需要新着色器。
 
-实施时修改 Voxy 的正式 `src/main/` 源码，在多版本条件中限定 Forge API；**不修改 `build/generated/stonecutter/` 或缓存生成文件**。完成后固定新 Voxy 提交和开发版 JAR，Noxy 编译、测试和实际安装使用同一套新接口。尤其是省内存所需的新查询入口，不能编译时用新版、游戏里放旧版。
+实施时修改 Voxy 的正式 `src/main/` 源码，在多版本条件中限定 Forge API；**不修改 `build/generated/stonecutter/` 或缓存生成文件**。完成后固定新 Voxy 提交和开发版 JAR，Voxy Distant 编译、测试和实际安装使用同一套新接口。尤其是省内存所需的新查询入口，不能编译时用新版、游戏里放旧版。
 
 ## 6. 如何判断实现完成
 
@@ -229,7 +229,7 @@ Forge 模型可以把一部分面声明成实心、一部分声明成带孔贴�
 
 已从首版方案移除：FPS 自动调节框架、新线程/上传队列、第三档树叶、新 GPU 材质位、逐帧贴图扫描、全局贴图缓存、真实世界颜色采样、活跃数组反复压缩、共享可写同值数组、自动内存池管理及新的网络/存储格式。透明处理只保留一套，模型 RGB 只扩展 CPU 临时顶点记录。
 
-基线为 Noxy `59f8751`（运行源码与报告基线 `cbba0d4` 相同）、配套 Voxy `d3c0db2de8cf7f4a026fbab54abd9b0479a070cb`，目标 Forge 1.20.1。参考 Neo 快照为 `59b103b4949434a8885cb1006687dfb56ab51648`：模型参考其 Forge 目录，内存参考其 1.21.1 主线，仅学习行为并独立实现。
+基线为 Voxy Distant `59f8751`（运行源码与报告基线 `cbba0d4` 相同）、配套 Voxy `d3c0db2de8cf7f4a026fbab54abd9b0479a070cb`，目标 Forge 1.20.1。参考 Neo 快照为 `59b103b4949434a8885cb1006687dfb56ab51648`：模型参考其 Forge 目录，内存参考其 1.21.1 主线，仅学习行为并独立实现。
 
 主要依据：
 
@@ -238,7 +238,7 @@ Forge 模型可以把一部分面声明成实心、一部分声明成带孔贴�
 - Voxy `ModelFactory.java:71 / 288 / 431 / 493`、`RenderDataFactory.java:355`：模型去重、再次强制实心、相同模型遮面已有能力。
 - Voxy `WorldSection.java:39 / 66 / 179 / 209`、`WorldUpdater.java:93`、`ActiveSectionTracker.java:138`、`SaveLoadSystem3.java:38 / 80`：数组池、分配/释放、局部更新、加载公开及存储格式。
 - Voxy `RenderGenerationService.java:107`、`RenderDataFactory.java:293 / 1685`：整数组模型扫描、邻居读取、网格生成。
-- Noxy [VoxyBridge](../src/main/java/dev/voxydistant/compat/VoxyBridge.java)、[CoverageStore](../src/main/java/dev/voxydistant/compat/CoverageStore.java)、[SaveMixin](../src/main/java/dev/voxydistant/compat/mixin/SaveMixin.java)、[MeshMixin](../src/main/java/dev/voxydistant/compat/mixin/MeshMixin.java)：占用检查、索引重建、保存快照/锁顺序、网格版本及子节点接入。
+- Voxy Distant [VoxyBridge](../src/main/java/dev/voxydistant/compat/VoxyBridge.java)、[CoverageStore](../src/main/java/dev/voxydistant/compat/CoverageStore.java)、[SaveMixin](../src/main/java/dev/voxydistant/compat/mixin/SaveMixin.java)、[MeshMixin](../src/main/java/dev/voxydistant/compat/mixin/MeshMixin.java)：占用检查、索引重建、保存快照/锁顺序、网格版本及子节点接入。
 
 Voxy 路径均相对其仓库 `src/main/java/me/cortex/voxy/`；本地检出的完整源码在 `.materials/voxy/`。固定版本的源码链接和参考项目证据见[原报告附录](reports/reference-code-review-20261010.md#附录代码依据与版本范围)。
 
