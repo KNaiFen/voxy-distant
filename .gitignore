@@ -2,14 +2,11 @@
 /.gradle/
 /build/
 
-# Local runtime, logs, deliveries and development material
+# Local runtime, logs and analysis tools
 /.run/
 /.logs/
-/.dist/
 /.tools/
-/.materials/
 /.codegraph/
-/.codex-research/
 /AGENTS.md
 
 # IDE and interpreter caches

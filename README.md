@@ -19,7 +19,7 @@ Voxy 的 LOD 分为 L0～L4，每个体素的边长分别约为 1、2、4、8、
 表中服务端数据量是这 **205,548列** 完整 LOD 在硬盘上占用的空间。如果把这些数据直接发给玩家，就需要约 1,500.46 MB；Voxy Distant 优化下，本轮实际只发了 117.93 MB，按此口径每位玩家少用约 **1,382.53 MB（92.14%）** 的 LOD 流量载荷。
 LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps**；客户端应用速度约 **3,287 列/秒**。
 
-[完整测试条件与结果](docs/reports/cold-client-transfer.md)。
+[完整测试条件与结果](../docs/voxy-distant/reports/cold-client-transfer.md)。
 
 ## 安装
 
@@ -45,10 +45,10 @@ Voxy 的 **Chunk Ingest（区块摄入）** 与 VD 的“接收服务端远景�
 
 ## 文档与开发
 
-- [文档索引与当前验证状态](docs/README.md)
-- [使用、配置与管理命令](docs/usage.md)
-- [构建、测试与目录约定](docs/development.md)
-- [代码结构与数据流程](docs/architecture.md)
+- [文档索引与当前验证状态](../docs/voxy-distant/README.md)
+- [使用、配置与管理命令](../docs/voxy-distant/usage.md)
+- [构建、测试与目录约定](../docs/voxy-distant/development.md)
+- [代码结构与数据流程](../docs/voxy-distant/architecture.md)
 
 源码构建使用 Java 21 和配套 Voxy 的开发版 JAR：
 
