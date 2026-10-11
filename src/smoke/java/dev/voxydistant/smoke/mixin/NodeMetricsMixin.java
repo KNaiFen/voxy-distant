@@ -30,8 +30,8 @@ public class NodeMetricsMixin {
             else if((value&0x40000000)!=0)inner[level]++;
             else leaves[level]++;
         }
-        int collapse=((java.util.Set<?>)LodMetrics.field(manager,"distant$collapse")).size();
-        int rebuilding=((it.unimi.dsi.fastutil.longs.Long2LongMap)LodMetrics.field(manager,"distant$rebuilding")).size();
+        int collapse=((java.util.Set<?>)LodMetrics.field(manager,"remote$collapse")).size();
+        int rebuilding=((it.unimi.dsi.fastutil.longs.Long2LongMap)LodMetrics.field(manager,"remote$rebuilding")).size();
         try{
             var file=LodBenchmark.OUTPUT.resolve("node-samples.jsonl");
             Files.writeString(file,"{\"epoch_ms\":"+System.currentTimeMillis()+",\"nodes\":"+data.getNodeCount()+",\"active\":"+map.size()+",\"leaves\":"+java.util.Arrays.toString(leaves)+",\"inner\":"+java.util.Arrays.toString(inner)+",\"requests\":"+java.util.Arrays.toString(requests)+",\"collapse_wait\":"+collapse+",\"mesh_rebuild\":"+rebuilding+"}\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);

@@ -62,6 +62,16 @@ public final class ClientSmoke {
         check(published.isEmpty(),"coarse batch defers shared parent publication");batch.finish();
         check(published.size()==new HashSet<>(published).size(),"shared coarse nodes publish once within the bounded batch");
         for(int x=0;x<16;x++)check(index.column(x,0,0,1).equals(new CoverageStore.Stamp(20,2)),"batched coverage retained");
+        var remoteStone=column(40,2,1);
+        CoarseLodReceiver.receive(engine,new LodColumn(64,64,0,40,remoteStone.states(),remoteStone.biomes(),remoteStone.sections()),registries);
+        var air=me.cortex.voxy.common.voxelization.VoxelizedSection.createEmpty().setPosition(64,0,64);
+        long defaultAir=Mapper.composeMappingId((byte)15,0,0);Arrays.fill(air.section,defaultAir);
+        var unchanged=engine.acquire(0,32,0,32);
+        try{check(Arrays.stream(unchanged._unsafeGetRawDataArray()).allMatch(v->v==defaultAir),"first full AIR has unchanged L0");}finally{unchanged.release();}
+        me.cortex.voxy.common.world.remote.RemoteLodWorld.insertRemoteFull(engine,air,40);
+        var cleared=engine.acquire(2,8,0,8);
+        try{check(Arrays.stream(cleared._unsafeGetRawDataArray()).allMatch(Mapper::isAir),"unchanged full AIR erases previous coarse terrain");}finally{cleared.release();}
+        check(index.column(64,64,0,1).equals(new CoverageStore.Stamp(40,0)),"first full AIR confirms full precision");
         index.checkpoint(storage::flush);
         compareMipper(engine.getMapper());checkNodeSwitch();checkCachedMesh(engine);checkIndexRebuild();index.closeUnconfirmed();
         System.out.println("DISTANT_CLIENT_INGEST_PASS: actual Voxy sparse L4/L3/L2/L1/L0, stale rejection, coarse replacement, retained L0, 10000 mipper comparisons");
