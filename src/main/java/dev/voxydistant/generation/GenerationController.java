@@ -119,7 +119,13 @@ public final class GenerationController {
         private final Map<Long, Conversion> converting = new HashMap<>();
         private final Set<Long> failed = new HashSet<>();
         private final LocalDiscovery discovery=new LocalDiscovery();
-        private final Map<ChunkPos,CompletableFuture<me.cortex.voxy.common.world.remote.CoverageStore.Directory>> directories=new HashMap<>();
+        private record DiscoveryResult(List<ChunkPos> candidates,boolean busy,long checks,long boundaryChecks) {}
+        private CompletableFuture<DiscoveryResult> discoveryTask;
+        private final ArrayDeque<ChunkPos> candidates=new ArrayDeque<>();
+        private final Set<ChunkPos> discoveryRetries=new HashSet<>();
+        private dev.voxydistant.movement.RequestShape shape;
+        private boolean discoveryChanged,discoveryReset,discoveryBusy=true;
+        private long discoveryChecks,discoveryBoundaryChecks;
         private final ConcurrentLinkedQueue<Conversion> finished = new ConcurrentLinkedQueue<>();
         private final AtomicLong memory = new AtomicLong();
         private final ThreadPoolExecutor workers;
@@ -156,10 +162,11 @@ public final class GenerationController {
             boolean enabled = DistantConfig.ENABLED.get() && VoxyBridge.enabled() && me.cortex.voxy.client.config.VoxyConfig.CONFIG.ingestEnabled;
             if (enabled&&!desired.paused()&&(centerX==Integer.MIN_VALUE||Math.abs((long)centerX-desired.x())>32||Math.abs((long)centerZ-desired.z())>32||radius != desired.radius() || view != desired.view()||movementRevision!=desired.motion().revision())) {
                 centerX = desired.x(); centerZ = desired.z(); radius = desired.radius(); view = desired.view();
-                long timing=dev.voxydistant.DebugLog.start();movementRevision=desired.motion().revision();discovery.move(desired.motion().shape(radius,2048),view);dev.voxydistant.DebugLog.end(dev.voxydistant.DebugLog.Metric.LOCAL_RANGE,timing);
+                movementRevision=desired.motion().revision();shape=desired.motion().shape(radius,2048);discoveryChanged=true;
+                discoveryRetries.addAll(candidates);candidates.clear();
                 for (var iterator = generating.values().iterator(); iterator.hasNext();) {
                     var pending = iterator.next();
-                    if (!inRange(pending.pos)) { release(pending);discovery.retry(pending.pos); iterator.remove(); }
+                    if (!inRange(pending.pos)) { release(pending);discoveryRetries.add(pending.pos); iterator.remove(); }
                 }
             }
             double ms = level.getServer().getAverageTickTime();
@@ -167,7 +174,7 @@ public final class GenerationController {
             else if (ms < 35) tickOverloaded = false;
             if (!enabled||desired.paused()) {
                 for (var pending : generating.values()) release(pending);
-                generating.clear(); discovery.clear();
+                generating.clear();candidates.clear();discoveryRetries.clear();discoveryReset=true;
                 for (var conversion : converting.values()) conversion.cancelled = true;
             }
             if(!enabled||desired.paused())movementRevision=-1;
@@ -188,14 +195,13 @@ public final class GenerationController {
                 if (memory.get() + retiringBytes + columnBytes > memoryLimit) reason = "快照内存上限";
                 else if (generating.size() + converting.size() >= cap) reason = "待处理列上限";
                 else if (generating.size() >= limits.concurrency()) reason = "生成并发上限";
-                else while (submissionTokens >= 1 && discovery.candidateCount()>0 && generating.size() < limits.concurrency()
+                else while (submissionTokens >= 1 && !candidates.isEmpty() && generating.size() < limits.concurrency()
                         && generating.size() + converting.size() + retiringColumns < cap
                         && memory.get() + retiringBytes + columnBytes <= memoryLimit) {
-                    var pos = discovery.poll();if(pos==null)break;
+                    var pos = candidates.removeFirst();
                     if(!inRange(pos)||generating.containsKey(pos.toLong())||converting.containsKey(pos.toLong()))continue;
                     long dx=(long)pos.x-desired.x(),dz=(long)pos.z-desired.z();
                     if(Math.max(Math.abs(dx),Math.abs(dz))<=view||dx*dx+dz*dz>2048L*2048||!level.getWorldBorder().isWithinBounds(pos))continue;
-                    if(VoxyBridge.coverage(engine).hasColumn(pos.x,pos.z,level.getMinSection(),level.getMaxSection()))continue;
                     // Reserving the whole column before adding a ticket bounds even partial snapshots.
                     level.getChunkSource().addRegionTicket(TICKET, pos, 0, pos); // FULL level 33; not ticking
                     memory.addAndGet(columnBytes);
@@ -204,33 +210,50 @@ public final class GenerationController {
                     submitted++;if(dev.voxydistant.DebugLog.verbose())dev.voxydistant.DebugLog.log("LOCAL submit x={} z={} player_x={} player_z={} amount={} submitted={}",pos.x,pos.z,desired.x(),desired.z(),desired.motion().amount(),submitted);
                     submissionTokens--;
                 }
-                if (!discovery.busy() && generating.isEmpty() && converting.isEmpty()) reason = "范围内已完成";
+                if (!discoveryBusy && discoveryTask==null && candidates.isEmpty() && !discoveryChanged && discoveryRetries.isEmpty() && generating.isEmpty() && converting.isEmpty()) reason = "范围内已完成";
             }
             status = new Status(generating.size(), converting.size() + retired.stream().mapToInt(s -> s.converting.size()).sum(), completed,
                     completed / Math.max(1.0, (System.nanoTime() - started) / 1e9),
-                    memory.get() + retired.stream().mapToLong(s -> s.memory.get()).sum(), reason, failure,discovery.checks,submitted,cancelled);
-            if(++ticks%100==0&&dev.voxydistant.DebugLog.enabled()){dev.voxydistant.DebugLog.log("LOCAL discovery checks={} boundary_checks={} submitted={} cancelled={} completed={}",discovery.checks,discovery.boundaryChecks,submitted,cancelled,completed);dev.voxydistant.DebugLog.timings("LOCAL");}
+                    memory.get() + retired.stream().mapToLong(s -> s.memory.get()).sum(), reason, failure,discoveryChecks,submitted,cancelled);
+            if(++ticks%100==0&&dev.voxydistant.DebugLog.enabled()){dev.voxydistant.DebugLog.log("LOCAL discovery checks={} boundary_checks={} submitted={} cancelled={} completed={}",discoveryChecks,discoveryBoundaryChecks,submitted,cancelled,completed);dev.voxydistant.DebugLog.timings("LOCAL");}
         }
 
         private boolean inRange(ChunkPos pos) {
-            return discovery.contains(pos.x,pos.z);
+            return shape!=null&&shape.contains(pos.x,pos.z)&&Math.max(Math.abs((long)pos.x-shape.playerX()),Math.abs((long)pos.z-shape.playerZ()))>view;
         }
 
         private void refill(int cap) {
-            if(!discovery.busy())return;
-            long timing=dev.voxydistant.DebugLog.start();
-            for(var it=directories.entrySet().iterator();it.hasNext();){
-                var entry=it.next();if(!entry.getValue().isDone())continue;
-                var result=entry.getValue().join();it.remove();
-                if(result!=null)discovery.coverage(entry.getKey().x,entry.getKey().z,result);
+            if(discoveryTask!=null){
+                if(!discoveryTask.isDone())return;
+                var result=discoveryTask.join();discoveryTask=null;
+                discoveryBusy=result.busy;discoveryChecks=result.checks;discoveryBoundaryChecks=result.boundaryChecks;
+                if(!discoveryReset)for(var pos:result.candidates){
+                    if(inRange(pos)&&!generating.containsKey(pos.toLong())&&!converting.containsKey(pos.toLong()))candidates.addLast(pos);
+                    else discoveryRetries.add(pos);
+                }
             }
-            int remaining = Math.max(0, cap - generating.size() - converting.size());
-            discovery.step(DistantConfig.LOCAL_SCAN_COLUMNS_PER_TICK.get(),remaining,(rx,rz)->{
-                var region=new ChunkPos(rx,rz);
-                if(directories.size()<4&&!directories.containsKey(region))directories.put(region,CompletableFuture.supplyAsync(()->VoxyBridge.coverage(engine).directory(rx,rz,true),workers));
-                return false;
-            },(x,z)->{var pos=new ChunkPos(x,z);long key=pos.toLong();return !failed.contains(key)&&!generating.containsKey(key)&&!converting.containsKey(key)&&level.getWorldBorder().isWithinBounds(pos)&&!VoxyBridge.coverage(engine).hasColumn(x,z,level.getMinSection(),level.getMaxSection());});
-            dev.voxydistant.DebugLog.end(dev.voxydistant.DebugLog.Metric.LOCAL_DISCOVERY,timing);
+            if(!candidates.isEmpty()||!discoveryBusy&&!discoveryChanged&&discoveryRetries.isEmpty()&&!discoveryReset)return;
+            int remaining=Math.max(0,cap-generating.size()-converting.size());if(remaining==0)return;
+            // The planner owns discovery and coverage reads. The server only handles
+            // immutable results and live-world ticket/snapshot operations.
+            var nextShape=shape;int nextView=view,minY=level.getMinSection(),maxY=level.getMaxSection();
+            int budget=DistantConfig.LOCAL_SCAN_COLUMNS_PER_TICK.get();
+            var excluded=new HashSet<>(failed);excluded.addAll(generating.keySet());excluded.addAll(converting.keySet());
+            var retries=List.copyOf(discoveryRetries);discoveryRetries.clear();
+            boolean reset=discoveryReset,changed=discoveryChanged;discoveryReset=discoveryChanged=false;
+            discoveryTask=CompletableFuture.supplyAsync(()->{
+                long timing=dev.voxydistant.DebugLog.start();
+                try{
+                    if(reset)discovery.clear();
+                    if(reset||changed)discovery.move(nextShape,nextView);
+                    for(var pos:retries)discovery.retry(pos);
+                    var coverage=VoxyBridge.coverage(engine);
+                    discovery.step(budget,remaining,(rx,rz)->{var directory=coverage.directory(rx,rz,true);if(directory==null)return false;discovery.coverage(rx,rz,directory);return true;},
+                            (x,z)->!excluded.contains(ChunkPos.asLong(x,z))&&!coverage.hasColumn(x,z,minY,maxY));
+                    var selected=discovery.take(remaining);
+                    return new DiscoveryResult(List.copyOf(selected),discovery.busy(),discovery.checks,discovery.boundaryChecks);
+                }finally{dev.voxydistant.DebugLog.end(dev.voxydistant.DebugLog.Metric.LOCAL_DISCOVERY,timing);}
+            },workers);
         }
 
         private void snapshot(double millis) {
@@ -279,9 +302,8 @@ public final class GenerationController {
                     failed.add(result.pos.toLong());
                     failure = result.pos + ": " + result.error;
                     LOG.error("Distant conversion failed at {}", result.pos, result.error);
-                } else if (!result.cancelled && VoxyBridge.coverage(engine).hasColumn(result.pos.x, result.pos.z,
-                        level.getMinSection(), level.getMaxSection())) {completed++;if(dev.voxydistant.DebugLog.verbose())dev.voxydistant.DebugLog.log("LOCAL complete x={} z={} elapsed_ms={}",result.pos.x,result.pos.z,(System.nanoTime()-result.pending.started)/1e6);}
-                else if (!workers.isShutdown()) discovery.retry(result.pos);
+                } else if (!result.cancelled && result.covered) {completed++;if(dev.voxydistant.DebugLog.verbose())dev.voxydistant.DebugLog.log("LOCAL complete x={} z={} elapsed_ms={}",result.pos.x,result.pos.z,(System.nanoTime()-result.pending.started)/1e6);}
+                else if (!workers.isShutdown()) discoveryRetries.add(result.pos);
             }
         }
 
@@ -293,13 +315,14 @@ public final class GenerationController {
 
         void close() {
             for (var pending : generating.values()) release(pending);
-            generating.clear(); discovery.clear();
+            generating.clear();candidates.clear();discoveryRetries.clear();
             for (var conversion : converting.values()) conversion.cancelled = true;
             workers.shutdown();
         }
 
         boolean releaseIfFinished() {
             if (!workers.isTerminated()) return false;
+            if(discoveryTask!=null){discoveryTask.join();discoveryTask=null;}
             drainFinished();
             if (!released) { engine.releaseRef(); released = true; }
             return true;
@@ -325,6 +348,7 @@ public final class GenerationController {
             final ChunkPos pos;
             final Pending pending;
             volatile boolean cancelled;
+            boolean covered;
             Throwable error;
             Conversion(Pending pending) { this.pending = pending; this.pos = pending.pos; }
             public void run() {
@@ -338,6 +362,7 @@ public final class GenerationController {
                         if (!cancelled && duty < 1) LockSupport.parkNanos((long) ((System.nanoTime() - start) * (1 / duty - 1)));
                     }
                     VoxyBridge.coverage(engine).checkpoint(engine.storage::flush);
+                    covered=VoxyBridge.coverage(engine).hasColumn(pos.x,pos.z,pending.sections.getFirst().y(),pending.sections.getLast().y()+1);
                 } catch (RuntimeException | Error e) { error = e; }
                 finally {
                     pending.sections.clear();

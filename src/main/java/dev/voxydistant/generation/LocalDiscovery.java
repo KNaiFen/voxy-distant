@@ -7,7 +7,7 @@ import net.minecraft.world.level.ChunkPos;
 import java.util.*;
 import java.util.function.BiPredicate;
 
-/** Server-thread owned incremental local generation footprint. */
+/** Owned by the serial background planner; no live world access. */
 final class LocalDiscovery {
     private static final class Region {
         final int x,z;BitSet active=new BitSet(1024),todo=new BitSet(1024),candidates=new BitSet(1024),full;boolean update=true;long preparedAt;
@@ -65,16 +65,14 @@ final class LocalDiscovery {
         }
     }
     int candidateCount(){int count=0;for(var r:regions.values())count+=r.candidates.cardinality();return count;}
-    ChunkPos poll(){
-        Region selected=null;double best=Double.POSITIVE_INFINITY;int slot=-1;
-        for(var r:regions.values())if(!r.update&&!r.candidates.isEmpty()){
-            double minimum=shape.minimumScore(r.x*32,r.z*32,r.x*32+31,r.z*32+31);if(minimum>best)continue;
-            for(int i=r.candidates.nextSetBit(0);i>=0;i=r.candidates.nextSetBit(i+1)){
-                int x=r.x*32+(i&31),z=r.z*32+(i>>5);double score=shape.score(x,z);
-                if(selected==null||shape.compare(x,z,selected.x*32+(slot&31),selected.z*32+(slot>>5))<0){best=score;selected=r;slot=i;}
-            }
-        }
-        if(selected==null)return null;selected.candidates.clear(slot);return new ChunkPos(selected.x*32+(slot&31),selected.z*32+(slot>>5));
+    List<ChunkPos> take(int limit){
+        var selected=new ArrayList<ChunkPos>();
+        for(var r:regions.values())if(!r.update)for(int i=r.candidates.nextSetBit(0);i>=0;i=r.candidates.nextSetBit(i+1))
+            selected.add(new ChunkPos(r.x*32+(i&31),r.z*32+(i>>5)));
+        selected.sort((a,b)->shape.compare(a.x,a.z,b.x,b.z));
+        if(selected.size()>limit)selected.subList(limit,selected.size()).clear();
+        for(var pos:selected)regions.get(key(pos.x>>5,pos.z>>5)).candidates.clear((pos.x&31)|((pos.z&31)<<5));
+        return selected;
     }
     void retry(ChunkPos pos){var r=regions.get(key(pos.x>>5,pos.z>>5));if(r!=null)r.todo.set((pos.x&31)|((pos.z&31)<<5));}
     void clear(){regions.clear();}

@@ -88,6 +88,21 @@ try:
         result=state();print('LOCAL_CACHE_REOPENED',json.dumps(result,ensure_ascii=False),flush=True)
         assert result['local_submitted']==0, 'Persisted local LOD generated again'
         client('local-cache-check')
+        if state().get('dead'):
+            client('respawn');wait(lambda:not state().get('dead'))
+        client('local-route-setup');wait(lambda:state().get('y')==180);time.sleep(2)
+        client('prediction-toggle',enabled=True)
+        client('cruise',waypoints=[[4,0],[4,4],[0,4],[0,0]],speed=22)
+        wait(lambda:state().get('cruise_done') is False)
+        wait(lambda:state().get('cruise_done'),90)
+        wait(lambda:state().get('local_reason')=='范围内已完成' and state().get('prediction_amount')==0 and state().get('prediction_speed')==0,180)
+        settled=state();time.sleep(3)
+        assert state()['local_checks']==settled['local_checks'], 'Stationary planner rescanned'
+        client('move-camera',x=2048,z=0);time.sleep(2);client('local-pause');time.sleep(3)
+        paused=state();assert not any(paused[k] for k in ('local_generating','local_converting','local_bytes')), 'Pause retained local work'
+        client('local-disable');time.sleep(3)
+        assert not any(state()[k] for k in ('local_generating','local_converting','local_bytes')), 'Disable retained local work'
+        print('LOCAL_ASYNC_MOVEMENT_PAUSE_PASS',json.dumps(paused,ensure_ascii=False),flush=True)
         client('disconnect');wait(lambda:state().get('ready'))
     else:
         service=launch('server',server_home)

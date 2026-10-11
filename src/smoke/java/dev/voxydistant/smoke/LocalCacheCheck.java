@@ -45,12 +45,21 @@ final class LocalCacheCheck {
         var engine=new WorldEngine(storage);engine.setCoverage(coverage);
         var type=Class.forName("dev.voxydistant.generation.GenerationController$Session");
         var ctor=type.getDeclaredConstructor(ServerLevel.class,WorldEngine.class);ctor.setAccessible(true);
-        Object session=ctor.newInstance(level,engine);var df=type.getDeclaredField("discovery");df.setAccessible(true);Object discovery=df.get(session);
-        var move=discovery.getClass().getDeclaredMethod("move",RequestShape.class,int.class);move.setAccessible(true);move.invoke(discovery,RequestShape.circle(0,0,8),2);
+        Object session=ctor.newInstance(level,engine);move(session,RequestShape.circle(0,0,8),false);
         var refill=type.getDeclaredMethod("refill",int.class);refill.setAccessible(true);
         try{
             var expected=missing?Set.of(new ChunkPos(-8,0),new ChunkPos(8,0)):Set.<ChunkPos>of();
-            var found=scan(session,refill,discovery);
+            // Holding the exact coverage monitor used by saving must never block
+            // the server's refill. Background work is allowed to wait for it.
+            var held=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
+            final var lockedCoverage=coverage;
+            var blocker=new Thread(()->{synchronized(lockedCoverage){held.countDown();try{release.await();}catch(InterruptedException e){throw new RuntimeException(e);}}});blocker.start();held.await();
+            var watchdog=java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+            var timeout=watchdog.schedule(release::countDown,2,java.util.concurrent.TimeUnit.SECONDS);
+            long before=System.nanoTime();
+            try{refill.invoke(session,256);}finally{release.countDown();blocker.join();timeout.cancel(false);watchdog.shutdown();}
+            if(System.nanoTime()-before>500_000_000L)throw new AssertionError("Server refill waited for coverage monitor");
+            var found=scan(session,refill);
             System.out.println("LOCAL_COLD_CACHE dimension="+level.dimension().location()+" legacy="+legacy+" candidates="+found+" renderPages="+coverage.usage().pages()+" migrations="+coverage.directoryUsage().migrations());
             if(!found.equals(expected))throw new AssertionError("Incorrect local coverage candidates: "+found+" expected: "+expected);
             if(coverage.usage().pages()!=0)throw new AssertionError("Directory lookup loaded render pages");
@@ -60,12 +69,11 @@ final class LocalCacheCheck {
                 for(var pos:expected)for(int y=level.getMinSection();y<level.getMaxSection();y++)coverage.markFull(pos.x,y,pos.z,true);
                 coverage.saveAfterWorldClosed();coverage=new CoverageStore(path);coverage.height(level.getMinSection(),level.getMaxSection());
                 engine.setCoverage(coverage);
-                move.invoke(discovery,RequestShape.circle(8,0,8),2);scan(session,refill,discovery);
-                move.invoke(discovery,RequestShape.circle(0,0,8),2);
-                if(!scan(session,refill,discovery).isEmpty())throw new AssertionError("Re-entered full columns were scheduled again");
-                var clear=discovery.getClass().getDeclaredMethod("clear");clear.setAccessible(true);clear.invoke(discovery);
-                move.invoke(discovery,RequestShape.circle(0,0,8),2);
-                if(!scan(session,refill,discovery).isEmpty())throw new AssertionError("Cleared discovery did not restore persisted coverage");
+                move(session,RequestShape.circle(8,0,8),false);scan(session,refill);
+                move(session,RequestShape.circle(0,0,8),false);
+                if(!scan(session,refill).isEmpty())throw new AssertionError("Re-entered full columns were scheduled again");
+                move(session,RequestShape.circle(0,0,8),true);
+                if(!scan(session,refill).isEmpty())throw new AssertionError("Cleared discovery did not restore persisted coverage");
                 if(coverage.usage().pages()!=0)throw new AssertionError("Re-entering loaded render pages");
                 System.out.println("LOCAL_COLD_CACHE_REENTRY_PASS dimension="+level.dimension().location());
             }
@@ -77,16 +85,20 @@ final class LocalCacheCheck {
             try(var paths=Files.walk(root)){for(var p:paths.sorted(java.util.Comparator.reverseOrder()).toList())Files.delete(p);}
         }
     }
-    private static Set<ChunkPos> scan(Object session,java.lang.reflect.Method refill,Object discovery)throws Exception{
-        var busy=discovery.getClass().getDeclaredMethod("busy");busy.setAccessible(true);
-        var poll=discovery.getClass().getDeclaredMethod("poll");poll.setAccessible(true);
+    private static java.lang.reflect.Field field(Object session,String name)throws Exception{var f=session.getClass().getDeclaredField(name);f.setAccessible(true);return f;}
+    private static void move(Object session,RequestShape shape,boolean reset)throws Exception{
+        field(session,"shape").set(session,shape);field(session,"view").setInt(session,2);field(session,"discoveryChanged").setBoolean(session,true);field(session,"discoveryReset").setBoolean(session,reset);
+    }
+    private static Set<ChunkPos> scan(Object session,java.lang.reflect.Method refill)throws Exception{
+        var busy=field(session,"discoveryBusy");var task=field(session,"discoveryTask");var changed=field(session,"discoveryChanged");
+        var candidates=(ArrayDeque<ChunkPos>)field(session,"candidates").get(session);
         var found=new HashSet<ChunkPos>();long deadline=System.nanoTime()+10_000_000_000L;
-        while((boolean)busy.invoke(discovery)&&System.nanoTime()<deadline){
+        while((busy.getBoolean(session)||task.get(session)!=null||changed.getBoolean(session))&&System.nanoTime()<deadline){
             refill.invoke(session,256);ChunkPos pos;
-            while((pos=(ChunkPos)poll.invoke(discovery))!=null)if(!found.add(pos))throw new AssertionError("Duplicate local candidate: "+pos);
+            while((pos=candidates.pollFirst())!=null)if(!found.add(pos))throw new AssertionError("Duplicate local candidate: "+pos);
             Thread.sleep(2);
         }
-        if((boolean)busy.invoke(discovery))throw new AssertionError("Local discovery did not finish");
+        if(busy.getBoolean(session)||task.get(session)!=null||changed.getBoolean(session))throw new AssertionError("Local discovery did not finish");
         return found;
     }
 }

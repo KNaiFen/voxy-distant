@@ -247,6 +247,13 @@ public final class LodClientBenchmark {
                             DistantConfig.MOVEMENT_PREDICTION.set(false);
                             mc.getSingleplayerServer().execute(()->mc.getSingleplayerServer().getPlayerList().setViewDistance(2));
                         }
+                        else if(command.equals("local-route-setup")){
+                            mc.getSingleplayerServer().execute(()->{
+                                var player=mc.getSingleplayerServer().getPlayerList().getPlayer(mc.player.getUUID());
+                                player.setGameMode(net.minecraft.world.level.GameType.SPECTATOR);
+                                player.teleportTo(0,180,0);
+                            });
+                        }
                         else if(command.equals("local-cache-check")){
                             mc.getSingleplayerServer().submit(()->{try{LocalCacheCheck.run(mc.getSingleplayerServer().overworld());}catch(Exception ex){throw new java.util.concurrent.CompletionException(ex);}}).whenComplete((unused,error)->mc.execute(()->{
                                 try{var details=state();if(error!=null)details.addProperty("error",error.toString());ack(id,error==null?"ok":"error",details);}catch(IOException ex){throw new UncheckedIOException(ex);}
