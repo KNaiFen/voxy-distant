@@ -101,6 +101,7 @@ public final class LodClientBenchmark {
         state.addProperty("vsync",mc.options.enableVsync().get());state.addProperty("max_fps",mc.getWindow().getFramerateLimit());
         state.addProperty("lod_hello",RemoteClient.greeting()!=null);
         if(NoxyModelMetrics.ENABLED)NoxyModelMetrics.snapshot(state);
+        if(NoxyWorkMetrics.ENABLED)NoxyWorkMetrics.snapshot(state);
         if(mc.level!=null)state.addProperty("dimension",mc.level.dimension().location().toString());
         if(RemoteClient.greeting()!=null)state.addProperty("hello_dimension",RemoteClient.greeting().dimension());
         if(mc.player!=null)state.addProperty("dead",mc.player.isDeadOrDying());

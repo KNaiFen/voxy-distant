@@ -20,6 +20,7 @@ parser.add_argument('--order',default='old,new,new,old,old,new')
 parser.add_argument('--output',type=Path,default=root/'build/lod-performance-evidence')
 parser.add_argument('--model-matrix',action='store_true',help='Interpret order as off/wait/budget/both using the current Noxy build')
 parser.add_argument('--model-options',choices=['off','wait','budget','both'],help='Use identical model settings in both revision builds')
+parser.add_argument('--work-metrics',action='store_true',help='Count native work in both revision builds')
 parser.add_argument('--profile-client',action='store_true',help='Collect JFR; profiling results are separate from ordinary timing runs')
 args=parser.parse_args()
 if not args.model_matrix and args.baseline_build is None:parser.error('--baseline-build is required outside --model-matrix')
@@ -103,6 +104,8 @@ def summarize(output):
             metrics[label]['models']['upload_calls_delta']=states[-1]['model_upload_calls']-states[0]['model_upload_calls']
             metrics[label]['models']['upload_ns_delta']=states[-1]['model_upload_ns']-states[0]['model_upload_ns']
             metrics[label]['models']['upload_over_budget_delta']=states[-1]['model_upload_over_budget']-states[0]['model_upload_over_budget']
+        if args.work_metrics:
+            metrics[label]['work']={key:states[-1][key]-states[0][key] for key in states[-1] if key.startswith('work_')}
     result['metrics']=metrics
     return result
 
@@ -120,6 +123,7 @@ for index,revision in enumerate(args.order.split(','),1):
     if args.model_matrix:command+=['--model-options',revision]
     elif args.model_options:command+=['--model-options',args.model_options]
     if args.profile_client:command+=['--profile-client']
+    if args.work_metrics:command+=['--work-metrics']
     completed=subprocess.run(command,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8')
     print(completed.stdout,flush=True)
     if completed.returncode:

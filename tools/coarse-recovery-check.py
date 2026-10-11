@@ -27,6 +27,7 @@ parser.add_argument('--launch-build', type=Path, help='Use an isolated revision 
 parser.add_argument('--model-options', choices=['off', 'wait', 'budget', 'both'], help='Compare native Noxy model switches in the disposable client')
 parser.add_argument('--profile-client', action='store_true', help='Record JFR during measured client work; keep separate from timing comparisons')
 parser.add_argument('--visual-check', action='store_true', help='Toggle natural leaves and reload resources after performance windows')
+parser.add_argument('--work-metrics', action='store_true', help='Count native neighbour queries, occupancy scans and mesh work')
 args = parser.parse_args()
 run = root / 'build/coarse-recovery-travel'
 run.mkdir(exist_ok=True)
@@ -108,6 +109,7 @@ def launch(kind, home):
     jargs += ['--mixin.config', 'distant_benchmark.mixins.json']
     if kind == 'client':
         jargs.insert(1, '-DvoxyDistant.fixedCamera=true')
+        if args.work_metrics:jargs.insert(1, '-DvoxyDistant.workMetrics=true')
         if args.model_options or args.visual_check:
             jargs.insert(1, '-DvoxyDistant.modelMetrics=true')
         if args.mode == 'extreme':
