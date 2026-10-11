@@ -27,7 +27,7 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 
 | 安装位置 | 所需 Mod |
 | --- | --- |
-| 客户端（当前源码） | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.2.15-beta-noxy.6`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
+| 客户端（当前源码） | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.2.15-beta-noxy.7`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
 | 专用服务器 | Voxy Distant；无需安装 Voxy 或 Embeddium |
 
 把安装版 JAR 放入游戏或服务器的 `mods/`。Voxy 选择不带 `-dev` 后缀的安装包。多人远景传输需要服务器也安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
@@ -41,7 +41,7 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 - 单人世界在玩家周围生成远景，复用已经保存的完整 LOD。
 - 多人服务端缓存 L0～L4，按距离选择精度并合批压缩；移动、转向和靠近时继续补齐。
 - 支持已有世界导入、预生成、带宽与内存预算、服务端负载节流，以及客户端手动重建覆盖索引。
-- 当前源码版本 **0.2.29-forge-1.20.1**，协议 **17**。已包含高速移动恢复、节点与缓存版本一致性，以及死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+- 当前源码版本 **0.2.30-forge-1.20.1**，协议 **17**。已包含高速移动恢复、节点与缓存版本一致性，以及死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
 
 Voxy 的 **Chunk Ingest（区块摄入）** 与 VD 的“接收服务端远景”独立。远程接收需要开启 Voxy 渲染；单人本地生成仍需开启区块摄入。
 
@@ -55,7 +55,7 @@ Voxy 的 **Chunk Ingest（区块摄入）** 与 VD 的“接收服务端远景�
 源码构建使用 Java 21 和配套 Voxy 的开发版 JAR：
 
 ```sh
-./gradlew build -PvoxyJar=/绝对路径/voxy-0.2.15-beta-noxy.6+1.20.1-legacyforge.jar
+./gradlew build -PvoxyJar=/绝对路径/voxy-0.2.15-beta-noxy.7+1.20.1-legacyforge.jar
 ```
 
 可安装 JAR 输出到 `build/libs/`。Windows 使用 `./gradlew.bat`；依赖的固定提交及完整步骤见开发指南。
