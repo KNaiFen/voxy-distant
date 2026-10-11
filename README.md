@@ -27,7 +27,7 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 
 | 安装位置 | 所需 Mod |
 | --- | --- |
-| 客户端（当前源码） | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.2.15-beta-noxy.3`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
+| 客户端（当前源码） | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.2.15-beta-noxy.4`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
 | 专用服务器 | Voxy Distant；无需安装 Voxy 或 Embeddium |
 
 把安装版 JAR 放入游戏或服务器的 `mods/`。Voxy 选择不带 `-dev` 后缀的安装包。多人远景传输需要服务器也安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
@@ -55,7 +55,7 @@ Voxy 的 **Chunk Ingest（区块摄入）** 与 VD 的“接收服务端远景�
 源码构建使用 Java 21 和配套 Voxy 的开发版 JAR：
 
 ```sh
-./gradlew build -PvoxyJar=/绝对路径/voxy-0.2.15-beta-noxy.3+1.20.1-legacyforge.jar
+./gradlew build -PvoxyJar=/绝对路径/voxy-0.2.15-beta-noxy.4+1.20.1-legacyforge.jar
 ```
 
 可安装 JAR 输出到 `build/libs/`。Windows 使用 `./gradlew.bat`；依赖的固定提交及完整步骤见开发指南。
