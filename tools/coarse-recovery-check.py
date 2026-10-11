@@ -28,6 +28,7 @@ parser.add_argument('--model-options', choices=['off', 'wait', 'budget', 'both']
 parser.add_argument('--profile-client', action='store_true', help='Record JFR during measured client work; keep separate from timing comparisons')
 parser.add_argument('--visual-check', action='store_true', help='Toggle natural leaves and reload resources after performance windows')
 parser.add_argument('--work-metrics', action='store_true', help='Count native neighbour queries, occupancy scans and mesh work')
+parser.add_argument('--radius', type=int, default=24, help='LOD radius; provide a saved corpus covering this radius plus the travel route')
 args = parser.parse_args()
 run = root / 'build/coarse-recovery-travel'
 run.mkdir(exist_ok=True)
@@ -69,12 +70,17 @@ processingDutyCycle = 0.9
 [client.localGeneration]
 enabled = false
 ''', encoding='utf-8')
+if args.radius != 24:
+    assert args.radius >= 24
+    for home in (server_home,client_home):
+        path=home/'config/voxy_distant.toml'
+        path.write_text(path.read_text(encoding='utf-8').replace('radius = 24',f'radius = {args.radius}').replace('"24:2"',f'"{args.radius}:2"'),encoding='utf-8')
 if args.debug:
     for home in (client_home,server_home):
         with (home/'config/voxy_distant.toml').open('a',encoding='utf-8') as config:
             config.write('\n[debug]\nenabled = true\nverbose = true\nmeshDetails = false\nintervalSeconds = 2\n')
 voxy = json.loads((client_home / 'config/voxy-config.json').read_text(encoding='utf-8'))
-voxy.update(ingest_enabled=False, section_render_distance=.75, sub_division_size=64, service_threads=8)
+voxy.update(ingest_enabled=False, section_render_distance=args.radius/32, sub_division_size=64, service_threads=8)
 (client_home / 'config/voxy-config.json').write_text(json.dumps(voxy), encoding='utf-8')
 if args.model_options:
     (client_home / 'config/noxy-render.json').write_text(json.dumps({
@@ -91,7 +97,7 @@ assert out.is_relative_to(run.resolve())
 out.mkdir(exist_ok=False)
 processes = []
 logs = []
-report = {'mode': args.mode, 'variant': args.variant}
+report = {'mode': args.mode, 'variant': args.variant, 'radius': args.radius}
 if args.model_options: report['model_options'] = args.model_options
 
 def launch(kind, home):

@@ -7,10 +7,13 @@ import shutil
 import subprocess
 import time
 import uuid
+import csv
+import math
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
 parser.add_argument('--case', choices=['respawn','recovery','local-cache'], required=True)
+parser.add_argument('--launch-build',type=Path,default=root/'build')
 args = parser.parse_args()
 run = root / 'build/gameplay-lifecycle'
 server_home, client_home = run / 'server', run / 'client'
@@ -28,10 +31,26 @@ voxy.update(enabled=True,ingest_enabled=False,section_render_distance=.25,servic
 (client_home/'options.txt').write_text('lang:zh_cn\nguiScale:2\nmaxFps:60\nrenderDistance:2\npauseOnLostFocus:false\ntutorialStep:none\n',encoding='utf-8')
 out=run/('result-'+args.case+'-'+str(time.time_ns()));out.mkdir()
 processes=[];logs=[]
+measurements={}
+
+def measure_local(label,start):
+    end=state()['nano_time']
+    with (out/'client/client-samples.csv').open(encoding='utf-8') as file:
+        samples=[r for r in csv.DictReader(file) if start<=int(r['time_ns'])<=end]
+    with (out/'client/frames.csv').open(encoding='utf-8') as file:
+        frames=sorted(int(r['frame_ns'])/1e6 for r in csv.DictReader(file) if start<=int(r['time_ns'])<=end and r['in_world']=='true')
+    threads={}
+    with (out/'client/threads.csv').open(encoding='utf-8') as file:
+        for r in csv.DictReader(file):
+            if start<=int(r['time_ns'])<=end:threads.setdefault((r['id'],r['name']),[]).append(int(r['cpu_ns']))
+    measurements[label]={'seconds':(end-start)/1e9,'cpu_seconds':(int(samples[-1]['process_cpu_ns'])-int(samples[0]['process_cpu_ns']))/1e9,
+        'frame_p99_ms':frames[math.ceil(len(frames)*.99)-1],'frame_max_ms':frames[-1],
+        'thread_cpu_seconds':{name:(values[-1]-values[0])/1e9 for (_,name),values in threads.items()},'state':state()}
 
 def launch(kind,home):
-    spec=json.loads((root/'build'/('smoke-launch.json' if kind=='server' else 'client-launch.json')).read_text())
-    folders=spec['mod_classes'].split(';distant_smoke')[0]+f';distant_smoke%%{root / "build/classes/java/smoke"};distant_smoke%%{root / "build/resources/smoke"}'
+    build=args.launch_build.resolve()
+    spec=json.loads((build/('smoke-launch.json' if kind=='server' else 'client-launch.json')).read_text(encoding='utf-8'))
+    folders=spec['mod_classes'].split(';distant_smoke')[0]+f';distant_smoke%%{build / "classes/java/smoke"};distant_smoke%%{build / "resources/smoke"}'
     output=out/kind;output.mkdir()
     command=[a for a in spec['args'] if not a.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
     command[1:1]=['-Xmx3G','-Dfile.encoding=UTF-8','-Dstdout.encoding=UTF-8','-Dstderr.encoding=UTF-8','-Dfml.modFolders='+folders,'-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(output)]
@@ -80,8 +99,9 @@ try:
                 server('stop');service.wait(timeout=45);processes.remove(service)
             world.parent.mkdir(exist_ok=True);shutil.copytree(server_home/'world',world)
         game=launch('client',client_home);wait(lambda:state().get('ready'));client('open-world',world='Lifecycle')
-        wait(lambda:state().get('in_world'));client('local-cache-setup');
+        wait(lambda:state().get('in_world'));started=state()['nano_time'];client('local-cache-setup');
         wait(lambda:state().get('local_reason')=='范围内已完成',180)
+        measure_local('initial',started)
         print('LOCAL_CACHE_FILLED',json.dumps(state(),ensure_ascii=False),flush=True)
         client('disconnect');wait(lambda:state().get('ready'));client('open-world',world='Lifecycle')
         wait(lambda:state().get('in_world'));client('local-cache-setup');time.sleep(8)
@@ -92,10 +112,12 @@ try:
             client('respawn');wait(lambda:not state().get('dead'))
         client('local-route-setup');wait(lambda:state().get('y')==180);time.sleep(2)
         client('prediction-toggle',enabled=True)
+        started=state()['nano_time']
         client('cruise',waypoints=[[4,0],[4,4],[0,4],[0,0]],speed=22)
         wait(lambda:state().get('cruise_done') is False)
         wait(lambda:state().get('cruise_done'),90)
         wait(lambda:state().get('local_reason')=='范围内已完成' and state().get('prediction_amount')==0 and state().get('prediction_speed')==0,180)
+        measure_local('movement',started)
         settled=state();time.sleep(3)
         assert state()['local_checks']==settled['local_checks'], 'Stationary planner rescanned'
         client('move-camera',x=2048,z=0);time.sleep(2);client('local-pause');time.sleep(3)
@@ -134,7 +156,7 @@ try:
         wait(lambda:epoch()>before_epoch,15)
         after=client('discovery-state');assert after['regions']>0
         print('LIVE_IMPORT_RECOVERY_PASS',after,flush=True)
-    (out/'result.json').write_text(json.dumps(dict(passed=True,case=args.case,state=state()),ensure_ascii=False,indent=2),encoding='utf-8')
+    (out/'result.json').write_text(json.dumps(dict(passed=True,case=args.case,state=state(),measurements=measurements,launch_build=str(args.launch_build.resolve())),ensure_ascii=False,indent=2),encoding='utf-8')
 finally:
     for p in reversed(processes):
         if p.poll() is None:

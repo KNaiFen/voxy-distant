@@ -22,6 +22,7 @@ parser.add_argument('--model-matrix',action='store_true',help='Interpret order a
 parser.add_argument('--model-options',choices=['off','wait','budget','both'],help='Use identical model settings in both revision builds')
 parser.add_argument('--work-metrics',action='store_true',help='Count native work in both revision builds')
 parser.add_argument('--profile-client',action='store_true',help='Collect JFR; profiling results are separate from ordinary timing runs')
+parser.add_argument('--radius',type=int,default=24)
 args=parser.parse_args()
 if not args.model_matrix and args.baseline_build is None:parser.error('--baseline-build is required outside --model-matrix')
 builds={mode:root/'build' for mode in ('off','wait','budget','both')} if args.model_matrix else {'old':args.baseline_build.resolve(),'new':root/'build'}
@@ -119,7 +120,7 @@ for index,revision in enumerate(args.order.split(','),1):
     assert not output.exists()
     print(f'START {variant}',flush=True)
     command=['python',str(root/'tools/coarse-recovery-check.py'),'--mode','performance','--variant',variant,
-             '--launch-build',str(builds[revision])]
+             '--launch-build',str(builds[revision]),'--radius',str(args.radius)]
     if args.model_matrix:command+=['--model-options',revision]
     elif args.model_options:command+=['--model-options',args.model_options]
     if args.profile_client:command+=['--profile-client']
