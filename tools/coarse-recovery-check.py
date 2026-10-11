@@ -91,7 +91,8 @@ def launch(kind, home):
     spec = json.loads((spec_dir / f'{spec_name}-launch.json').read_text(encoding='utf-8'))
     folders = spec['mod_classes'].split(';distant_smoke')[0]
     jargs = [a for a in spec['args'] if not a.startswith(('-Dfml.modFolders=', '-Xmx', '-Xms'))]
-    folders += f';distant_smoke%%{root / "build/classes/java/smoke"};distant_smoke%%{root / "build/resources/smoke"}'
+    smoke_build = args.launch_build.resolve() if args.launch_build else root / 'build'
+    folders += f';distant_smoke%%{smoke_build / "classes/java/smoke"};distant_smoke%%{smoke_build / "resources/smoke"}'
     output = out / kind
     output.mkdir()
     jargs[1:1] = ['-Xmx4G', '-Xms1G', '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8',
@@ -337,13 +338,26 @@ try:
             command('auto-ingest', enabled=False)
             command('receive-disable')
             wait(lambda: state().get('status') == '服务端远景接收已关闭')
-            command('receive')
-            wait(lambda: int(sample()['geometry_sections']) > 0 and int(sample()['pending']) == 0 and int(sample()['queue']) == 0)
-            (out/'client/coverage.json').unlink()
-            command('audit')
-            wait(lambda: (out/'client/coverage.json').exists())
-            report['toggle_coverage'] = json.loads((out/'client/coverage.json').read_text(encoding='utf-8'))
-            assert report['toggle_coverage']['insufficient'] == 0, report
+            reopened = command('receive')
+            deadline = time.monotonic() + 120
+            while True:
+                last = sample()
+                # The disabled session has empty queues but still has geometry. Require a
+                # new active-session sample before testing recovery, then retain the zero-gap assertion.
+                ready = (int(last['time_ns']) > reopened['nano_time'] and last['status'].startswith('接收 ')
+                         and int(last['geometry_sections']) > 0 and last['scanning'] == 'false'
+                         and all(int(last[key]) == 0 for key in ('pending','queue','active','mesh_queue','invalid','full_retry','retries')))
+                if ready:
+                    (out/'client/coverage.json').unlink(missing_ok=True)
+                    command('audit')
+                    wait(lambda: (out/'client/coverage.json').exists())
+                    report['toggle_coverage'] = json.loads((out/'client/coverage.json').read_text(encoding='utf-8'))
+                    if report['toggle_coverage']['insufficient'] == 0:
+                        report['toggle_sample'] = last
+                        break
+                if time.monotonic() >= deadline:
+                    raise AssertionError(f'Reopened session did not recover: {last}; {report}')
+                time.sleep(1)
     if args.mode in ('extreme','performance'):
         console=(out/'client/console.log').read_text(encoding='utf-8')
         assert 'Critical error occurred in async processor' not in console
