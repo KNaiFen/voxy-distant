@@ -17,17 +17,17 @@ parser.add_argument('--warmup', type=int, default=10)
 parser.add_argument('--phases', action='store_true')
 parser.add_argument('--output', type=Path, default=root / 'build/region-cpu-comparison.json')
 options = parser.parse_args()
-args = json.loads((root / 'build/benchmarks/lod-square256-cache128/client-launch.json').read_text())['args']
-java = Path(args[0])
-classpath = args[args.index('-cp') + 1]
 results = {}
 for variant, checkout in [('baseline', options.baseline.resolve()), ('current', root)]:
+    args = json.loads((checkout / 'build/client-launch.json').read_text())['args']
+    java = Path(args[0])
+    classpath = args[args.index('-cp') + 1]
     classes = checkout / 'build/classes/java/main'
     output = root / ('build/region-cpu-' + variant)
     output.mkdir(exist_ok=True)
     subprocess.run([str(java.with_name('javac.exe')), '-proc:none', '-encoding', 'UTF-8',
                     '-cp', str(classes) + ';' + classpath, '-d', str(output),
-                    str(root / 'tools/RegionCpuCheck.java')], check=True)
+                    str(checkout / 'tools/RegionCpuCheck.java')], check=True)
     results[variant] = {}
     for mode in ('axis', 'diagonal', 'turns', 'replies'):
         command = [str(java), '-cp', str(output) + ';' + str(classes) + ';' + classpath,
