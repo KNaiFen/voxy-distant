@@ -119,7 +119,7 @@ public final class GenerationController {
         private final Map<Long, Conversion> converting = new HashMap<>();
         private final Set<Long> failed = new HashSet<>();
         private final LocalDiscovery discovery=new LocalDiscovery();
-        private final Map<ChunkPos,CompletableFuture<dev.voxydistant.compat.CoverageStore.Directory>> directories=new HashMap<>();
+        private final Map<ChunkPos,CompletableFuture<me.cortex.voxy.common.world.remote.CoverageStore.Directory>> directories=new HashMap<>();
         private final ConcurrentLinkedQueue<Conversion> finished = new ConcurrentLinkedQueue<>();
         private final AtomicLong memory = new AtomicLong();
         private final ThreadPoolExecutor workers;

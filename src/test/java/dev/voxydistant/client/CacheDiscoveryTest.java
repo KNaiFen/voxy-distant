@@ -1,6 +1,6 @@
 package dev.voxydistant.client;
 
-import dev.voxydistant.compat.CoverageStore;
+import me.cortex.voxy.common.world.remote.CoverageStore;
 import dev.voxydistant.config.DistanceBands;
 import dev.voxydistant.generation.NearbyChunks;
 import org.junit.jupiter.api.Test;

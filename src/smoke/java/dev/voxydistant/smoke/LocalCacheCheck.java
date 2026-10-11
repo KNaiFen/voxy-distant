@@ -1,5 +1,7 @@
 package dev.voxydistant.smoke;
 
+import me.cortex.voxy.common.world.remote.CoverageStore;
+
 import dev.voxydistant.compat.*;
 import dev.voxydistant.generation.GenerationController;
 import dev.voxydistant.movement.RequestShape;
@@ -40,7 +42,7 @@ final class LocalCacheCheck {
             public it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<byte[]> getIdMappingsData(){return new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();}
             public void flush(){}public void close(){}public void iteratePositions(int lod,java.util.function.LongConsumer callback){}
         };
-        var engine=new WorldEngine(storage);((EngineAccess)engine).distant$setCoverage(coverage);
+        var engine=new WorldEngine(storage);engine.setCoverage(coverage);
         var type=Class.forName("dev.voxydistant.generation.GenerationController$Session");
         var ctor=type.getDeclaredConstructor(ServerLevel.class,WorldEngine.class);ctor.setAccessible(true);
         Object session=ctor.newInstance(level,engine);var df=type.getDeclaredField("discovery");df.setAccessible(true);Object discovery=df.get(session);
@@ -57,7 +59,7 @@ final class LocalCacheCheck {
             if(missing){
                 for(var pos:expected)for(int y=level.getMinSection();y<level.getMaxSection();y++)coverage.markFull(pos.x,y,pos.z,true);
                 coverage.saveAfterWorldClosed();coverage=new CoverageStore(path);coverage.height(level.getMinSection(),level.getMaxSection());
-                ((EngineAccess)engine).distant$setCoverage(coverage);
+                engine.setCoverage(coverage);
                 move.invoke(discovery,RequestShape.circle(8,0,8),2);scan(session,refill,discovery);
                 move.invoke(discovery,RequestShape.circle(0,0,8),2);
                 if(!scan(session,refill,discovery).isEmpty())throw new AssertionError("Re-entered full columns were scheduled again");

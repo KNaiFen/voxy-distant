@@ -1,5 +1,7 @@
 package dev.voxydistant.client;
 
+import me.cortex.voxy.common.world.remote.CoverageStore;
+
 import com.mojang.logging.LogUtils;
 import dev.voxydistant.DebugLog;
 import static dev.voxydistant.DebugLog.Metric.*;
@@ -153,17 +155,19 @@ public final class RemoteClient {
         if(greeting!=null&&greeting.equals(hello)&&session!=null)return;
         boolean changed=greeting==null||!greeting.world().equals(hello.world());
         if(greeting!=null&&(changed||!greeting.dimension().equals(hello.dimension())))initialVersions.clear();
-        close();greeting=hello;
+        close();greeting=hello;me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=hello.world();
         if(DebugLog.enabled())DebugLog.log("CLIENT hello world={} dimension={} radius={} bands={}",hello.world(),hello.dimension(),hello.radius(),hello.bands());
         if(changed&&Minecraft.getInstance().level!=null)VoxyBridge.resetRenderer();
     }
     public static void tick() {
+        me.cortex.voxy.common.world.remote.RemoteLodDiagnostics.configure(DebugLog.enabled(),DebugLog.verbose(),DebugLog.mesh(),DistantConfig.DEBUG_INTERVAL.get());
+        me.cortex.voxy.common.world.remote.RemoteLodHooks.radiusSquared=renderRadiusSquared();
         retired.removeIf(s->s.worker.isTerminated());
         var mc=Minecraft.getInstance();
         var connection=mc.getConnection()==null?null:mc.getConnection().getConnection();
         if(connection!=cacheConnection){cacheConnection=connection;cacheBytes=-1;cacheColumns=-1;lastCacheRequest=0;}
         if(lightLevel!=mc.level){lightLevel=mc.level;lightReady.clear();}
-        if(mc.level==null||mc.player==null){close();greeting=null;initialVersions.clear();maintenancePaused=false;return;}
+        if(mc.level==null||mc.player==null){close();greeting=null;me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=null;initialVersions.clear();maintenancePaused=false;return;}
         if(session!=null&&session.level!=mc.level)close();
         if(greeting==null)return;
         if(maintenancePaused&&mc.player.tickCount%20==0)mc.gui.setOverlayMessage(net.minecraft.network.chat.Component.literal("服务端正在导入远景"),false);
@@ -207,7 +211,7 @@ public final class RemoteClient {
             s.debugAt=now;s.debugReceived=s.received;s.debugApplied=s.applied;s.debugTicks=s.ticks;s.requestStates.clear();
             DebugLog.log("CLIENT state epoch={} center={},{} radius={} bands={} applied={} received_payload_bytes={} reserved_bytes={} receive_limit={} snapshot_bytes={} snapshot_limit={} advertised_credit={} pending={}/{} invalid={} full_retry={} worker_queue={} worker_active={} discovering={} request_state={}",s.epoch,s.x,s.z,s.radius,s.hello.bands(),s.applied,s.received,s.memory.get(),s.receiveLimit,s.snapshotMemory.get(),s.snapshotLimit,s.networkCapacity,s.pending.size(),DistantConfig.REQUEST_WINDOW.get(),s.invalid.size(),s.fullRetry.size(),s.worker.getQueue().size(),s.worker.getActiveCount(),s.discovery.busy(),s.requestState);
             var directories=coverageUsage(s);DebugLog.log("CLIENT directory prepared={} boundary_checks={} column_checks={} reads={} migrations={} queries={}",s.discovery.prepared,s.discovery.boundaryChecks,s.discovery.checks,directories.reads(),directories.migrations(),s.regionQueries.size());
-            DebugLog.timings("CLIENT");
+            DebugLog.timings("CLIENT");me.cortex.voxy.common.world.remote.RemoteLodDiagnostics.timings();
             long oldest=0;for(var requested:s.pending.values())oldest=Math.max(oldest,now-requested.started());
             synchronized(s.assemblies){DebugLog.log("CLIENT pipeline world={} dimension={} epoch={} partial_columns={} partial_batches={} oldest_request_ms={} ingest_jobs={} download_kib={} duty={} retry_cooldown={}",s.hello.world(),s.hello.dimension(),s.epoch,s.assemblies.size(),s.batchAssemblies.size(),DebugLog.millis(oldest),s.engine.instanceIn.getIngestService().getTaskCount(),DistantConfig.DOWNLOAD_KBPS.get(),DistantConfig.RECEIVE_DUTY.get(),s.retries.size());}
             for(var retry:s.retries.oldest(4))DebugLog.log("CLIENT retry_wait epoch={} x={} z={} desired={} attempts={} urgent={} remaining_ms={}",s.epoch,ChunkPos.getX(retry.position()),ChunkPos.getZ(retry.position()),retry.desired(),retry.attempts(),retry.urgent(),DebugLog.millis(Math.max(0,retry.due()-now)));
@@ -232,7 +236,7 @@ public final class RemoteClient {
                 :s.x!=x||s.z!=z||s.requestedRadius!=requested||indexChanged||s.radius<requested&&s.ticks-s.lastPressureTick>=200&&s.ticks%20==0
                 ?coverage.limitRadius(requested,x,z):s.radius;
         s.requestedRadius=requested;
-        if((motion.amount()!=0||motion.centerX()!=motion.x()||motion.centerZ()!=motion.z())&&(s.movementRevision!=motion.revision()||radius!=s.radius||indexChanged))radius=Math.min(radius,coverage.limitShape(motion.shape(radius,s.hello.radius()),Math.min(radius,input.renderRadius())));
+        if((motion.amount()!=0||motion.centerX()!=motion.x()||motion.centerZ()!=motion.z())&&(s.movementRevision!=motion.revision()||radius!=s.radius||indexChanged))radius=Math.min(radius,VoxyBridge.limitShape(coverage,motion.shape(radius,s.hello.radius()),Math.min(radius,input.renderRadius())));
         boolean teleportMove=s.x!=Integer.MIN_VALUE&&(Math.abs((long)x-s.x)>32||Math.abs((long)z-s.z)>32);
         if(s.x==Integer.MIN_VALUE||s.shape==null||teleportMove||s.radius!=radius||s.view!=view||s.movementRevision!=motion.revision()) {
             if(DebugLog.enabled())DebugLog.log("CLIENT move epoch={} from_x={} from_z={} x={} z={} generation={} radius={} view={}",s.epoch,s.x,s.z,x,z,s.generation+1,radius,view);
@@ -728,7 +732,7 @@ public final class RemoteClient {
         for(int y=s.hello.minY();y<s.hello.maxY();y++)s.latestSnapshots.remove(SectionPos.asLong(x,y,z));
     }
     private static void pace(long started){double duty=DistantConfig.RECEIVE_DUTY.get();if(duty<1){long timing=DebugLog.start();java.util.concurrent.locks.LockSupport.parkNanos((long)((System.nanoTime()-started)*(1/duty-1)));DebugLog.end(CLIENT_PACE,timing);}}
-    private static void failed(Session s,RuntimeException e){failure=e.toString();LOG.error("Voxy Distant receive failed",e);Minecraft.getInstance().execute(()->{if(session==s){Protocol.CHANNEL.sendToServer(new Protocol.Requests(s.epoch,0,s.view,DistantConfig.DOWNLOAD_KBPS.get(),s.networkCapacity,List.of()));close();greeting=null;}});}
+    private static void failed(Session s,RuntimeException e){failure=e.toString();LOG.error("Voxy Distant receive failed",e);Minecraft.getInstance().execute(()->{if(session==s){Protocol.CHANNEL.sendToServer(new Protocol.Requests(s.epoch,0,s.view,DistantConfig.DOWNLOAD_KBPS.get(),s.networkCapacity,List.of()));close();greeting=null;me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=null;}});}
     public static String status(){
         if(maintenancePaused)return "服务端正在导入远景";
         Session s=session;
@@ -742,7 +746,7 @@ public final class RemoteClient {
     }
     public static void close(){
         Session s=session;if(s==null)return;
-        s.closed=true;session=null;
+        s.closed=true;session=null;me.cortex.voxy.common.world.remote.RemoteLodHooks.radiusSquared=-1;
         if(DebugLog.enabled())DebugLog.log("CLIENT close epoch={} applied={} payload_bytes={} pending={} worker_queue={}",s.epoch,s.applied,s.received,s.pending.size(),s.worker.getQueue().size());
         s.releaseOnTermination=true;
         // Cleanup stays behind the current write; the game thread never waits for its monitor.

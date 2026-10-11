@@ -5,9 +5,8 @@ import dev.voxydistant.DebugLog;
 import static dev.voxydistant.DebugLog.Metric.*;
 import me.cortex.voxy.common.voxelization.VoxelizedSection;
 import me.cortex.voxy.common.world.WorldEngine;
-import me.cortex.voxy.common.world.WorldSection;
 import me.cortex.voxy.common.world.other.Mapper;
-import dev.voxydistant.compat.mixin.UpdaterAccessor;
+import me.cortex.voxy.common.world.remote.RemoteLodWorld;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.resources.ResourceLocation;
@@ -16,37 +15,9 @@ import net.minecraft.resources.ResourceLocation;
 public final class CoarseLodReceiver {
     private static final ThreadLocal<VoxelizedSection> BUFFER=ThreadLocal.withInitial(VoxelizedSection::createEmpty);
     public static final class Batch {
-        private static final int MAX_PENDING=24;
-        private final WorldEngine world;
-        private final CoverageStore coverage;
-        private final java.util.Map<Long,Node> pending=new java.util.HashMap<>();
-        public Batch(WorldEngine world){this.world=world;coverage=VoxyBridge.coverage(world);}
-        private void add(java.util.Map<Long,Integer> touched,int min){
-            for(var entry:touched.entrySet()){
-                long key=entry.getKey();coverage.awaitingSave(key);
-                var node=pending.get(key);
-                if(node==null){node=new Node(world.acquire(key));pending.put(key,node);}
-                node.neighbors|=entry.getValue()&63;
-                node.children|=entry.getValue()>>>8;
-                node.fullOccupancy|=min==0;
-            }
-            if(pending.size()>=MAX_PENDING)flush();
-        }
-        private void flush(){
-            try{for(var node:pending.values()){
-                var section=node.section;
-                if(section.lvl>0){if(node.fullOccupancy)VoxyBridge.occupancy(section);else VoxyBridge.occupancy(section,node.children);}
-                world.markDirty(section,WorldEngine.DEFAULT_UPDATE_FLAGS,node.neighbors);
-                world.saveSection(section,true,false);
-            }}finally{for(var node:pending.values())node.section.release();pending.clear();}
-        }
-        public void finish(){synchronized(coverage){flush();}}
-        private static final class Node {
-            final WorldSection section;
-            int neighbors,children;
-            boolean fullOccupancy;
-            Node(WorldSection section){this.section=section;}
-        }
+        private final me.cortex.voxy.common.world.remote.RemoteLodWorld.Batch nativeBatch;
+        public Batch(WorldEngine world){nativeBatch=new me.cortex.voxy.common.world.remote.RemoteLodWorld.Batch(world);}
+        public void finish(){nativeBatch.finish();}
     }
     public static void receive(WorldEngine world,LodColumn column,RegistryAccess registries) {
         receive(world,column,registries,false);
@@ -67,7 +38,7 @@ public final class CoarseLodReceiver {
             coverage.restrict(column.x(),column.z(),column.minY(),column.minY()+column.sections().length,column.version(),authoritative);
             coverage.meshBegin(column.x(),column.z(),column.minY(),column.minY()+column.sections().length);
             try {
-            var touched=new java.util.HashMap<Long,Integer>();
+            var nativeBatch=batch==null?new RemoteLodWorld.Batch(world):batch.nativeBatch;
             // insertLevel reads only the level just written below; other levels may retain old data.
             var vs=BUFFER.get();
             for(int s=0;s<column.sections().length;s++) {
@@ -75,7 +46,7 @@ public final class CoarseLodReceiver {
                 if(!coverage.accepts(column.x(),y,column.z(),column.version(),min))continue;
                 var section=column.sections()[s];
                 for(int l=min+1;l<=4;l++)if(section[l]==null)section[l]=LodColumn.reduce(section[l-1]);
-                vs.setPosition(column.x(),y,column.z());
+                vs.setPosition(column.x(),y,column.z());vs.lvl0NonAirCount=0;
                 boolean air=true;
                 for(int l=min;l<=4;l++) {
                     int offset=VoxelizedSection.getBaseIndexForLevel(l);
@@ -83,42 +54,17 @@ public final class CoarseLodReceiver {
                         long v=section[l][i];int block=states[LodColumn.state(v)];
                         vs.section[offset+i]=block==0?Mapper.airWithLight(LodColumn.light(v)):Mapper.composeMappingId((byte)LodColumn.light(v),block,biomes[LodColumn.biome(v)]);
                         if(l==min&&block!=0)air=false;
+                        if(l==0&&block!=0)vs.lvl0NonAirCount++;
                     }
-                    var target=world.acquire(l,column.x()>>(l+1),y>>(l+1),column.z()>>(l+1));
-                    try {
-                        long status=UpdaterAccessor.distant$insertLevel(vs,target);
-                        if(l==0){int nonAir=0;for(long v:section[0])if(LodColumn.state(v)!=0)nonAir++;target.addNonEmptyBlockCount(nonAir-(4096-(int)((status>>1)&8191)));target.updateLvl0State();}
-                        int neighbors=0;
-                        if((status&1)!=0){
-                            neighbors|=((y^(y-1))>>(l+1))==0?0:1;
-                            neighbors|=((y^(y+1))>>(l+1))==0?0:2;
-                            neighbors|=((column.x()^(column.x()-1))>>(l+1))==0?0:4;
-                            neighbors|=((column.x()^(column.x()+1))>>(l+1))==0?0:8;
-                            neighbors|=((column.z()^(column.z()-1))>>(l+1))==0?0:16;
-                            neighbors|=((column.z()^(column.z()+1))>>(l+1))==0?0:32;
-                        }
-                        if(min>0&&l>0){int child=me.cortex.voxy.common.world.WorldSection.getChildIndex((column.x()>>l)&1,(y>>l)&1,(column.z()>>l)&1);neighbors|=(1<<child)<<8;}
-                        touched.merge(target.key,neighbors,(a,b)->a|b);
-                    } finally {target.release();}
                 }
-                coverage.received(column.x(),y,column.z(),column.version(),min,air);
+                RemoteLodWorld.insertSparse(world,vs,min,column.version(),air,nativeBatch);
+
             }
             // Publish the now-complete child masks after coverage counters were updated.
             DebugLog.end(CLIENT_VOXELS,voxels);long publish=DebugLog.start();
-            if(batch==null)publish(world,coverage,touched,min);
-            else batch.add(touched,min);
+            if(batch==null)nativeBatch.finish();else nativeBatch.flushIfFull();
             DebugLog.end(CLIENT_PUBLISH_SAVE,publish);
             }finally{coverage.meshEnd(world,column.x(),column.z(),column.minY(),column.minY()+column.sections().length);}
-        }
-    }
-    private static void publish(WorldEngine world,CoverageStore coverage,java.util.Map<Long,Integer> touched,int min){
-        for(var entry:touched.entrySet()){
-            long key=entry.getKey();var section=world.acquire(key);
-            try{
-                if(section.lvl>0){if(min==0)VoxyBridge.occupancy(section);else VoxyBridge.occupancy(section,entry.getValue()>>>8);}
-                world.markDirty(section,WorldEngine.DEFAULT_UPDATE_FLAGS,entry.getValue()&63);
-                coverage.awaitingSave(key);world.saveSection(section,true,false);
-            }finally{section.release();}
         }
     }
     private CoarseLodReceiver(){}

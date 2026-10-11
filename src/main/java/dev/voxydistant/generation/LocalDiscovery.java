@@ -1,5 +1,7 @@
 package dev.voxydistant.generation;
 
+import me.cortex.voxy.common.world.remote.CoverageStore;
+
 import dev.voxydistant.movement.RequestShape;
 import net.minecraft.world.level.ChunkPos;
 import java.util.*;
@@ -30,7 +32,7 @@ final class LocalDiscovery {
     private static int rxFor(long key){return ChunkPos.getX(key);}
     private static int rzFor(long key){return ChunkPos.getZ(key);}
     boolean contains(int x,int z){return shape!=null&&shape.contains(x,z)&&Math.max(Math.abs((long)x-shape.playerX()),Math.abs((long)z-shape.playerZ()))>view;}
-    void coverage(int rx,int rz,dev.voxydistant.compat.CoverageStore.Directory directory){
+    void coverage(int rx,int rz,me.cortex.voxy.common.world.remote.CoverageStore.Directory directory){
         var region=regions.get(key(rx,rz));if(region==null)return;
         region.full=new BitSet(1024);
         for(int i=0;i<1024;i++)if(directory.levels[i]==0)region.full.set(i);

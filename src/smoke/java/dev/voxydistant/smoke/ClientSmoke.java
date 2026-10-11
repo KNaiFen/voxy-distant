@@ -1,5 +1,7 @@
 package dev.voxydistant.smoke;
 
+import me.cortex.voxy.common.world.remote.CoverageStore;
+
 import dev.voxydistant.compat.*;
 import dev.voxydistant.data.*;
 import me.cortex.voxy.common.config.section.SectionStorage;
@@ -24,7 +26,7 @@ public final class ClientSmoke {
             public it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<byte[]> getIdMappingsData(){return new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();}
             public void flush(){}public void close(){}public void iteratePositions(int level,java.util.function.LongConsumer callback){}
         };
-        var engine=new WorldEngine(storage);var index=new CoverageStore(Files.createTempDirectory("distant-client-smoke").resolve("coverage"));index.remote(0,32,64);((EngineAccess)engine).distant$setCoverage(index);
+        var engine=new WorldEngine(storage);var index=new CoverageStore(Files.createTempDirectory("distant-client-smoke").resolve("coverage"));index.remote(0,32,64);engine.setCoverage(index);
         engine.setSaveCallback((world,section,nonBlocking,acquired)->{section.setNotDirty();index.saved(section.key,index.meshGeneration(section.key));return false;});
         var registry=new MappedRegistry<Biome>(Registries.BIOME,com.mojang.serialization.Lifecycle.stable());
         registry.register(Biomes.PLAINS,new Biome.BiomeBuilder().hasPrecipitation(true).temperature(.8f).downfall(.4f).specialEffects(new BiomeSpecialEffects.Builder().fogColor(0).waterColor(0).waterFogColor(0).skyColor(0).build()).mobSpawnSettings(MobSpawnSettings.EMPTY).generationSettings(BiomeGenerationSettings.EMPTY).build(),com.mojang.serialization.Lifecycle.stable());registry.freeze();
@@ -79,7 +81,7 @@ public final class ClientSmoke {
         var emptyCoverage=new CoverageStore(Files.createTempDirectory("distant-empty-race").resolve("coverage"));emptyCoverage.remote(0,32,64);
         emptyCoverage.meshBegin(0,0,0,1);emptyCoverage.meshEnd(0,0,0,1);
         var oldEmpty=me.cortex.voxy.client.core.rendering.building.BuiltSection.empty(parent);
-        ((MeshStamp)(Object)oldEmpty).distant$stamp(emptyCoverage,emptyCoverage.meshGeneration(parent));
+        oldEmpty.stamp(emptyCoverage,emptyCoverage.meshGeneration(parent));
         emptyCoverage.meshBegin(0,0,0,1);emptyCoverage.meshEnd(0,0,0,1);
         int beforeEmpty=active.get(parent)&0xffffff;
         check(storeGeometry(nodes,beforeEmpty)!=me.cortex.voxy.client.core.rendering.hierachical.NodeManager.EMPTY_GEOMETRY_ID,"parent has geometry before old empty result");
@@ -90,7 +92,7 @@ public final class ClientSmoke {
         var storeField=nodes.getClass().getDeclaredField("nodeData");storeField.setAccessible(true);
         var store=(me.cortex.voxy.client.core.rendering.hierachical.NodeStore)storeField.get(nodes);
         check((store.getNodeChildExistence(active.get(parent)&0xffffff)&255)==255,"current mesh restores subdivision after temporary zero mask");
-        var accepted=mesh(parent,37);((MeshStamp)(Object)accepted).distant$stamp(emptyCoverage,emptyCoverage.meshGeneration(parent));
+        var accepted=mesh(parent,37);accepted.stamp(emptyCoverage,emptyCoverage.meshGeneration(parent));
         watcher.unwatch(parent,WorldEngine.UPDATE_TYPE_BLOCK_BIT);
         nodes.processGeometryResult(accepted);
         check(emptyCoverage.cachedMeshChildren(parent)==-1,"discarded current mesh cannot publish a child mask");
@@ -98,7 +100,7 @@ public final class ClientSmoke {
         nodes.processRequest(parent);
         var coverage=new CoverageStore(Files.createTempDirectory("distant-stale-mesh").resolve("coverage"));coverage.remote(0,32,64);
         long child=CoverageStore.node(1,0,0,0);var stale=mesh(child,0);
-        ((MeshStamp)(Object)stale).distant$stamp(coverage,coverage.meshGeneration(child));
+        stale.stamp(coverage,coverage.meshGeneration(child));
         synchronized(coverage){coverage.meshBegin(0,0,0,1);coverage.meshEnd(0,0,0,1);}
         nodes.processGeometryResult(stale);
         check((active.get(child)&0x80000000)!=0,"stale child does not satisfy split request");
@@ -146,15 +148,14 @@ public final class ClientSmoke {
         var written=new CoverageStore(path);written.remote(0,32,64);
         written.received(64,0,-64,123,0,false);written.received(68,0,-64,123,2,false);
         written.saveAfterWorldClosed();
-        var reopened=new CoverageStore(path);reopened.remote(0,32,64);((EngineAccess)engine).distant$setCoverage(reopened);
+        var reopened=new CoverageStore(path);reopened.remote(0,32,64);engine.setCoverage(reopened);
         var fine=engine.acquire(1,16,0,-16);var coarse=engine.acquire(1,17,0,-16);
         fine._unsafeSetNonEmptyChildren((byte)255);coarse._unsafeSetNonEmptyChildren((byte)255);
-        // Exercise the real transformed factory hook, before any column lookup or new packet.
+        // Exercise native coverage preparation before any column lookup or new packet.
         var factory=new me.cortex.voxy.client.core.rendering.building.RenderDataFactory(engine,null,false);
-        var start=Arrays.stream(factory.getClass().getDeclaredMethods()).filter(m->m.getName().contains("distant$start")).findFirst().orElseThrow();start.setAccessible(true);
         try{
             check(!reopened.canSplit(fine.key),"cold coverage has not yet been read");
-            start.invoke(factory,fine,new org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<me.cortex.voxy.client.core.rendering.building.BuiltSection>("generateMesh",false));
+            reopened.prepareMesh(fine.key);
             check(VoxyBridge.renderChildrenForMesh(fine)==(byte)255,"reopened cached mesh restores children before its first build, without a packet or movement");
             check(VoxyBridge.renderChildren(coarse)==0,"persisted coarse coverage still blocks unsafe subdivision");
             check(reopened.column(64,-64,0,1).equals(new CoverageStore.Stamp(123,0)),"cache version and fine precision survive reopen");
@@ -178,8 +179,8 @@ public final class ClientSmoke {
             }finally{parent.release();}
             synchronized(reopened){reopened.meshBegin(64,-64,0,1);reopened.meshEnd(64,-64,0,1);}
             check(reopened.meshGeneration(fine.key)>0,"later voxel writes still advance mesh generations");
-        }finally{factory.free();fine.release();coarse.release();reopened.closeUnconfirmed();((EngineAccess)engine).distant$setCoverage(original);}
-        System.out.println("DISTANT_CACHED_MESH_PASS: reopened disk coverage restored by transformed mesh hook before first mesh, with no network or movement");
+        }finally{factory.free();fine.release();coarse.release();reopened.closeUnconfirmed();engine.setCoverage(original);}
+        System.out.println("DISTANT_CACHED_MESH_PASS: reopened disk coverage restored by native mesh preparation, with no network or movement");
     }
     private static void checkIndexRebuild()throws Exception{
         var backend=new me.cortex.voxy.common.config.storage.rocksdb.RocksDBStorageBackend(Files.createTempDirectory("distant-rebuild-voxy").toString());
@@ -191,7 +192,7 @@ public final class ClientSmoke {
             try{Arrays.fill(section._unsafeGetRawDataArray(),Mapper.AIR);section._unsafeGetRawDataArray()[0]=Mapper.composeMappingId((byte)0,stone,0);section._unsafeSetNonEmptyChildren((byte)1);if(level==0)section.addNonEmptyBlockCount(1);storage.saveSection(section);}finally{section.release();}
         }
         var empty=WorldSection._createRawUntrackedUnsafeSection(0,-17,-1,-17);empty.acquire();try{Arrays.fill(empty._unsafeGetRawDataArray(),Mapper.AIR);storage.saveSection(empty);}finally{empty.release();}storage.flush();
-        var path=Files.createTempDirectory("distant-rebuild-index").resolve("coverage.bin");var index=new CoverageStore(path);index.remote(-4,32,64);((EngineAccess)world).distant$setCoverage(index);
+        var path=Files.createTempDirectory("distant-rebuild-index").resolve("coverage.bin");var index=new CoverageStore(path);index.remote(-4,32,64);world.setCoverage(index);
         var database=CoverageStore.openDatabase(path.resolveSibling("coverage.bin.rocksdb")).join();
         // Reproduce the false-ready marker from the deleted startup check.
         database.put("coverage-directory-progress-v2".getBytes(java.nio.charset.StandardCharsets.UTF_8),ByteBuffer.allocate(9).put((byte)1).putLong(0).array());
@@ -210,14 +211,14 @@ public final class ClientSmoke {
             check(page[1+8*9]==20,"coarse L4 geometry precision recovered with pending validation");
             check(page[1+16*9]==5,"unobserved AIR octant remains unknown");
         }
-        index=new CoverageStore(path);index.remote(-4,32,64);((EngineAccess)world).distant$setCoverage(index);
+        index=new CoverageStore(path);index.remote(-4,32,64);world.setCoverage(index);
         for(int y=0;y<2;y++)index.received(0,y,0,12,2,true);
         index.restrict(0,0,0,2,13);index.received(0,0,0,13,1,false);
         check(index.rebuildIndex(world,()->false,p->{}).sections()==6,"second force pass scans data again");
         check(index.column(0,0,0,1).equals(new CoverageStore.Stamp(13,1)),"confirmed current detail survives merge");
         check(index.column(0,0,1,2).equals(new CoverageStore.Stamp(13,5)),"pending refresh survives merge");
         index.closeUnconfirmed();
-        index=new CoverageStore(path);index.remote(-4,32,64);((EngineAccess)world).distant$setCoverage(index);
+        index=new CoverageStore(path);index.remote(-4,32,64);world.setCoverage(index);
         index.rebuildIndex(world,()->false,p->{});check(index.directory(0,0,false).column(0).level()==5,"unsafe guard survives force rebuild and reopen");
         // Concurrent ingest during the storage scan must win when the page is merged.
         final CoverageStore current=index;boolean[] saved={false};
@@ -233,7 +234,7 @@ public final class ClientSmoke {
         try{index.rebuildIndex(concurrent,()->false,p->{});}finally{concurrent.free();}
         check(index.column(0,0,0,1).equals(new CoverageStore.Stamp(99,0)),"live save during scan wins over recovered geometry");
         try{index.rebuildIndex(world,()->true,p->{});throw new AssertionError("cancelled rebuild must stop");}catch(java.util.concurrent.CancellationException expected){}
-        index.saveAfterWorldClosed();index=new CoverageStore(path);index.remote(-4,32,64);((EngineAccess)world).distant$setCoverage(index);
+        index.saveAfterWorldClosed();index=new CoverageStore(path);index.remote(-4,32,64);world.setCoverage(index);
         check(index.directory(0,0,false)!=null,"rebuild persists directories without startup migration");
         check(index.column(0,0,0,1).equals(new CoverageStore.Stamp(99,0)),"rebuild preserves version after disk reopen");
         world.free();

@@ -1,5 +1,7 @@
 package dev.voxydistant.smoke;
 
+import me.cortex.voxy.common.world.remote.CoverageStore;
+
 import dev.voxydistant.client.RemoteClient;
 import dev.voxydistant.compat.*;
 import dev.voxydistant.data.*;
