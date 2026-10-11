@@ -24,6 +24,9 @@ parser.add_argument('--generate-missing', action='store_true')
 parser.add_argument('--uncached-target', type=int, default=128)
 parser.add_argument('--debug', action='store_true')
 parser.add_argument('--launch-build', type=Path, help='Use an isolated revision build for the A/B performance comparison')
+parser.add_argument('--model-options', choices=['off', 'wait', 'budget', 'both'], help='Compare native Noxy model switches in the disposable client')
+parser.add_argument('--profile-client', action='store_true', help='Record JFR during measured client work; keep separate from timing comparisons')
+parser.add_argument('--visual-check', action='store_true', help='Toggle natural leaves and reload resources after performance windows')
 args = parser.parse_args()
 run = root / 'build/coarse-recovery-travel'
 run.mkdir(exist_ok=True)
@@ -72,6 +75,10 @@ if args.debug:
 voxy = json.loads((client_home / 'config/voxy-config.json').read_text(encoding='utf-8'))
 voxy.update(ingest_enabled=False, section_render_distance=.75, sub_division_size=64, service_threads=8)
 (client_home / 'config/voxy-config.json').write_text(json.dumps(voxy), encoding='utf-8')
+if args.model_options:
+    (client_home / 'config/noxy-render.json').write_text(json.dumps({
+        'voxy.waitForModels': args.model_options in ('wait','both'),
+        'voxy.budgetModelUploads': args.model_options in ('budget','both')}), encoding='utf-8')
 if args.variant.endswith('-cold'):
     disposable_cache = (client_home / '.voxy').resolve()
     assert disposable_cache.is_relative_to((root / 'build/coarse-recovery-travel').resolve())
@@ -84,6 +91,7 @@ out.mkdir(exist_ok=False)
 processes = []
 logs = []
 report = {'mode': args.mode, 'variant': args.variant}
+if args.model_options: report['model_options'] = args.model_options
 
 def launch(kind, home):
     spec_dir = args.launch_build.resolve() if args.launch_build else base
@@ -100,6 +108,8 @@ def launch(kind, home):
     jargs += ['--mixin.config', 'distant_benchmark.mixins.json']
     if kind == 'client':
         jargs.insert(1, '-DvoxyDistant.fixedCamera=true')
+        if args.model_options or args.visual_check:
+            jargs.insert(1, '-DvoxyDistant.modelMetrics=true')
         if args.mode == 'extreme':
             jargs[1:1]=['-Dvoxy.verifyNodeManager=true','-DvoxyDistant.nodeDiagnostic=true','-DvoxyDistant.visibilityDiagnostic=true']
         jargs += ['--username', 'LodBench', '--width', '1280', '--height', '720']
@@ -227,6 +237,16 @@ try:
     if args.mode == 'performance':
         server_command('gamerule randomTickSpeed 0\ngamerule doMobSpawning false\nkill @e[type=!player]\ntime set noon\ngamerule doDaylightCycle false\nweather clear\ngamerule doWeatherCycle false')
         time.sleep(15)
+    if args.visual_check:
+        # Vanilla fixtures beyond the near terrain, with a stone backplate to expose leaf holes.
+        server_command('forceload add -48 224 48 256')
+        time.sleep(5)
+        for x,block in [(-48,'oak_leaves[persistent=true]'),(-24,'birch_leaves[persistent=true]'),(0,'glass'),(24,'water')]:
+            server_command(f'fill {x} 210 230 {x+15} 225 245 minecraft:{block}')
+            server_command(f'fill {x} 208 250 {x+15} 227 250 minecraft:stone')
+        server_command('fill -48 227 230 -33 227 245 minecraft:grass_block')
+        server_command('fill -48 228 230 -33 228 245 minecraft:dandelion')
+        time.sleep(5)
     if args.mode in ('travel','extreme','performance'):
         if not (run/'import-complete').exists():
             server_command('voxydistant import')
@@ -241,6 +261,22 @@ try:
     if args.mode=='performance':
         command('cpu-view')
         time.sleep(10)
+        if args.model_options:
+            model_start=performance_mark()
+            report['model_burst']=command('model-burst')
+            burst_time=report['model_burst']['nano_time']
+            wait(lambda:state().get('nano_time',0)>burst_time+3_000_000_000 and
+                 state().get('model_pending')==0 and state().get('model_parked')==0,180)
+            performance_record('model_burst',model_start)
+            report['model_completed']=command('model-status')
+            assert report['model_completed']['model_pending']==0
+            command('renderer')
+            time.sleep(5)
+        if args.profile_client:
+            spec=json.loads(((args.launch_build.resolve() if args.launch_build else base)/'client-launch.json').read_text(encoding='utf-8'))
+            jcmd=str(Path(spec['args'][0]).with_name('jcmd.exe'))
+            subprocess.run([jcmd,str(client.pid),'JFR.start','name=optimization','settings=profile',
+                            'filename='+str(out/'client/profile.jfr'),'dumponexit=true'],check=True)
         receive_start=performance_mark()
     command('receive')
     if args.mode=='performance':
@@ -273,6 +309,30 @@ try:
             positions=list(csv.DictReader(file))
         assert min(float(row['x']) for row in positions)<-80 and max(float(row['x']) for row in positions)>80
         report['server_x_bounds']=[min(float(row['x']) for row in positions),max(float(row['x']) for row in positions)]
+        if args.model_options:
+            report['resources']=command('model-resources')
+        if args.visual_check:
+            server_command('tp LodBench 0 260 0')
+            command('move-camera',x=0,y=260,z=0,pitch=10)
+            performance_settle()
+            command('gpu-timing',enabled=True)
+            report['biome_burst']=command('model-biomes')
+            biome_time=report['biome_burst']['nano_time']
+            wait(lambda:state().get('nano_time',0)>biome_time and state().get('model_pending')==0,120)
+            report['leaf_views']=[]
+            for natural in (False,True,False):
+                report['leaf_views'].append(command('natural-leaves',enabled=natural))
+                performance_settle();time.sleep(10)
+                performance_audit('natural_'+str(natural))
+                assert report['natural_'+str(natural)]['insufficient']==0
+                report['leaf_views'].append(command('screenshot'))
+            report['resource_reload']=command('resource-reload')
+            wait(lambda:state().get('nano_time',0)>report['resource_reload']['nano_time'] and not state().get('overlay'),120)
+            performance_settle()
+            performance_audit('reload_coverage')
+            assert report['reload_coverage']['insufficient']==0
+            report['resource_reload_view']=command('screenshot')
+            command('gpu-timing',enabled=False)
     elif args.mode == 'request':
         command('receive-disable')
         time.sleep(1)

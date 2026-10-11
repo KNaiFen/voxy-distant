@@ -11,14 +11,19 @@ import math
 from pathlib import Path
 import shutil
 import subprocess
+import stat
 
 root=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser()
-parser.add_argument('--baseline-build',type=Path,required=True)
+parser.add_argument('--baseline-build',type=Path)
 parser.add_argument('--order',default='old,new,new,old,old,new')
 parser.add_argument('--output',type=Path,default=root/'build/lod-performance-evidence')
+parser.add_argument('--model-matrix',action='store_true',help='Interpret order as off/wait/budget/both using the current Noxy build')
+parser.add_argument('--model-options',choices=['off','wait','budget','both'],help='Use identical model settings in both revision builds')
+parser.add_argument('--profile-client',action='store_true',help='Collect JFR; profiling results are separate from ordinary timing runs')
 args=parser.parse_args()
-builds={'old':args.baseline_build.resolve(),'new':root/'build'}
+if not args.model_matrix and args.baseline_build is None:parser.error('--baseline-build is required outside --model-matrix')
+builds={mode:root/'build' for mode in ('off','wait','budget','both')} if args.model_matrix else {'old':args.baseline_build.resolve(),'new':root/'build'}
 run=root/'build/coarse-recovery-travel'
 evidence=args.output.resolve()
 evidence.mkdir(exist_ok=True)
@@ -26,7 +31,10 @@ evidence.mkdir(exist_ok=True)
 def remove(path):
     path=path.resolve()
     assert path.is_relative_to((root/'build').resolve())
-    if path.is_dir():shutil.rmtree(path)
+    if path.is_dir():
+        for item in [path,*path.rglob('*')]:
+            assert not item.is_symlink() and not (getattr(item.lstat(),'st_file_attributes',0)&stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        shutil.rmtree(path)
     elif path.exists():path.unlink()
 
 def rows(path,start,end):
@@ -35,7 +43,7 @@ def rows(path,start,end):
 
 def distribution(values):
     values=sorted(values)
-    return {'n':len(values),'mean':sum(values)/len(values),
+    return {'n':len(values),'mean':sum(values)/len(values),'max':values[-1],
             'p95':values[math.ceil(len(values)*.95)-1],'p99':values[math.ceil(len(values)*.99)-1],
             'over_33ms':sum(v>33.333 for v in values),'over_50ms':sum(v>50 for v in values)}
 
@@ -87,6 +95,14 @@ def summarize(output):
             'completed_delta':int(server[-1]['completed'])-int(server[0]['completed']),
             'peak_speed':max(s['prediction_speed'] for s in states),
         }
+        if args.model_matrix or args.model_options:
+            assert all(s['model_wait_enabled']==(result['model_options'] in ('wait','both')) and
+                       s['model_budget_enabled']==(result['model_options'] in ('budget','both')) for s in states)
+            metrics[label]['models']={key:max(s[key] for s in states) for key in
+                ('model_pending','model_upload_queue','model_parked','model_failures','model_baked','model_upload_max_ns')}
+            metrics[label]['models']['upload_calls_delta']=states[-1]['model_upload_calls']-states[0]['model_upload_calls']
+            metrics[label]['models']['upload_ns_delta']=states[-1]['model_upload_ns']-states[0]['model_upload_ns']
+            metrics[label]['models']['upload_over_budget_delta']=states[-1]['model_upload_over_budget']-states[0]['model_upload_over_budget']
     result['metrics']=metrics
     return result
 
@@ -101,6 +117,9 @@ for index,revision in enumerate(args.order.split(','),1):
     print(f'START {variant}',flush=True)
     command=['python',str(root/'tools/coarse-recovery-check.py'),'--mode','performance','--variant',variant,
              '--launch-build',str(builds[revision])]
+    if args.model_matrix:command+=['--model-options',revision]
+    elif args.model_options:command+=['--model-options',args.model_options]
+    if args.profile_client:command+=['--profile-client']
     completed=subprocess.run(command,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8')
     print(completed.stdout,flush=True)
     if completed.returncode:
@@ -110,9 +129,18 @@ for index,revision in enumerate(args.order.split(','),1):
         assert all(result[key]['insufficient']==0 for key in ('cold_coverage','first_travel_coverage','hot_coverage')),result
     result['revision']=revision
     result['command']=command
+    result['profiled']=args.profile_client
+    result['noxy_jar_hashes']={str(p):hashlib.sha256(p.read_bytes()).hexdigest()
+        for launch in ('client','smoke')
+        for item in json.loads((builds[revision]/(launch+'-launch.json')).read_text(encoding='utf-8'))['args']
+        for part in item.split(';')
+        if 'voxy-0.2.15-beta-noxy.' in part and (p:=Path(part)).is_file()}
     result['main_class_hashes']={str(p.relative_to(builds[revision])):hashlib.sha256(p.read_bytes()).hexdigest()
                                  for p in (builds[revision]/'classes/java/main').rglob('Remote*.class')}
     results.append(result)
+    if args.profile_client:shutil.copy2(output/'client/profile.jfr',evidence/(variant+'.jfr'))
+    if (args.model_matrix or args.model_options) and (output/'client/mesh-inputs.bin').exists():
+        shutil.copy2(output/'client/mesh-inputs.bin',evidence/'mesh-inputs.bin')
     (evidence/'results.json').write_text(json.dumps(results,ensure_ascii=False,indent=2),encoding='utf-8')
     size=sum(p.stat().st_size for p in output.rglob('*') if p.is_file())
     for name in ('server-game','game','import-complete'):
@@ -120,5 +148,9 @@ for index,revision in enumerate(args.order.split(','),1):
         if path.is_dir():size+=sum(p.stat().st_size for p in path.rglob('*') if p.is_file())
         remove(path)
     remove(output)
+    cleanup_path=evidence/'cleanup.json'
+    cleanup=json.loads(cleanup_path.read_text(encoding='utf-8')) if cleanup_path.exists() else []
+    cleanup.append({'variant':variant,'bytes':size})
+    cleanup_path.write_text(json.dumps(cleanup,indent=2),encoding='utf-8')
     print(f'CLEAN {variant} bytes={size}',flush=True)
 print(f'PERFORMANCE_PASS rounds={len(results)} results={evidence}',flush=True)

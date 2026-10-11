@@ -33,6 +33,8 @@ public final class LodClientBenchmark {
     private Channel channel;
     private float cameraYaw;
     private double cameraX,cameraZ;
+    private double cameraY=180;
+    private float cameraPitch=15;
     private double cruiseSpeed=22;private com.google.gson.JsonArray cruiseRoute;private int cruiseSegment;
     private int auditedInsufficient;
     private boolean recording;
@@ -98,6 +100,7 @@ public final class LodClientBenchmark {
         state.addProperty("in_world",mc.level!=null&&mc.player!=null);
         state.addProperty("vsync",mc.options.enableVsync().get());state.addProperty("max_fps",mc.getWindow().getFramerateLimit());
         state.addProperty("lod_hello",RemoteClient.greeting()!=null);
+        if(NoxyModelMetrics.ENABLED)NoxyModelMetrics.snapshot(state);
         if(mc.level!=null)state.addProperty("dimension",mc.level.dimension().location().toString());
         if(RemoteClient.greeting()!=null)state.addProperty("hello_dimension",RemoteClient.greeting().dimension());
         if(mc.player!=null)state.addProperty("dead",mc.player.isDeadOrDying());
@@ -158,8 +161,8 @@ public final class LodClientBenchmark {
             if(distance<=step){cameraX=x;cameraZ=z;cruiseSegment++;}else{cameraX+=dx/distance*step;cameraZ+=dz/distance*step;}
             if(Boolean.getBoolean("voxyDistant.cpuCheck")){var p=mc.player;p.move(net.minecraft.world.entity.MoverType.SELF,new net.minecraft.world.phys.Vec3(cameraX-p.getX(),0,cameraZ-p.getZ()));p.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);p.connection.send(new net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.Pos(p.getX(),p.getY(),p.getZ(),p.onGround()));}
         }
-        if(Boolean.getBoolean("voxyDistant.fixedCamera")&&Minecraft.getInstance().player!=null){var p=Minecraft.getInstance().player;p.setPos(cameraX,180,cameraZ);p.setYRot(cameraYaw);p.setXRot(15);
-            if(cruiseRoute!=null&&cruiseSegment<cruiseRoute.size())p.connection.send(new net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.Pos(cameraX,180,cameraZ,p.onGround()));}
+        if(Boolean.getBoolean("voxyDistant.fixedCamera")&&Minecraft.getInstance().player!=null){var p=Minecraft.getInstance().player;p.setPos(cameraX,cameraY,cameraZ);p.setYRot(cameraYaw);p.setXRot(cameraPitch);
+            if(cruiseRoute!=null&&cruiseSegment<cruiseRoute.size())p.connection.send(new net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.Pos(cameraX,cameraY,cameraZ,p.onGround()));}
         if(Boolean.getBoolean("voxyDistant.cpuCheck")&&mc.screen instanceof net.minecraft.client.gui.screens.PauseScreen)mc.setScreen(null);
         long now=System.nanoTime();if(now-lastSample<1_000_000_000)return;lastSample=now;
         try {
@@ -212,12 +215,26 @@ public final class LodClientBenchmark {
                         else if(command.equals("auto-ingest")){me.cortex.voxy.client.config.VoxyConfig.CONFIG.ingestEnabled=request.get("enabled").getAsBoolean();}
                         else if(command.equals("prediction-toggle")){DistantConfig.MOVEMENT_PREDICTION.set(request.get("enabled").getAsBoolean());}
                         else if(command.equals("cpu-view")){mc.options.pauseOnLostFocus=false;mc.options.enableVsync().set(false);mc.getWindow().updateVsync(false);mc.options.framerateLimit().set(260);mc.getWindow().setFramerateLimit(260);mc.setScreen(null);mc.player.setYRot(0);mc.player.setXRot(15);}
+                        else if(command.equals("model-burst")){if(!NoxyModelMetrics.ENABLED)throw new IllegalStateException("Model metrics disabled");NoxyModelMetrics.burst();}
+                        else if(command.equals("model-status")){if(!NoxyModelMetrics.ENABLED)throw new IllegalStateException("Model metrics disabled");}
+                        else if(command.equals("model-biomes")){NoxyModelMetrics.biomes();}
+                        else if(command.equals("model-resources")){var details=state();NoxyModelMetrics.resources(details);ack(id,"ok",details);}
+                        else if(command.equals("natural-leaves")){
+                            var config=me.cortex.voxy.client.config.VoxyConfig.CONFIG;
+                            var setting=config.getClass().getField("naturalLeaves");setting.setBoolean(config,request.get("enabled").getAsBoolean());config.save();
+                            dev.voxydistant.compat.VoxyBridge.resetRenderer();
+                            var renderer=me.cortex.voxy.client.core.IGetVoxyRenderSystem.getNullable();
+                            var models=(me.cortex.voxy.client.core.model.ModelBakerySubsystem)LodMetrics.field(renderer,"modelService");
+                            if((boolean)LodMetrics.field(models.factory.bakery2,"naturalLeaves")!=request.get("enabled").getAsBoolean())throw new AssertionError("Leaf option did not rebuild the bakery");
+                        }
+                        else if(command.equals("gpu-timing")){me.cortex.voxy.client.core.util.GPUTiming.INSTANCE.setEnabled(request.get("enabled").getAsBoolean());}
+                        else if(command.equals("resource-reload")){mc.reloadResourcePacks();}
                         else if(command.equals("disconnect")){if(mc.level==null)throw new IllegalStateException("Not in a world");mc.level.disconnect();mc.clearLevel();mc.setScreen(new TitleScreen());}
                         else if(command.equals("quit")){mc.stop();}
                         else if(command.equals("reload")){DistantConfig.reload();}
                         else if(command.equals("renderer")){dev.voxydistant.compat.VoxyBridge.resetRenderer();}
                         else if(command.equals("turn")){cameraYaw+=90;}
-                        else if(command.equals("move-camera")){cruiseRoute=null;cameraX=request.get("x").getAsDouble();cameraZ=request.get("z").getAsDouble();mc.player.setPos(cameraX,180,cameraZ);}
+                        else if(command.equals("move-camera")){cruiseRoute=null;cameraX=request.get("x").getAsDouble();cameraZ=request.get("z").getAsDouble();if(request.has("y"))cameraY=request.get("y").getAsDouble();if(request.has("pitch"))cameraPitch=request.get("pitch").getAsFloat();mc.player.setPos(cameraX,cameraY,cameraZ);}
                         else if(command.equals("receive-radius")){DistantConfig.RECEIVE_RADIUS.set(request.get("radius").getAsInt());}
                         else if(command.equals("cruise")){cruiseRoute=request.getAsJsonArray("waypoints");cruiseSegment=0;cruiseSpeed=request.has("speed")?request.get("speed").getAsDouble():22;}
                         else if(command.equals("prediction-local")){mc.options.pauseOnLostFocus=false;mc.setScreen(null);DistantConfig.RECEIVE.set(false);DistantConfig.ENABLED.set(true);DistantConfig.RADIUS.set(24);}
@@ -254,7 +271,7 @@ public final class LodClientBenchmark {
                         else if(command.equals("screenshot")){capture=request;}
                         else if(command.startsWith("settings-")){try{SettingsClientCheck.command(request);}catch(ReflectiveOperationException ex){throw new IllegalStateException(ex);}}
                         else throw new IllegalArgumentException("Unknown acceptance command "+command);
-                        if(!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("discovery-state")&&!command.equals("local-cache-check"))ack(id,"ok",state());
+                        if(!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources"))ack(id,"ok",state());
                     }catch(RuntimeException ex){com.mojang.logging.LogUtils.getLogger().error("Client acceptance command failed: "+id,ex);var details=state();details.addProperty("error",ex.toString());ack(id,"error",details);}
                 }
             }
