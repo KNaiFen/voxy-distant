@@ -31,10 +31,16 @@ public class NodeMetricsMixin {
             else leaves[level]++;
         }
         int collapse=((java.util.Set<?>)LodMetrics.field(manager,"remote$collapse")).size();
-        int rebuilding=((it.unimi.dsi.fastutil.longs.Long2LongMap)LodMetrics.field(manager,"remote$rebuilding")).size();
+        var rebuildingMap=(it.unimi.dsi.fastutil.longs.Long2LongMap)LodMetrics.field(manager,"remote$rebuilding");
+        var watcher=(me.cortex.voxy.client.core.rendering.ISectionWatcher)LodMetrics.field(manager,"watcher");
+        int rebuilding=0,retiredRebuilds=0;
+        for(long pos:rebuildingMap.keySet()){
+            if(map.containsKey(pos)&&(watcher.get(pos)&WorldEngine.UPDATE_TYPE_BLOCK_BIT)!=0)rebuilding++;
+            else retiredRebuilds++;
+        }
         try{
             var file=LodBenchmark.OUTPUT.resolve("node-samples.jsonl");
-            Files.writeString(file,"{\"epoch_ms\":"+System.currentTimeMillis()+",\"nodes\":"+data.getNodeCount()+",\"active\":"+map.size()+",\"leaves\":"+java.util.Arrays.toString(leaves)+",\"inner\":"+java.util.Arrays.toString(inner)+",\"requests\":"+java.util.Arrays.toString(requests)+",\"collapse_wait\":"+collapse+",\"mesh_rebuild\":"+rebuilding+"}\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);
+            Files.writeString(file,"{\"epoch_ms\":"+System.currentTimeMillis()+",\"nodes\":"+data.getNodeCount()+",\"active\":"+map.size()+",\"leaves\":"+java.util.Arrays.toString(leaves)+",\"inner\":"+java.util.Arrays.toString(inner)+",\"requests\":"+java.util.Arrays.toString(requests)+",\"collapse_wait\":"+collapse+",\"mesh_rebuild\":"+rebuilding+",\"retired_rebuild_records\":"+retiredRebuilds+"}\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);
         }catch(IOException e){throw new UncheckedIOException(e);}
     }
 }
