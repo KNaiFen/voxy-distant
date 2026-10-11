@@ -33,7 +33,12 @@ final class SettingsClientCheck {
             String key=request.get("key").getAsString(),value=request.get("value").getAsString();
             int index=-1;for(int i=0;i<ServerSettings.FIELDS.size();i++)if(ServerSettings.FIELDS.get(i).key().equals(key))index=i;
             if(index<0)throw new IllegalArgumentException(key);
-            var screen=(ServerConfigScreen)mc.screen;var scroll=ServerConfigScreen.class.getDeclaredField("scroll");scroll.setAccessible(true);scroll.setInt(screen,index);
+            var screen=(ServerConfigScreen)mc.screen;
+            var group=ServerConfigScreen.class.getDeclaredField("group");group.setAccessible(true);
+            if(group.getInt(screen)>=0)click("返回分类");
+            String selectedGroup=ServerSettings.FIELDS.get(index).group();click(selectedGroup+"  ›");
+            int row=0;for(int i=0;i<index;i++)if(ServerSettings.FIELDS.get(i).group().equals(selectedGroup))row++;
+            var scroll=ServerConfigScreen.class.getDeclaredField("scroll");scroll.setAccessible(true);scroll.setInt(screen,row);
             var rebuild=ServerConfigScreen.class.getDeclaredMethod("rebuild");rebuild.setAccessible(true);rebuild.invoke(screen);
             var widget=(AbstractWidget)screen.children().getFirst();
             if(widget instanceof EditBox box)box.setValue(value);

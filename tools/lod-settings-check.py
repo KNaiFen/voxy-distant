@@ -54,7 +54,7 @@ def check_settings(client, server, output, server_config, client_command, comman
         command(server, 'op LodBench')
         action('refresh')
         original = wait('服务器配置已同步')['settings_values']
-        assert len(original) == 29
+        assert len(original) == 47, original
         client_command(client, output, 'screenshot')
         action('stale-reply')
         action('set', key='server.maxBatchColumns', value='129')

@@ -851,16 +851,28 @@ meshDetails = {str(options.verbose).lower()}
                 else:raise TimeoutError('Cached-client automatic recovery')
                 refreshed=client_command(client,run/'client','screenshot');captures.append(refreshed)
                 (run/'cached-recovery.json').write_text(json.dumps({'retained':retained,'refreshed':refreshed,'before_applied':previous,'after_applied':int(row['applied']),'reconnected':False},ensure_ascii=False,indent=2),encoding='utf-8')
-            (run / 'client/coverage.json').unlink(missing_ok=True)
-            client_command(client, run / 'client', 'audit')
-            wait_log_deadline = time.monotonic() + 90
-            while not (run / 'client/coverage.json').exists():
-                if time.monotonic() > wait_log_deadline:
-                    raise TimeoutError('Coverage audit did not finish')
-                time.sleep(1)
-            coverage = json.loads((run / 'client/coverage.json').read_text())
-            if sum(coverage['level_counts']) != expected or coverage['level_counts'][5] != 0 or coverage['insufficient'] != 0:
-                raise AssertionError(f'Incomplete continuous scene: {coverage}')
+            # The corpus contains active sculk sensors/entities. Freeze only the final
+            # coverage checkpoint, after the reception/maintenance workload has completed.
+            command(server, 'gamerule randomTickSpeed 0\ngamerule doMobSpawning false\nkill @e[type=!minecraft:player]')
+            time.sleep(15)
+            audit_deadline = time.monotonic() + 120
+            coverage_attempts = []
+            while True:
+                (run / 'client/coverage.json').unlink(missing_ok=True)
+                client_command(client, run / 'client', 'audit')
+                wait_log_deadline = time.monotonic() + 90
+                while not (run / 'client/coverage.json').exists():
+                    if time.monotonic() > wait_log_deadline:
+                        raise TimeoutError('Coverage audit did not finish')
+                    time.sleep(1)
+                coverage = json.loads((run / 'client/coverage.json').read_text())
+                coverage_attempts.append(coverage)
+                (run / 'coverage-attempts.json').write_text(json.dumps(coverage_attempts))
+                if sum(coverage['level_counts']) == expected and coverage['level_counts'][5] == 0 and coverage['insufficient'] == 0:
+                    break
+                if time.monotonic() >= audit_deadline:
+                    raise AssertionError(f'Incomplete continuous scene: {coverage}')
+                time.sleep(5)
             if int(samples[-1]['geometry_sections']) == 0:
                 raise AssertionError(f'{name}: visual acceptance has no rendered LOD geometry')
             if options.cruise_check:
