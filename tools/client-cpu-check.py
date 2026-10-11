@@ -10,7 +10,13 @@ import socket
 import subprocess
 import time
 
+import argparse
+
 root = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser()
+parser.add_argument('--baseline-build', type=Path, required=True)
+parser.add_argument('--legacy-metrics', action='store_true', help='Use the pre-async discovery/retry metric layout for the baseline')
+options = parser.parse_args()
 base = root / 'build/benchmarks/lod-square256-cache128'
 run = root / ('build/client-cpu-check-' + str(time.time_ns()))
 run.mkdir(exist_ok=False)
@@ -33,17 +39,13 @@ generateMissingChunks = false
 
 
 def launch(kind, home, output, variant):
-    spec = json.loads((base / f'{kind}-launch.json').read_text())
+    build = options.baseline_build.resolve() if variant == 'baseline' else root / 'build'
+    spec = json.loads((build / ('smoke-launch.json' if kind == 'server' else 'client-launch.json')).read_text())
     folders = spec['mod_classes'].split(';distant_smoke')[0]
     args = [a for a in spec['args'] if not a.startswith(('-Dfml.modFolders=', '-Xmx', '-Xms'))]
-    if variant == 'baseline':
+    if variant == 'baseline' and options.legacy_metrics:
         args.insert(1, '-DvoxyDistant.cpuBaseline=true')
-        for name in ('classes/java/main', 'resources/main'):
-            before = str(root / 'build' / name)
-            after = str(root / 'build/client-cpu-baseline/build' / name)
-            folders = folders.replace(before, after)
-            args = [a.replace(before, after) for a in args]
-    folders += f';distant_smoke%%{root / "build/classes/java/smoke"};distant_smoke%%{root / "build/resources/smoke"}'
+    folders += f';distant_smoke%%{build / "classes/java/smoke"};distant_smoke%%{build / "resources/smoke"}'
     args[1:1] = ['-Xmx6G', '-Xms1G', '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8', '-Dfml.modFolders=' + folders,
                  '-DvoxyDistant.lodBenchmark=true', '-DvoxyDistant.benchmarkOutput=' + str(output)]
     args += ['--mixin.config', 'distant_benchmark.mixins.json']
@@ -163,7 +165,7 @@ def wait_lods(process, output):
     stable = 0
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise RuntimeError('Client exited while warming LODs')
+            raise RuntimeError(f'Client exited while warming LODs: exit={process.returncode}, output={output}')
         rows = list(csv.DictReader((output / 'client-samples.csv').open(encoding='utf-8')))
         if rows:
             row = rows[-1]
@@ -198,6 +200,9 @@ try:
     for fence in (f'-22 {ground} 4 22 {ground} 4', f'-22 {ground} 48 22 {ground} 48', f'-22 {ground} 5 -22 {ground} 47', f'22 {ground} 5 22 {ground} 47'):
         server_command('fill ' + fence + ' minecraft:oak_fence')
     for variant in ('baseline', 'current'):
+        # Each version warms the scene before its own 2,000-entity workload.
+        server_command('kill @e[type=!minecraft:player]')
+        time.sleep(5)
         home = run / (variant + '-game')
         shutil.copytree(base / 'client', home, ignore=shutil.ignore_patterns('logs', 'crash-reports'))
         (home / 'config/voxy_distant.toml').write_text(config, encoding='utf-8')
@@ -221,11 +226,10 @@ try:
             command(client, output, 'cruise', speed=4.3, waypoints=[[-1.25, .0625], [1.25, .0625], [0, .0625]])
             wait_state(client, output, lambda s: s['cruise_done'])
             wait_lods(client, output)
-            if variant == 'baseline':
-                for i in range(2000):
-                    x = (i % 45) * .85 - 18.7
-                    z = (i // 45) * .85 + 8
-                    server_command(f'summon minecraft:pig {x} {ground+.1} {z} {{Silent:1b,PersistenceRequired:1b}}')
+            for i in range(2000):
+                x = (i % 45) * .85 - 18.7
+                z = (i // 45) * .85 + 8
+                server_command(f'summon minecraft:pig {x} {ground+.1} {z} {{Silent:1b,PersistenceRequired:1b}}')
             wait_state(client, output, lambda s: s['cpu_entity_count'] == 2000)
             time.sleep(15)
             for mode in ('receive-off', 'receive-on', 'prediction-on'):
@@ -236,6 +240,7 @@ try:
                 time.sleep(5)
                 results.append(measure(client, output, variant + '-' + mode + '-stationary'))
                 results.append(measure(client, output, variant + '-' + mode + '-strafe', moving=True))
+                (run / 'results.json').write_text(json.dumps(dict(entity_count=2000, ai_enabled=True, ground_y=ground, results=results), indent=2))
                 wait_state(client, output, lambda s: s['cruise_done'])
             command(client, output, 'quit')
             client.wait(timeout=60)
