@@ -15,6 +15,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 public final class NativeWorkMetricsMixin {
+    @Mixin(value=me.cortex.voxy.common.world.WorldUpdater.class,remap=false)
+    public static class Writes {
+        @Inject(method="insertSectionLvlIntoWorld",at=@At("RETURN"))
+        private static void write(me.cortex.voxy.common.voxelization.VoxelizedSection source,WorldSection section,CallbackInfoReturnable<Long> ci){
+            if(NoxyWorkMetrics.ENABLED){NoxyWorkMetrics.writes[section.lvl].increment();if((ci.getReturnValue()&1)!=0)NoxyWorkMetrics.changedWrites[section.lvl].increment();}
+        }
+    }
     @Mixin(value=CoverageStore.class,remap=false)
     public static class Coverage {
         @Inject(method="neighborMeshGeneration",at=@At("HEAD"))
