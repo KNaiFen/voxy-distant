@@ -38,7 +38,7 @@ legacyForge {
     }
 }
 
-def voxyJar = providers.gradleProperty('voxyJar').orElse('../noxy/versions/1.20.1-forge/build/devlibs/voxy-0.2.15-beta-noxy.1+1.20.1-legacyforge.jar')
+def voxyJar = providers.gradleProperty('voxyJar').orElse('../noxy/versions/1.20.1-forge/build/devlibs/voxy-0.2.15-beta-noxy.2+1.20.1-legacyforge.jar')
 dependencies {
     // A named (development) Voxy JAR from the pinned checkout, never bundled.
     compileOnly files(voxyJar)
