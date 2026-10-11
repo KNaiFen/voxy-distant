@@ -715,7 +715,7 @@ public final class RemoteClient {
         if(s.snapshotMemory.addAndGet(bytes)>s.snapshotLimit){s.snapshotMemory.addAndGet(-bytes);return false;}s.memory.addAndGet(bytes);
         var section=chunk.getSections()[y-chunk.getMinSection()];var pos=SectionPos.of(x,y,z);var light=s.level.getLightEngine();
         var block=light.getLayerListener(LightLayer.BLOCK).getDataLayerData(pos);var sky=light.getLayerListener(LightLayer.SKY).getDataLayerData(pos);
-        var biomes=section.getBiomes().recreate();for(int by=0;by<4;by++)for(int bz=0;bz<4;bz++)for(int bx=0;bx<4;bx++)biomes.getAndSetUnchecked(bx,by,bz,section.getBiomes().get(bx,by,bz));
+        var biomes=ChunkSnapshot.copyBiomes(section.getBiomes());
         var snapshot=new ChunkSnapshot(x,y,z,section.getStates().copy(),biomes,block==null?null:block.copy(),sky==null?null:sky.copy());int epoch=s.epoch;
         // Retire only a queued predecessor after the new immutable capture exists.
         DebugLog.count(CLIENT_SNAPSHOT_CAPTURE);s.latestSnapshots.put(key,snapshot);

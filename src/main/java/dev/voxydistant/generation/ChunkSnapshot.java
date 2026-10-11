@@ -12,4 +12,11 @@ public record ChunkSnapshot(int x, int y, int z, PalettedContainer<BlockState> b
                             PalettedContainerRO<Holder<Biome>> biomes, DataLayer blockLight, DataLayer skyLight) {
     // Includes worst-case copied palettes, backing arrays, light arrays and object overhead.
     public static final long RESERVED_BYTES = 128 * 1024;
+
+    public static PalettedContainerRO<Holder<Biome>> copyBiomes(PalettedContainerRO<Holder<Biome>> source) {
+        if(source instanceof PalettedContainer<Holder<Biome>> palette)return palette.copy();
+        var copy=source.recreate();
+        for(int y=0;y<4;y++)for(int z=0;z<4;z++)for(int x=0;x<4;x++)copy.getAndSetUnchecked(x,y,z,source.get(x,y,z));
+        return copy;
+    }
 }

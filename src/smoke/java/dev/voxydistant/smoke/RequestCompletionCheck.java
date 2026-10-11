@@ -40,6 +40,16 @@ public final class RequestCompletionCheck {
         var pending=(Map<Long,Object>)field(type,"pending").get(session);
         var pendingType=Class.forName("dev.voxydistant.client.RemoteClient$Pending");var pendingConstructor=pendingType.getDeclaredConstructors()[0];pendingConstructor.setAccessible(true);
         var vanillaChunk=mc.level.getChunk(0,0);
+        var sourceBiomes=vanillaChunk.getSections()[0].getBiomes();
+        var copiedBiomes=dev.voxydistant.generation.ChunkSnapshot.copyBiomes(sourceBiomes);
+        for(int y=0;y<4;y++)for(int z=0;z<4;z++)for(int x=0;x<4;x++)check(copiedBiomes.get(x,y,z)==sourceBiomes.get(x,y,z),"copied biome palette values");
+        var originalBiome=sourceBiomes.get(0,0,0);
+        var differentBiome=mc.level.registryAccess().registryOrThrow(net.minecraft.core.registries.Registries.BIOME).holders().filter(b->b!=originalBiome).findFirst().orElseThrow();
+        // Vanilla copy() preserves a palette's resize callback; snapshots are read-only.
+        // Exercise owned backing storage using existing palette entries, without resizing it.
+        var fixture=sourceBiomes.recreate();fixture.set(0,0,0,differentBiome);fixture.set(1,0,0,originalBiome);
+        var fixtureCopy=dev.voxydistant.generation.ChunkSnapshot.copyBiomes(fixture);fixture.set(0,0,0,originalBiome);
+        check(fixtureCopy.get(0,0,0)==differentBiome,"snapshot biome palette owns its storage");
         var frameType=Class.forName("dev.voxydistant.client.RemoteClient$Frame");var frameConstructor=frameType.getDeclaredConstructors()[0];frameConstructor.setAccessible(true);
         Object input=frameConstructor.newInstance(0,0,2,64,64,false);
         // An older position requires L2; move into L0 range before delivering its response.

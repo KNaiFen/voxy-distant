@@ -276,9 +276,7 @@ public final class GenerationController {
                     var light = level.getLightEngine();
                     var block = light.getLayerListener(LightLayer.BLOCK).getDataLayerData(pos);
                     var sky = light.getLayerListener(LightLayer.SKY).getDataLayerData(pos);
-                    var biomes = section.getBiomes().recreate();
-                    for (int by = 0; by < 4; by++) for (int bz = 0; bz < 4; bz++) for (int bx = 0; bx < 4; bx++)
-                        biomes.getAndSetUnchecked(bx, by, bz, section.getBiomes().get(bx, by, bz));
+                    var biomes = ChunkSnapshot.copyBiomes(section.getBiomes());
                     pending.sections.add(new ChunkSnapshot(pending.pos.x, y, pending.pos.z,
                             section.getStates().copy(), biomes,
                             block == null ? null : block.copy(), sky == null ? null : sky.copy()));
@@ -361,7 +359,7 @@ public final class GenerationController {
                         double duty = DistantConfig.limits().dutyCycle();
                         if (!cancelled && duty < 1) LockSupport.parkNanos((long) ((System.nanoTime() - start) * (1 / duty - 1)));
                     }
-                    VoxyBridge.coverage(engine).checkpoint(engine.storage::flush);
+                    VoxyBridge.coverage(engine).checkpointIfDue(engine.storage::flush);
                     covered=VoxyBridge.coverage(engine).hasColumn(pos.x,pos.z,pending.sections.getFirst().y(),pending.sections.getLast().y()+1);
                 } catch (RuntimeException | Error e) { error = e; }
                 finally {

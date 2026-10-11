@@ -904,8 +904,7 @@ public final class RemoteServer {
                 var light=level.getLightEngine(); var sectionPos=SectionPos.of(pos,y);
                 var block=light.getLayerListener(LightLayer.BLOCK).getDataLayerData(sectionPos);
                 var sky=light.getLayerListener(LightLayer.SKY).getDataLayerData(sectionPos);
-                var biomes=section.getBiomes().recreate();
-                for(int by=0;by<4;by++)for(int bz=0;bz<4;bz++)for(int bx=0;bx<4;bx++)biomes.getAndSetUnchecked(bx,by,bz,section.getBiomes().get(bx,by,bz));
+                var biomes=ChunkSnapshot.copyBiomes(section.getBiomes());
                 w.snapshots.add(new ChunkSnapshot(pos.x,y,pos.z,section.getStates().copy(),biomes,block==null?null:block.copy(),sky==null?null:sky.copy()));
             }
             if(w.snapshots.size()==chunk.getSectionsCount()) { release(w);w.stage=2;submitConversion(w); }
