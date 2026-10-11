@@ -29,7 +29,14 @@ parser.add_argument('--profile-client', action='store_true', help='Record JFR du
 parser.add_argument('--visual-check', action='store_true', help='Toggle natural leaves and reload resources after performance windows')
 parser.add_argument('--work-metrics', action='store_true', help='Count native neighbour queries, occupancy scans and mesh work')
 parser.add_argument('--radius', type=int, default=24, help='LOD radius; provide a saved corpus covering this radius plus the travel route')
+parser.add_argument('--render-profile', action='store_true', help='Capture RenderBench CPU/GPU stages; requires RenderBench in the isolated launch')
+parser.add_argument('--resolution', type=int, nargs=2, default=[1280,720], metavar=('WIDTH','HEIGHT'))
+parser.add_argument('--stationary-only', action='store_true', help='One warmed stationary capture for quick shader candidate rejection')
+parser.add_argument('--fullscreen', action='store_true', help='Use exclusive fullscreen in the disposable client')
+parser.add_argument('--shadow-mask-check', action='store_true', help='Verify native Photon shadow masks after motion and renderer rebuild')
 args = parser.parse_args()
+if args.stationary_only and args.mode != 'performance':
+    parser.error('--stationary-only requires --mode performance')
 run = root / 'build/coarse-recovery-travel'
 run.mkdir(exist_ok=True)
 base = root / 'build/benchmarks/lod-square256-cache128'
@@ -98,6 +105,10 @@ out.mkdir(exist_ok=False)
 processes = []
 logs = []
 report = {'mode': args.mode, 'variant': args.variant, 'radius': args.radius}
+report['render_profile'] = args.render_profile
+report['requested_resolution'] = args.resolution
+report['fullscreen'] = args.fullscreen
+report['cold_client_cache'] = args.variant.endswith('-cold')
 if args.model_options: report['model_options'] = args.model_options
 
 def launch(kind, home):
@@ -120,7 +131,7 @@ def launch(kind, home):
             jargs.insert(1, '-DvoxyDistant.modelMetrics=true')
         if args.mode == 'extreme':
             jargs[1:1]=['-Dvoxy.verifyNodeManager=true','-DvoxyDistant.nodeDiagnostic=true','-DvoxyDistant.visibilityDiagnostic=true']
-        jargs += ['--username', 'LodBench', '--width', '1280', '--height', '720']
+        jargs += ['--username', 'LodBench', '--width', str(args.resolution[0]), '--height', str(args.resolution[1])]
     elif args.mode == 'extreme':
         jargs.insert(1, '-DvoxyDistant.extremeMovement=true')
     env = os.environ.copy()
@@ -268,6 +279,7 @@ try:
     time.sleep(3)
     if args.mode=='performance':
         command('cpu-view')
+        if args.fullscreen:command('fullscreen')
         time.sleep(10)
         if args.model_options:
             model_start=performance_mark()
@@ -291,8 +303,18 @@ try:
         performance_settle()
         performance_record('cold_receive',receive_start)
         performance_audit('cold_coverage')
+        if args.shadow_mask_check:command('shadow-mask-check')
+        if args.stationary_only:
+            assert report['cold_coverage']['insufficient'] == 0, 'Stationary capture requires complete coverage'
+            time.sleep(15)
+            if args.render_profile:command('profile-render',seconds=20)
+            start=performance_mark();time.sleep(30);performance_record('stationary',start)
+            report['passed']=True
+            report['screenshot']=command('screenshot')
+            raise SystemExit(0)
         # Keep radius 24 inside the 64 x 64 saved corpus while crossing chunks repeatedly.
         time.sleep(10)
+        if args.render_profile:command('profile-render',seconds=30)
         start=performance_mark()
         command('cruise',waypoints=[[7,0],[-7,0],[0,0]]*14,speed=160)
         wait(lambda:state().get('cruise_done') is False)
@@ -300,7 +322,9 @@ try:
         performance_record('first_travel',start)
         performance_settle()
         performance_audit('first_travel_coverage')
+        if args.shadow_mask_check:command('shadow-mask-check')
         time.sleep(15)
+        if args.render_profile:command('profile-render',seconds=30)
         start=performance_mark();time.sleep(45);performance_record('stationary',start)
         start=performance_mark()
         command('cruise',waypoints=[[7,0],[-7,0],[0,0]]*20,speed=160)
@@ -310,6 +334,7 @@ try:
         performance_settle()
         performance_audit('hot_coverage')
         report['coverage_complete']=all(report[key]['insufficient']==0 for key in ('cold_coverage','first_travel_coverage','hot_coverage'))
+        assert report['coverage_complete'], 'LOD precision did not recover after the route'
         report['sample']=sample()
         report['auto_ingest']=state()['auto_ingest']
         assert report['auto_ingest'] is False
@@ -317,6 +342,11 @@ try:
             positions=list(csv.DictReader(file))
         assert min(float(row['x']) for row in positions)<-80 and max(float(row['x']) for row in positions)>80
         report['server_x_bounds']=[min(float(row['x']) for row in positions),max(float(row['x']) for row in positions)]
+        if args.shadow_mask_check:
+            command('shadow-mask-check')
+            command('renderer');time.sleep(10);performance_settle()
+            command('shadow-mask-check')
+            report['shadow_mask_reload']=command('screenshot')
         if args.model_options:
             report['resources']=command('model-resources')
         if args.visual_check:

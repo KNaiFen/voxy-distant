@@ -229,6 +229,13 @@ public final class LodClientBenchmark {
                             if((boolean)LodMetrics.field(models.factory.bakery2,"naturalLeaves")!=request.get("enabled").getAsBoolean())throw new AssertionError("Leaf option did not rebuild the bakery");
                         }
                         else if(command.equals("gpu-timing")){me.cortex.voxy.client.core.util.GPUTiming.INSTANCE.setEnabled(request.get("enabled").getAsBoolean());}
+                        else if(command.equals("profile-render")){
+                            var start=Class.forName("dev.renderbench.RenderBench").getDeclaredMethod("start",int.class,int.class,boolean.class,boolean.class,int.class,boolean.class);
+                            start.setAccessible(true);
+                            start.invoke(null,request.get("seconds").getAsInt(),4,true,false,5,true);
+                        }
+                        else if(command.equals("fullscreen")){mc.getWindow().toggleFullScreen();}
+                        else if(command.equals("shadow-mask-check")){ShadowMaskCheck.run();}
                         else if(command.equals("resource-reload")){mc.reloadResourcePacks();}
                         else if(command.equals("disconnect")){if(mc.level==null)throw new IllegalStateException("Not in a world");mc.level.disconnect();mc.clearLevel();mc.setScreen(new TitleScreen());}
                         else if(command.equals("quit")){mc.stop();}
