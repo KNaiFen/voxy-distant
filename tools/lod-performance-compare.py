@@ -16,10 +16,11 @@ root=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser()
 parser.add_argument('--baseline-build',type=Path,required=True)
 parser.add_argument('--order',default='old,new,new,old,old,new')
+parser.add_argument('--output',type=Path,default=root/'build/lod-performance-evidence')
 args=parser.parse_args()
 builds={'old':args.baseline_build.resolve(),'new':root/'build'}
 run=root/'build/coarse-recovery-travel'
-evidence=root/'build/lod-performance-evidence'
+evidence=args.output.resolve()
 evidence.mkdir(exist_ok=True)
 
 def remove(path):
