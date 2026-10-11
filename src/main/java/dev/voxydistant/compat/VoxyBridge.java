@@ -5,7 +5,6 @@ import me.cortex.voxy.client.VoxyClientInstance;
 import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.common.voxelization.VoxelizedSection;
 import me.cortex.voxy.common.voxelization.WorldConversionFactory;
-import me.cortex.voxy.common.voxelization.WorldVoxilizedSectionMipper;
 import me.cortex.voxy.common.world.WorldEngine;
 import me.cortex.voxy.common.world.WorldSection;
 import me.cortex.voxy.common.world.remote.*;
@@ -46,11 +45,7 @@ public final class VoxyBridge {
 
     private static VoxelizedSection convert(WorldEngine world,ChunkSnapshot snapshot){
         var converted=BUFFER.get().setPosition(snapshot.x(),snapshot.y(),snapshot.z());
-        WorldConversionFactory.convert(converted,world.getMapper(),snapshot.blocks(),snapshot.biomes(),(x,y,z)->{
-            int sky=snapshot.skyLight()==null?0:snapshot.skyLight().get(x,y,z);
-            int block=snapshot.blockLight()==null?0:snapshot.blockLight().get(x,y,z);return(byte)(sky|(block<<4));
-        });
-        WorldVoxilizedSectionMipper.mipSection(converted,world.getMapper());return converted;
+        return WorldConversionFactory.convertAndMip(converted,world.getMapper(),snapshot.blocks(),snapshot.biomes(),snapshot.blockLight(),snapshot.skyLight());
     }
     public static void ingest(WorldEngine world,ChunkSnapshot snapshot,long revision){RemoteLodWorld.insertFull(world,convert(world,snapshot),revision);}
     public static void ingestRemote(WorldEngine world,ChunkSnapshot snapshot,long version){RemoteLodWorld.insertRemoteFull(world,convert(world,snapshot),version);}
