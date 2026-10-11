@@ -198,6 +198,9 @@ final class RegionDiscovery {
     }
     void updated(long position,CoverageStore.Stamp stamp){
         int px=x(position),pz=z(position);var region=regions.get(key(px>>5,pz>>5));if(region==null||region.local==null)return;
+        // A response uses the current shape. Apply this region's pending mask
+        // first so a quick return cannot mistake its old mask for current needs.
+        if(region.maskPending)applyMasks(region,shape,buildMasks(region,shape));
         int slot=(px&31)|((pz&31)<<5);for(int target=0;target<5;target++){if(stamp.level()>target)region.localLevels[target][slot>>6]|=1L<<slot;else region.localLevels[target][slot>>6]&=~(1L<<slot);}region.local.versions[slot]=stamp.version();region.local.levels[slot]=(byte)stamp.level();
         long bit=1L<<slot;int word=slot>>6;boolean needed=(region.needs[word]&bit)!=0,wasUrgent=(region.urgent[word]&bit)!=0;
         if(stamp.level()<5){region.verified[word]|=bit;region.stale[word]&=~bit;}else{region.verified[word]&=~bit;region.stale[word]|=bit;}

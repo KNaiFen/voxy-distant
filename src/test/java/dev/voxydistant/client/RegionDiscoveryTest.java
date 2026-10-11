@@ -9,6 +9,26 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RegionDiscoveryTest {
+    @Test void responseDuringPendingMoveCannotLoseRefinementOnReturn()throws Exception{
+        var bands=DistanceBands.parse(List.of("8:0","16:1","128:2"));
+        var scan=new RegionDiscovery(bands);
+        var near=dev.voxydistant.movement.RequestShape.circle(0,0,128);
+        var away=dev.voxydistant.movement.RequestShape.circle(20,0,128);
+        long position=RegionDiscovery.key(-14,5);
+        var constructor=CoverageStore.Directory.class.getDeclaredConstructor(int.class,int.class);constructor.setAccessible(true);
+        scan.move(near);
+        var region=scan.regions.get(RegionDiscovery.key(-1,0));
+        scan.applyMasks(region,near,scan.buildMasks(region,near));
+        var directory=constructor.newInstance(-4,20);java.util.Arrays.fill(directory.levels,(byte)2);
+        scan.local(region,directory);
+        scan.move(away);
+        assertTrue(region.maskPending);
+        scan.updated(position,new CoverageStore.Stamp(1,2));
+        scan.move(near);
+        if(region.maskPending)scan.applyMasks(region,near,scan.buildMasks(region,near));
+        int slot=((-14)&31)|(5<<5);
+        assertTrue((region.needs[slot>>6]&(1L<<slot))!=0,"coarse reply during an unapplied move must remain eligible after returning");
+    }
     @Test void scanlineMasksMatchReferenceAcrossMovement(){
         var random=new java.util.Random(991);
         for(var values:List.of(List.of("32:0","64:1","96:2"),List.of("16:0","32:1","64:2"),List.of("8:0","16:1","24:2"),List.of("8:0","24:0","64:3"),List.of("64:4"))){
