@@ -18,7 +18,37 @@ import java.util.*;
 /** Real transformed Voxy ingest and mipper, with memory storage and no OpenGL context. */
 public final class ClientSmoke {
     private static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
+    private static void checkAsyncBounds() throws Exception {
+        var taskClass=me.jellysquid.mods.sodium.client.render.chunk.compile.tasks.ChunkBuilderMeshingTask.class;
+        var unsafeField=sun.misc.Unsafe.class.getDeclaredField("theUnsafe");unsafeField.setAccessible(true);
+        var unsafe=(sun.misc.Unsafe)unsafeField.get(null);var task=unsafe.allocateInstance(taskClass);
+        var capture=Arrays.stream(taskClass.getDeclaredMethods()).filter(m->m.getName().contains("voxy$captureBounds")).findFirst().orElseThrow();capture.setAccessible(true);
+        var publish=Arrays.stream(taskClass.getDeclaredMethods()).filter(m->m.getName().contains("voxy$publishBounds")).findFirst().orElseThrow();publish.setAccessible(true);
+        var section=new me.jellysquid.mods.sodium.client.render.chunk.RenderSection(null,0,0,0);
+        var executor=java.util.concurrent.Executors.newSingleThreadExecutor();
+        try{
+            for(boolean solid:new boolean[]{false,true,false}){
+                var info=executor.submit(()->{
+                    var graph=new net.minecraft.client.renderer.chunk.VisGraph();var pos=new BlockPos.MutableBlockPos();
+                    for(int y=0;y<16;y++)for(int z=0;z<16;z++)for(int x=0;x<16;x++)if(solid||x!=8||y!=8||z!=8)graph.setOpaque(pos.set(x,y,z));
+                    // An enclosed cavity also has zero exterior visibility, but must not be treated as solid.
+                    var visibility=(net.minecraft.client.renderer.chunk.VisibilitySet)capture.invoke(task,graph);
+                    var builder=new me.jellysquid.mods.sodium.client.render.chunk.data.BuiltSectionInfo.Builder();builder.setOcclusionData(visibility);var built=builder.build();
+                    var output=new me.jellysquid.mods.sodium.client.render.chunk.compile.ChunkBuildOutput(section,built,Map.of(),0);
+                    publish.invoke(task,null,null,new org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<>("execute",false,output));return built;
+                }).get();
+                section.setInfo(info);
+                check(((me.cortex.voxy.client.core.rendering.ISectionBounds)(Object)section).voxy$isFullyOpaque()==solid,"worker opacity follows accepted mesh");
+            }
+            section.setInfo(me.jellysquid.mods.sodium.client.render.chunk.data.BuiltSectionInfo.EMPTY);
+            check(!((me.cortex.voxy.client.core.rendering.ISectionBounds)(Object)section).voxy$isFullyOpaque(),"empty output clears bounds");
+            section.setInfo(null);
+            check(!((me.cortex.voxy.client.core.rendering.ISectionBounds)(Object)section).voxy$isFullyOpaque(),"unload clears bounds");
+        }finally{executor.shutdown();}
+        System.out.println("DISTANT_ASYNC_BOUNDS_PASS: worker graph, enclosed cavity, full solid, mesh publication, empty and unload");
+    }
     public static void run() throws Exception {
+        checkAsyncBounds();
         var storage=new SectionStorage(){
             public int loadSection(WorldSection section){return 1;}
             public void saveSection(WorldSection section){}
