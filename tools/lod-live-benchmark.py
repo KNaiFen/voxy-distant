@@ -16,6 +16,7 @@ import socket
 import uuid
 import struct
 import re
+import shlex
 import psutil
 from PIL import Image
 
@@ -46,7 +47,13 @@ parser.add_argument('--receive-memory', type=int, default=128, choices=[32, 64, 
 parser.add_argument('--player-send-memory', type=int, default=32, help='Server per-player send queue in MiB; also caps advertised credit at four times this value')
 parser.add_argument('--player-concurrency', type=int, help='Override server per-player cache/generation concurrency, 1..64')
 parser.add_argument('--server-requests-per-tick', type=int, default=256, help='Server per-player request admission limit, 1..4096')
+parser.add_argument('--server-request-queue', type=int, default=256, help='Server per-player queued columns, 1..4096')
 parser.add_argument('--request-window', type=int, default=256, help='Client outstanding column window, 1..1024')
+parser.add_argument('--server-address', default='127.0.0.1:25576', help='Client destination, including an external packet emulator')
+parser.add_argument('--server-bind', default='127.0.0.1', help='Bind address in the disposable server copy')
+parser.add_argument('--server-netns', help='Run the dedicated server with Linux Java 21 in this WSL namespace')
+parser.add_argument('--server-native-files', action='store_true', help='Stage the WSL server copy on native Linux storage and remove it on exit')
+parser.add_argument('--steady-seconds', type=float, default=60, help='Final stationary measurement duration')
 parser.add_argument('--max-batch-columns',type=int,default=16,help='Server maximum columns per compressed batch, 1..128')
 parser.add_argument('--diagnostic-columns', type=int, help='Stop after this many naturally ordered columns; incomplete diagnosis, never an acceptance pass')
 parser.add_argument('--visibility-diagnostic', action='store_true', help='Read GPU visibility once per second; acceptance only, affects timings')
@@ -89,6 +96,10 @@ if options.player_concurrency is not None and not 1 <= options.player_concurrenc
     parser.error('--player-concurrency must be from 1 to 64')
 if not 1 <= options.server_requests_per_tick <= 4096:
     parser.error('--server-requests-per-tick must be from 1 to 4096')
+if not 1 <= options.server_request_queue <= 4096 or options.steady_seconds < 0:
+    parser.error('Server request queue must be 1..4096 and stationary duration nonnegative')
+if options.server_native_files and not options.server_netns:
+    parser.error('--server-native-files requires --server-netns')
 if options.submissions_per_second is not None and (options.rate == 'default' or not 1 <= options.submissions_per_second <= 10000):
     parser.error('--submissions-per-second requires --rate custom/full and a value from 1 to 10000')
 submission_rate = 2048 if options.rate == 'default' else (options.submissions_per_second or (8192 if options.rate == 'custom' else 1000))
@@ -131,6 +142,7 @@ def launch(kind, directory, output):
     args.insert(1, '-Dstdout.encoding=UTF-8')
     args.insert(1, '-Dstderr.encoding=UTF-8')
     if kind == 'client':
+        args.insert(1, '-DvoxyDistant.benchmarkServer=' + options.server_address)
         args += ['--username', 'LodBench', '--width', '1280', '--height', '720']
         args.insert(1, '-DvoxyDistant.fixedCamera=true')
         if options.visibility_diagnostic:
@@ -141,6 +153,40 @@ def launch(kind, directory, output):
     env['MOD_CLASSES'] = folders
     output.mkdir(parents=True)
     args.insert(1, '-Xlog:gc*:file=' + Path(os.path.relpath(output / 'gc.log', directory)).as_posix() + ':time,uptime,level,tags')
+    if kind == 'server' and options.server_netns:
+        def linux_path(value):
+            return re.sub(r'([A-Za-z]):[/\\]', lambda m: '/mnt/' + m[1].lower() + '/', value).replace('\\', '/')
+        expanded = []
+        for arg in args:
+            if arg.startswith('@'):
+                expanded.extend(shlex.split(Path(arg[1:]).read_text(), comments=True))
+            else:
+                expanded.append(arg)
+        args = expanded
+        args = [linux_path(a) for a in args]
+        args[0] = '/usr/lib/jvm/java-21-openjdk-amd64/bin/java'
+        args[args.index('-cp') + 1] = args[args.index('-cp') + 1].replace(';', ':')
+        args[args.index('-p') + 1] = args[args.index('-p') + 1].replace(';', ':')
+        for i, arg in enumerate(args):
+            if arg.startswith('-Dfml.modFolders='):
+                args[i] = arg.replace(';', ':')
+            if arg.startswith('-DlegacyClassPath.file='):
+                legacy = Path(re.sub(r'^/mnt/([a-z])/', lambda m: m[1].upper() + ':/', arg.split('=', 1)[1]))
+                converted = output / 'linux-classpath.txt'
+                converted.write_text(linux_path(legacy.read_text()).replace(';', ':'), encoding='utf-8')
+                args[i] = '-DlegacyClassPath.file=' + linux_path(str(converted))
+        game_home = linux_path(str(directory))
+        cleanup = ''
+        stage = ''
+        if options.server_native_files:
+            game_home = '/tmp/vd-lod-' + str(os.getpid())
+            stage = 'test ! -e ' + game_home + '\ncp -a ' + shlex.quote(linux_path(str(directory))) + ' ' + game_home + '\n'
+            cleanup = '\ndu -sb -- ' + game_home + ' > ' + shlex.quote(linux_path(str(output / 'native-game-bytes.txt'))) + '\ncp config/voxy_distant.toml ' + shlex.quote(linux_path(str(directory / 'config/voxy_distant.toml'))) + '\nrm -rf -- ' + game_home + '\nexit $status'
+            args = ['-Xlog:gc*:file=' + linux_path(str(output / 'gc.log')) + ':time,uptime,level,tags' if a.startswith('-Xlog:gc*') else a for a in args]
+        script = 'set -e\n' + stage + 'cd ' + shlex.quote(game_home) + '\n' + ('status=0\n' if cleanup else 'exec ') + 'env ' + shlex.quote('MOD_CLASSES=' + linux_path(folders).replace(';', ':')) + ' ' + shlex.join(args) + (' || status=$?' if cleanup else '') + cleanup
+        launch_file = output / 'linux-launch.sh'
+        launch_file.write_bytes(script.encode('utf-8'))
+        args = ['wsl.exe', '-d', 'Ubuntu', '-u', 'root', '--', 'ip', 'netns', 'exec', options.server_netns, 'bash', linux_path(str(launch_file))]
     log = (output / 'console.log').open('w', encoding='utf-8')
     process = subprocess.Popen(args, cwd=directory, env=env, stdin=subprocess.PIPE,
                                stdout=log, stderr=subprocess.STDOUT, text=True, encoding='utf-8')
@@ -312,7 +358,7 @@ totalBandwidthMbps = {options.bandwidth_mbps}
 preset = "{preset}"
 playerConcurrency = {options.player_concurrency or (32 if options.rate == 'full' else 8)}
 playerRequestsPerTick = {options.server_requests_per_tick}
-playerRequestQueueColumns = 256
+playerRequestQueueColumns = {options.server_request_queue}
 queueColumns = 2048
 snapshotMemoryMiB = 128
 [server.generation.custom]
@@ -552,6 +598,8 @@ for round_index in range(options.rounds):
         run.mkdir(parents=True)
         server_home = run / 'server-game'
         shutil.copytree(server_source, server_home, ignore=shutil.ignore_patterns('session.lock', 'logs', 'crash-reports'))
+        properties = server_home / 'server.properties'
+        properties.write_text(re.sub(r'(?m)^server-ip=.*$', 'server-ip=' + options.server_bind, properties.read_text()))
         client_dir = run / 'game'
         shutil.copytree(client_source, client_dir, ignore=shutil.ignore_patterns('logs', 'crash-reports', *(['.voxy'] if options.client_cache or options.cold_client else [])))
         if options.cold_client and (client_dir / '.voxy').exists():
@@ -594,6 +642,10 @@ meshDetails = {str(options.verbose).lower()}
             'request_window_columns': options.request_window,
             'player_concurrency': options.player_concurrency or (32 if options.rate == 'full' else 8),
             'server_requests_per_tick': options.server_requests_per_tick,
+            'server_request_queue_columns': options.server_request_queue,
+            'server_address': options.server_address, 'server_bind': options.server_bind,
+            'server_netns': options.server_netns,
+            'server_native_files': options.server_native_files,
             'max_batch_columns': options.max_batch_columns,
             'cold_client': options.cold_client, 'profile_pipeline': options.profile_pipeline,
             'submissions_per_second': submission_rate,
@@ -899,7 +951,7 @@ meshDetails = {str(options.verbose).lower()}
             time.sleep(30)
             steady_start = time.time_ns()
             captures.append(client_command(client, run / 'client', 'screenshot'))
-            time.sleep(120 if options.boundary_check else 60)
+            time.sleep(120 if options.boundary_check else options.steady_seconds)
             captures.append(client_command(client, run / 'client', 'screenshot'))
             if options.turn_check:
                 for _ in range(4):

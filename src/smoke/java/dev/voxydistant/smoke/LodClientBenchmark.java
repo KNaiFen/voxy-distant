@@ -54,7 +54,7 @@ public final class LodClientBenchmark {
         frames=new PrintWriter(Files.newBufferedWriter(LodBenchmark.OUTPUT.resolve("frames.csv")));
         frames.println("time_ns,frame_ns,in_world,render_ns");
         samples=new PrintWriter(Files.newBufferedWriter(LodBenchmark.OUTPUT.resolve("client-samples.csv")));
-        samples.println("time_ns,incoming_tcp_payload,outgoing_tcp_payload,heap_bytes,process_cpu_ns,applied,received,memory,pending,queue,active,scanning,invalid,mesh_queue,geometry_bytes,geometry_sections,receive_limit,snapshot_limit,advertised_credit,full_retry,retries,status");
+        samples.println("time_ns,incoming_tcp_payload,outgoing_tcp_payload,heap_bytes,process_cpu_ns,applied,received,memory,pending,queue,active,scanning,invalid,mesh_queue,geometry_bytes,geometry_sections,receive_limit,snapshot_limit,advertised_credit,full_retry,retries,status,request_state");
         threads=new PrintWriter(Files.newBufferedWriter(LodBenchmark.OUTPUT.resolve("threads.csv")));
         threads.println("time_ns,id,name,cpu_ns");
         MinecraftForge.EVENT_BUS.addListener(this::frame);
@@ -182,7 +182,8 @@ public final class LodClientBenchmark {
                     try{
                         if(command.equals("connect")){
                             if(!state().get("ready").getAsBoolean())throw new IllegalStateException("Client title screen not ready");
-                            ConnectScreen.startConnecting(new TitleScreen(),mc,ServerAddress.parseString("127.0.0.1:25576"),new ServerData("LOD Acceptance","127.0.0.1:25576",false),false);
+                            String address=System.getProperty("voxyDistant.benchmarkServer","127.0.0.1:25576");
+                            ConnectScreen.startConnecting(new TitleScreen(),mc,ServerAddress.parseString(address),new ServerData("LOD Acceptance",address,false),false);
                         }
                         else if(command.equals("open-world")){
                             if(!state().get("ready").getAsBoolean())throw new IllegalStateException("Client title screen not ready");
@@ -352,7 +353,7 @@ public final class LodClientBenchmark {
                         voxySaving.getTaskCount(),me.cortex.voxy.common.util.MemoryBuffer.getTotalSize());
                 importSamples.flush();
             }
-            samples.printf(Locale.ROOT,"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s%n",now,incoming.get(),outgoing.get(),ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed(),os.getProcessCpuTime(),applied,received,memory,pending,queue,active,scanning,invalid,meshQueue,geometryBytes,geometrySections,receiveLimit,snapshotLimit,credit,fullRetry,retries,RemoteClient.status());
+            samples.printf(Locale.ROOT,"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s%n",now,incoming.get(),outgoing.get(),ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed(),os.getProcessCpuTime(),applied,received,memory,pending,queue,active,scanning,invalid,meshQueue,geometryBytes,geometrySections,receiveLimit,snapshotLimit,credit,fullRetry,retries,RemoteClient.status(),session==null?"":LodMetrics.field(session,"requestState"));
             var bean=ManagementFactory.getThreadMXBean();for(var info:bean.dumpAllThreads(false,false))threads.printf(Locale.ROOT,"%d,%d,%s,%d%n",now,info.getThreadId(),info.getThreadName(),bean.getThreadCpuTime(info.getThreadId()));
             frames.flush();samples.flush();threads.flush();LodMetrics.flush();
         }catch(IOException|ReflectiveOperationException ex){throw new IllegalStateException(ex);}
