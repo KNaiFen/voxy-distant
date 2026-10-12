@@ -139,6 +139,7 @@ public final class RemoteClient {
         long rateAt,rateBytes,rateColumns;double receiveKiBPerSecond,receiveColumnsPerSecond;
         long debugReceived,debugApplied,debugTicks;
         final Map<String,Integer> requestStates=new LinkedHashMap<>();
+        final Map<String,Integer> requestBlocks=new LinkedHashMap<>(),retryReasons=new LinkedHashMap<>();
         Session(WorldEngine engine,net.minecraft.client.multiplayer.ClientLevel level,Protocol.Hello hello){this.engine=engine;this.level=level;this.hello=hello;registries=level.registryAccess();bands=DistanceBands.parse(hello.bands());discovery=new RegionDiscovery(bands);}
         // Start the single ordered lane before offering, without waiting for queue space.
         boolean offer(Runnable task){worker.prestartCoreThread();return !worker.isShutdown()&&worker.getQueue().offer(task);}
@@ -210,10 +211,11 @@ public final class RemoteClient {
             if(s.debugAt!=0)DebugLog.log("CLIENT interval world={} dimension={} epoch={} interval_ms={} payload_bytes={} payload_mbps={} applied_columns={} client_ticks={} request_state_ticks={}",s.hello.world(),s.hello.dimension(),s.epoch,DebugLog.millis(now-s.debugAt),s.received-s.debugReceived,DebugLog.mbps(s.received-s.debugReceived,now-s.debugAt),s.applied-s.debugApplied,s.ticks-s.debugTicks,s.requestStates);
             s.debugAt=now;s.debugReceived=s.received;s.debugApplied=s.applied;s.debugTicks=s.ticks;s.requestStates.clear();
             DebugLog.log("CLIENT state epoch={} center={},{} radius={} bands={} applied={} received_payload_bytes={} reserved_bytes={} receive_limit={} snapshot_bytes={} snapshot_limit={} advertised_credit={} pending={}/{} invalid={} full_retry={} worker_queue={} worker_active={} discovering={} request_state={}",s.epoch,s.x,s.z,s.radius,s.hello.bands(),s.applied,s.received,s.memory.get(),s.receiveLimit,s.snapshotMemory.get(),s.snapshotLimit,s.networkCapacity,s.pending.size(),DistantConfig.REQUEST_WINDOW.get(),s.invalid.size(),s.fullRetry.size(),s.worker.getQueue().size(),s.worker.getActiveCount(),s.discovery.busy(),s.requestState);
+            DebugLog.log("CLIENT request_summary epoch={} blocked_attempts={} retry_reasons={} budget_remaining={} per_tick={}",s.epoch,s.requestBlocks,s.retryReasons,s.requestBudget,DistantConfig.REQUEST_COLUMNS_PER_TICK.get());s.requestBlocks.clear();s.retryReasons.clear();
             var directories=coverageUsage(s);DebugLog.log("CLIENT directory prepared={} boundary_checks={} column_checks={} reads={} migrations={} queries={}",s.discovery.prepared,s.discovery.boundaryChecks,s.discovery.checks,directories.reads(),directories.migrations(),s.regionQueries.size());
             DebugLog.timings("CLIENT");me.cortex.voxy.common.world.remote.RemoteLodDiagnostics.timings();
             long oldest=0;for(var requested:s.pending.values())oldest=Math.max(oldest,now-requested.started());
-            synchronized(s.assemblies){DebugLog.log("CLIENT pipeline world={} dimension={} epoch={} partial_columns={} partial_batches={} oldest_request_ms={} ingest_jobs={} download_kib={} duty={} retry_cooldown={}",s.hello.world(),s.hello.dimension(),s.epoch,s.assemblies.size(),s.batchAssemblies.size(),DebugLog.millis(oldest),s.engine.instanceIn.getIngestService().getTaskCount(),DistantConfig.DOWNLOAD_KBPS.get(),DistantConfig.RECEIVE_DUTY.get(),s.retries.size());}
+            synchronized(s.assemblies){DebugLog.log("CLIENT pipeline world={} dimension={} epoch={} partial_columns={} partial_batches={} oldest_request_ms={} ingest_jobs={} saving_jobs={} download_kib={} duty={} retry_cooldown={}",s.hello.world(),s.hello.dimension(),s.epoch,s.assemblies.size(),s.batchAssemblies.size(),DebugLog.millis(oldest),s.engine.instanceIn.getIngestService().getTaskCount(),s.engine.instanceIn.getSavingTaskCount(),DistantConfig.DOWNLOAD_KBPS.get(),DistantConfig.RECEIVE_DUTY.get(),s.retries.size());}
             for(var retry:s.retries.oldest(4))DebugLog.log("CLIENT retry_wait epoch={} x={} z={} desired={} attempts={} urgent={} remaining_ms={}",s.epoch,ChunkPos.getX(retry.position()),ChunkPos.getZ(retry.position()),retry.desired(),retry.attempts(),retry.urgent(),DebugLog.millis(Math.max(0,retry.due()-now)));
         }
         s.scanning=s.discovery.busy();s.invalidCount=s.invalid.size();s.retryCount=s.retries.size();
@@ -367,7 +369,7 @@ public final class RemoteClient {
         if(session!=s||s.closed||maintenancePaused||s.radius==0||VoxyBridge.coverage(s.engine).overBudget())return;
         int window=DistantConfig.REQUEST_WINDOW.get();
         s.requestState=s.input!=null&&s.input.paused()?"paused":s.worker.getQueue().remainingCapacity()==0?"worker_queue":s.pending.size()>=window&&(!s.discovery.busy()||s.preempted>=16)?"request_window":s.requestBudget==0?"request_rate":s.memory.get()>s.receiveLimit*3/4?"receive_memory":VoxyBridge.backedUp(s.engine)?"voxy_backlog":"scanning";
-        if(!s.requestState.equals("scanning")){switch(s.requestState){case "request_window"->DebugLog.count(CLIENT_REQUEST_WINDOW);case "receive_memory"->DebugLog.count(CLIENT_REQUEST_MEMORY);case "voxy_backlog"->DebugLog.count(CLIENT_REQUEST_BACKLOG);}return;}
+        if(!s.requestState.equals("scanning")){if(DebugLog.enabled())s.requestBlocks.merge(s.requestState,1,Integer::sum);switch(s.requestState){case "request_window"->DebugLog.count(CLIENT_REQUEST_WINDOW);case "receive_memory"->DebugLog.count(CLIENT_REQUEST_MEMORY);case "voxy_backlog"->DebugLog.count(CLIENT_REQUEST_BACKLOG);}return;}
         var positions=new LinkedHashSet<Long>();
         int batch=Math.min(64,Math.min(s.requestBudget,Math.max(0,window-s.pending.size())+(!s.discovery.busy()?0:Math.max(0,16-s.preempted))));
         if(batch==0){s.requestState="request_window";return;}
@@ -434,6 +436,7 @@ public final class RemoteClient {
     private static void retry(Session s,long p,String reason){
         if(!inRange(s,ChunkPos.getX(p),ChunkPos.getZ(p))){s.retries.remove(p);return;}
         var retry=s.retries.failed(p,desired(s,p),urgent(s,p),System.nanoTime());
+        if(DebugLog.enabled())s.retryReasons.merge(reason,1,Integer::sum);
         if(DebugLog.verbose())DebugLog.log("CLIENT retry epoch={} x={} z={} reason={} desired={} attempts={} urgent={} delay_ms={} due_epoch_ms={}",s.epoch,ChunkPos.getX(p),ChunkPos.getZ(p),reason,retry.desired(),retry.attempts(),retry.urgent(),DebugLog.millis(retry.due()-System.nanoTime()),System.currentTimeMillis()+TimeUnit.NANOSECONDS.toMillis(Math.max(0,retry.due()-System.nanoTime())));
     }
     /** Called on the apply lane so the stamp reflects accepted voxels, not just packet metadata. */
@@ -732,7 +735,7 @@ public final class RemoteClient {
         for(int y=s.hello.minY();y<s.hello.maxY();y++)s.latestSnapshots.remove(SectionPos.asLong(x,y,z));
     }
     private static void pace(long started){double duty=DistantConfig.RECEIVE_DUTY.get();if(duty<1){long timing=DebugLog.start();java.util.concurrent.locks.LockSupport.parkNanos((long)((System.nanoTime()-started)*(1/duty-1)));DebugLog.end(CLIENT_PACE,timing);}}
-    private static void failed(Session s,RuntimeException e){failure=e.toString();LOG.error("Voxy Distant receive failed",e);Minecraft.getInstance().execute(()->{if(session==s){Protocol.CHANNEL.sendToServer(new Protocol.Requests(s.epoch,0,s.view,DistantConfig.DOWNLOAD_KBPS.get(),s.networkCapacity,List.of()));close();greeting=null;me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=null;}});}
+    private static void failed(Session s,RuntimeException e){failure=e.toString();LOG.error("Voxy Distant receive failed: world={} dimension={} epoch={} pending={} reserved_bytes={} worker_queue={} request_state={}",s.hello.world(),s.hello.dimension(),s.epoch,s.pending.size(),s.memory.get(),s.worker.getQueue().size(),s.requestState,e);Minecraft.getInstance().execute(()->{if(session==s){Protocol.CHANNEL.sendToServer(new Protocol.Requests(s.epoch,0,s.view,DistantConfig.DOWNLOAD_KBPS.get(),s.networkCapacity,List.of()));close();greeting=null;me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=null;}});}
     public static String status(){
         if(maintenancePaused)return "服务端正在导入远景";
         Session s=session;
@@ -747,7 +750,10 @@ public final class RemoteClient {
     public static void close(){
         Session s=session;if(s==null)return;
         s.closed=true;session=null;me.cortex.voxy.common.world.remote.RemoteLodHooks.radiusSquared=-1;
-        if(DebugLog.enabled())DebugLog.log("CLIENT close epoch={} applied={} payload_bytes={} pending={} worker_queue={}",s.epoch,s.applied,s.received,s.pending.size(),s.worker.getQueue().size());
+        if(DebugLog.enabled()){
+            DebugLog.log("CLIENT close world={} dimension={} epoch={} applied={} payload_bytes={} pending={} reserved_bytes={} worker_queue={} blocked_attempts={} retry_reasons={} request_state_ticks={}",s.hello.world(),s.hello.dimension(),s.epoch,s.applied,s.received,s.pending.size(),s.memory.get(),s.worker.getQueue().size(),s.requestBlocks,s.retryReasons,s.requestStates);
+            DebugLog.timings("CLIENT");me.cortex.voxy.common.world.remote.RemoteLodDiagnostics.timings();
+        }
         s.releaseOnTermination=true;
         // Cleanup stays behind the current write; the game thread never waits for its monitor.
         s.worker.getQueue().clear();s.offer(()->{for(var a:s.assemblies.values())s.memory.addAndGet(-a.reservation);s.assemblies.clear();for(var a:s.batchAssemblies.values())s.memory.addAndGet(-a.reservation);s.batchAssemblies.clear();s.discardedBatches.clear();});

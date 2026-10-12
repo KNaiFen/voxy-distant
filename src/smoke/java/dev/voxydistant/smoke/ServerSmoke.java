@@ -39,6 +39,7 @@ public final class ServerSmoke {
     private static Object current()throws ReflectiveOperationException{var f=RemoteServer.class.getDeclaredField("instance");f.setAccessible(true);return f.get(null);}
     private static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
     public ServerSmoke(){
+        if(Boolean.getBoolean("voxyDistant.diagnosticLogCheck"))DiagnosticLogCheck.run();
         var regionBuffer=new FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
         try{long[] versions=new long[1024];byte[] masks=new byte[1024];for(int i=0;i<1024;i++){versions[i]=i+9000;masks[i]=(byte)(i%32);}
             Protocol.writeRegion(new Protocol.RegionSummary(7,99,-4,3,versions,masks),regionBuffer);check(regionBuffer.readableBytes()==9236,"region summary fragment size");
@@ -88,7 +89,13 @@ public final class ServerSmoke {
         }
     }
     @SuppressWarnings("unchecked") private void tick(TickEvent.ServerTickEvent event){
-        if(server==null||event.phase!=TickEvent.Phase.END)return;
+        if(server==null)return;
+        if(event.phase==TickEvent.Phase.START){
+            // Isolate explicit test requests from unrelated spawn refresh generation.
+            try{Object service=current();if(service!=null){var tokens=service.getClass().getDeclaredField("backgroundTokens");tokens.setAccessible(true);tokens.setDouble(service,-1_000_000);}}
+            catch(ReflectiveOperationException e){throw new IllegalStateException(e);}
+            return;
+        }
         try{
             while(!receipts.isEmpty())receipts.remove().run();
             if(++ticks>2400)throw new AssertionError("server integration timed out: "+RemoteServer.status());

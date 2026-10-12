@@ -296,6 +296,7 @@ public final class RemoteServer {
     }
     private void removePlayer(UUID id) {
         Session old=players.remove(id); if (old==null) return;
+        if(DebugLog.enabled())DebugLog.log("SERVER close player={} world={} dimension={} epoch={} payload_bytes={} accounted_bytes={} pending={} reserved_bytes={} queued_bytes={} blocked_attempts={} reasons={}",id,world,old.dimension.location(),old.epoch,old.payload,old.sent,old.pending.size(),old.reserved,old.bytes,old.blocks,old.replyReasons);
         for (Work w:work.values()) w.demands.removeIf(d -> {if(d.session!=old)return false;detach(w,d);return true;});
     }
     public static void requests(ServerPlayer player, Protocol.Requests request) {
@@ -480,7 +481,7 @@ public final class RemoteServer {
             debugAt=now;
             DebugLog.log("SERVER state reason={} mspt={} tokens={} work={}/{} worker_queue={} worker_active={} main_tasks={} dirty_writes={} snapshot_bytes={} queued_payload_bytes={} sent_accounted_bytes={} cache_active={} generation_active={} cache_read_bytes={} cache_tokens={}",reason,mspt,tokens,work.size(),DistantConfig.SERVER_QUEUE.get(),workers.getQueue().size(),workers.getActiveCount(),server.getPendingTasksCount(),dirtyWrites.get(),memory,totalQueuedBytes(),sentBytes,cacheActive,generationActive,cacheReadMemory,cacheTokens);
             DebugLog.log("SERVER background pending_refresh={} pending_missing={} active={} completed={} retried={} tokens={}",refreshPending.size(),missingPending.size(),backgroundActive,backgroundCompleted,backgroundRetried,backgroundTokens);
-            for(Session s:players.values())DebugLog.log("SERVER player={} epoch={} pending={} active={} cache_active={} generation_active={} lane_limit={} send_queue={} inflight={} reserved_bytes={} effective_credit={} player_send_limit={} total_send_limit={} bandwidth_available={} total_bandwidth_available={}",s.player.getUUID(),s.epoch,s.pending.size(),s.active,s.cacheActive,s.generating,DistantConfig.PLAYER_CONCURRENCY.get(),s.send.size(),s.inflight.size(),s.reserved,s.capacity,DistantConfig.PLAYER_SEND_MIB.get()*1048576L,DistantConfig.TOTAL_SEND_MIB.get()*1048576L,s.budget.available(),totalBudget.available());
+            for(Session s:players.values())DebugLog.log("SERVER player player={} epoch={} pending={} active={} cache_active={} generation_active={} lane_limit={} send_queue={} inflight={} reserved_bytes={} effective_credit={} player_send_limit={} total_send_limit={} bandwidth_available={} total_bandwidth_available={}",s.player.getUUID(),s.epoch,s.pending.size(),s.active,s.cacheActive,s.generating,DistantConfig.PLAYER_CONCURRENCY.get(),s.send.size(),s.inflight.size(),s.reserved,s.capacity,DistantConfig.PLAYER_SEND_MIB.get()*1048576L,DistantConfig.TOTAL_SEND_MIB.get()*1048576L,s.budget.available(),totalBudget.available());
             for(Session s:players.values()){
                 long duration=s.debugAt==0?0:now-s.debugAt,oldest=0;for(Credit c:s.inflight.values())oldest=Math.max(oldest,now-c.created);
                 Transfer head=s.send.peek();
@@ -717,7 +718,9 @@ public final class RemoteServer {
             workers.execute(() -> {
                 DebugLog.end(SERVER_WORKER_QUEUE,queued);
                 try{
+                    long metadataStart=DebugLog.start();
                     var meta=database.metadata(key.key(1));
+                    DebugLog.end(SERVER_CACHE_METADATA,metadataStart);
                     complete(()->{
                         if(work.get(key)!=w)return;
                         long latest=Math.max(meta.invalid(),versions.getOrDefault(key,0L));
@@ -759,8 +762,12 @@ public final class RemoteServer {
             var dimension=s.dimension;var db=database;
             workers.execute(()->{
                 try{
+                    long preparation=DebugLog.start();
                     boolean ready=db.prepareRegion(dimension.location().toString(),query.x(),query.z());
+                    DebugLog.end(SERVER_DIRECTORY_PREPARE,preparation);if(!ready)DebugLog.count(SERVER_DIRECTORY_MIGRATION);
+                    long directoryRead=DebugLog.start();
                     var entries=ready?db.region(dimension.location().toString(),query.x(),query.z()):null;
+                    if(ready)DebugLog.end(SERVER_DIRECTORY_READ,directoryRead);
                     long[] versions=ready?new long[1024]:null;byte[] masks=ready?new byte[1024]:null;
                     if(ready)for(int i=0;i<1024;i++){
                         var meta=entries[i];int x=query.x()*32+(i&31),z=query.z()*32+(i>>5);
@@ -1321,7 +1328,7 @@ public final class RemoteServer {
         if(DebugLog.enabled()&&totalBudget.available()<=128&&sessions.stream().anyMatch(s->!s.send.isEmpty()))DebugLog.count(SERVER_TOTAL_BANDWIDTH_BLOCK);
         for(Session s:sessions)if(s.send.isEmpty())s.sendOrder=null;
     }
-    private void fail(RuntimeException e){failure=e.toString();LOG.error("Voxy Distant server task failed",e);}
+    private void fail(RuntimeException e){failure=e.toString();LOG.error("Voxy Distant server task failed: world={} work={} queued_bytes={} main_tasks={}",world,work.size(),totalQueuedBytes(),server.getPendingTasksCount(),e);}
     public static String status(){var s=instance;return s==null?"服务端未启动":String.format(Locale.ROOT,"TPS %.1f / MSPT %.1f · 原版 %d · 读缓存 %d · 生成 %d · 完成 %d · 缓存 %d/%d · 内存 %.1f MiB · 发送 %.1f MiB · 生成调度：%s%s",s.governor.tps(),s.server.getAverageTickTime(),PriorityState.foregroundPending(),s.cacheActive,s.generationActive,s.completed,s.hits,s.hits+s.misses,s.memory/1048576.0,s.sentBytes/1048576.0,s.reason,s.failure.isEmpty()?"":" · "+s.failure);}
     private static String details(){var s=instance;if(s==null)return status();var out=new StringBuilder(status());out.append(String.format(Locale.ROOT,"\n平均生成 %.2f 列/秒",s.completed/Math.max(1,(System.nanoTime()-s.started)/1e9)));out.append("\n单列各层发送字节（合批不拆分归属） ").append(Arrays.toString(s.sentLevels)).append(" · 排队及压缩预留 ").append(s.totalQueuedBytes()).append(" B · 待保存 ").append(s.dirtyWrites.get());out.append("\n合批触发 满批/预算/尾批/tick ").append(Arrays.toString(s.batchFlushes));
         var task=s.maintenance!=null?s.maintenance:s.lastMaintenance;if(task!=null){long processed=task.completed+task.skipped+task.failed-task.scanFailures;out.append("\n维护任务 ").append(task.type==MaintenanceType.PREGEN?"pregen":"import").append(" · 扫描槽位 ").append(task.scanned).append(" · 候选入队 ").append(task.queued).append(" · 完成 ").append(task.completed).append(" · 跳过 ").append(task.skipped).append(" · 失败 ").append(task.failed).append(" · 已处理 ").append(processed).append('/').append(task.total).append(task.scanning?" · 扫描中":"").append(s.maintenance==null?" · 已结束":s.maintenancePaused?" · 暂停":"").append(" · 活动 ").append(task.active);if(task.type==MaintenanceType.IMPORT){double seconds=((task.ended==0?System.nanoTime():task.ended)-task.started)/1e9;out.append(String.format(Locale.ROOT," · %s · 线程 %d · 导入内存 %.1f/%.1f MiB · %.1f 秒 · %.1f 列/秒",task.phase,task.importThreads,task.importMemory/1048576.0,task.importBudget/1048576.0,seconds,task.completed/Math.max(0.001,seconds))).append(" · 读取异常 ").append(task.unreadable);}}

@@ -4,6 +4,7 @@ Requires build/smoke-launch.json with args and mod_classes from prepareServerRun
 The accepted EULA is copied from .run/eula.txt; this script never changes consent.
 """
 import json
+import gzip
 import argparse
 import os
 from pathlib import Path
@@ -25,7 +26,7 @@ run = root / 'build' / ('integration-respawn' if options.respawn else f'integrat
 run.mkdir(exist_ok=options.respawn)
 shutil.copyfile(root / '.run/eula.txt', run / 'eula.txt')
 (run / 'server.properties').write_text(
-    'server-ip=127.0.0.1\nserver-port=0\nview-distance=2\nsimulation-distance=2\n', encoding='utf-8')
+    'server-ip=127.0.0.1\nserver-port=0\nview-distance=2\nsimulation-distance=2\nlevel-seed=4572357931536778940\n', encoding='utf-8')
 if options.diagnostics:
     (run / 'config').mkdir()
     (run / 'config/voxy_distant.toml').write_text(f'configLanguage = "{options.config_language}"\n[debug]\nenabled = true\nverbose = true\nintervalSeconds = 1\n', encoding='utf-8')
@@ -39,6 +40,8 @@ if options.hotspots:
     args.insert(1, '-DvoxyDistant.serverHotspotCheck=true')
 if options.respawn:
     args.insert(1, '-DvoxyDistant.respawnCheck=true')
+if options.diagnostics:
+    args.insert(1, '-DvoxyDistant.diagnosticLogCheck=true')
 process = subprocess.Popen(args, cwd=run, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')
 lines = queue.Queue()
@@ -85,11 +88,23 @@ with (root / '.logs/integration-check.log').open('w', encoding='utf-8') as log:
 print('INTEGRATION_PASS', passed and maintenance_stopped, 'EXIT', result)
 if options.diagnostics and not options.hotspots:
     content = (root / '.logs/integration-check.log').read_text(encoding='utf-8')
-    required = ['SERVER cache ', 'SERVER send_begin ', 'SERVER submitted ', 'SERVER receipt ',
-                'SERVER player_interval ', 'SERVER encoded ', 'DATABASE interval ',
-                'SERVER_BATCH_ENCODE ', 'SERVER throttle ', 'SERVER waits ', 'SERVER work_wait ']
-    missing = [marker for marker in required if '[VD_DEBUG] ' + marker not in content]
-    missing += [marker for marker in ('interval_avg_ms=', 'epoch_ms=') if marker not in content]
+    events=[]
+    for file in (run/'logs/voxy-diagnostics').glob('*.jsonl*'):
+        with (gzip.open(file,'rt',encoding='utf-8') if file.suffix=='.gz' else file.open(encoding='utf-8')) as stream:events.extend(json.loads(line) for line in stream)
+    summary=json.loads((run/'logs/voxy-diagnostics/summary.json').read_text(encoding='utf-8'))
+    assert summary['records'] >= len(events), 'Shutdown summary did not include all retained records'
+    assert 'An exception occurred processing Appender VoxyDiagnosticFile' not in content
+    assert 'Exception in thread "Voxy diagnostic summary"' not in content
+    events.extend(summary['latest_by_event'].values())
+    assert 'DISTANT_DIAGNOSTIC_ROTATION_PASS' in content
+    assert any(row['event']=='CHECK fields' and row['fields']=={'number':42,'flag':True,'values':{'中文':[1,2]}} for row in events)
+    assert any(row.get('exception_type')=='java.lang.IllegalStateException' and 'expected' in row.get('stacktrace','') for row in events)
+    required = ['SERVER cache', 'SERVER send_begin', 'SERVER submitted', 'SERVER receipt',
+                'SERVER player_interval', 'SERVER encoded', 'DATABASE interval',
+                'SERVER timings', 'SERVER throttle', 'SERVER waits', 'SERVER work_wait', 'CONFIG snapshot', 'RUNTIME mods']
+    missing = [marker for marker in required if not any(row['event']==marker for row in events)]
+    if not any('SERVER_BATCH_ENCODE' in row.get('fields',{}).get('metrics',{}) for row in events):missing.append('SERVER_BATCH_ENCODE')
+    assert all(row['schema']==1 and isinstance(row['epoch_ms'],int) for row in events)
     if missing:
         raise AssertionError(f'Missing diagnostic events: {missing}')
     if 'DISTANT_CONFIG_UPGRADE_PASS' not in content:

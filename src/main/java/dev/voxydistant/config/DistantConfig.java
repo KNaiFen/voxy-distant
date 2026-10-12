@@ -174,6 +174,7 @@ public final class DistantConfig {
     }
     public static void reload(){
         var data=(CommentedFileConfig)registered.getConfigData();data.load();SPEC.afterReload();validate();
+        dev.voxydistant.DebugLog.configuration();
     }
 
     public static ServerSettings.Snapshot readServerFile() {
@@ -226,6 +227,7 @@ public final class DistantConfig {
             // without intermediate file writes, then invalidate cached ConfigValues.
             live.valueMap().put("server",section);live.valueMap().put("debug",debug);
             live.valueMap().put("configLanguage",snapshot.get(CONFIG_LANGUAGE));SPEC.afterReload();
+            dev.voxydistant.DebugLog.configuration();
         } catch(IOException ex) { throw new UncheckedIOException("保存服务端配置失败",ex); }
     }
 
