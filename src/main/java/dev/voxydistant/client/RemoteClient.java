@@ -135,6 +135,7 @@ public final class RemoteClient {
         int x=Integer.MIN_VALUE,z,ticks,generation,requestBudget,preempted,indexMiB=DistantConfig.INDEX_MIB.get(),lastPressureTick=-200;
         volatile int view,radius,requestedRadius;volatile long applied,received;long requestSequence,regionSequence;
         boolean refillQueued;
+        long paceDebt,paceAt;
         long debugAt,requestIdleAt;String requestState="initializing";
         long rateAt,rateBytes,rateColumns;double receiveKiBPerSecond,receiveColumnsPerSecond;
         long debugReceived,debugApplied,debugTicks;
@@ -528,7 +529,7 @@ public final class RemoteClient {
                     if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} payload_bytes={} raw_bytes={} reservation={} applied={}",s.epoch,f.transfer(),f.x(),f.z(),f.requestId(),f.level(),f.version(),latest,complete.bytes.length,f.rawLength(),complete.reservation,currentRequest(s,ChunkPos.asLong(f.x(),f.z()),f.requestId())&&column.version()>=latest);
                     completed(s,f.epoch(),ChunkPos.asLong(f.x(),f.z()),f.requestId(),f.version(),"column");
                 }catch(RuntimeException e){result="failed";if(DebugLog.enabled())DebugLog.log("CLIENT failed epoch={} transfer={} error={}",f.epoch(),f.transfer(),e.toString());failed(s,e);}
-                finally{long paced=System.nanoTime();pace(started);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();Protocol.CHANNEL.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}}
+                finally{long paced=System.nanoTime();pace(s,started);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();Protocol.CHANNEL.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}}
             }
         }catch(RuntimeException e){failed(s,e);}
     }
@@ -628,7 +629,7 @@ public final class RemoteClient {
                     }
                     result="ok";
                 }catch(RuntimeException e){result="failed";if(DebugLog.enabled())DebugLog.log("CLIENT failed epoch={} transfer={} error={}",f.epoch(),f.transfer(),e.toString());failed(s,e);}
-                finally{long paced=System.nanoTime();pace(started);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();Protocol.CHANNEL.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}}
+                finally{long paced=System.nanoTime();pace(s,started);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();Protocol.CHANNEL.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}}
             }
         }catch(RuntimeException e){failed(s,e);}
     }
@@ -723,8 +724,8 @@ public final class RemoteClient {
         // Retire only a queued predecessor after the new immutable capture exists.
         DebugLog.count(CLIENT_SNAPSHOT_CAPTURE);s.latestSnapshots.put(key,snapshot);
         if(!s.offer(()->{
-            long started=System.nanoTime();try{synchronized(VoxyBridge.coverage(s.engine)){if(!s.closed&&s.epoch==epoch&&version>=s.versions.getOrDefault(p,0L)){if(s.latestSnapshots.get(key)==snapshot){VoxyBridge.ingestRemote(s.engine,snapshot,version);var stamp=VoxyBridge.coverage(s.engine).directoryColumn(x,z);s.discovery.updated(p,stamp.version()>=s.versions.getOrDefault(p,0L)?stamp:new CoverageStore.Stamp(0,5));}else DebugLog.count(CLIENT_SNAPSHOT_SUPERSEDED);}}}
-            catch(RuntimeException e){failed(s,e);}finally{s.latestSnapshots.remove(key,snapshot);pace(started);s.memory.addAndGet(-bytes);s.snapshotMemory.addAndGet(-bytes);}
+            long started=0;try{synchronized(VoxyBridge.coverage(s.engine)){if(!s.closed&&s.epoch==epoch&&version>=s.versions.getOrDefault(p,0L)){if(s.latestSnapshots.get(key)==snapshot){started=System.nanoTime();VoxyBridge.ingestRemote(s.engine,snapshot,version);var stamp=VoxyBridge.coverage(s.engine).directoryColumn(x,z);s.discovery.updated(p,stamp.version()>=s.versions.getOrDefault(p,0L)?stamp:new CoverageStore.Stamp(0,5));}else DebugLog.count(CLIENT_SNAPSHOT_SUPERSEDED);}}}
+            catch(RuntimeException e){failed(s,e);}finally{s.latestSnapshots.remove(key,snapshot);if(started!=0)pace(s,started);s.memory.addAndGet(-bytes);s.snapshotMemory.addAndGet(-bytes);}
         })){
             s.latestSnapshots.remove(key,snapshot);
             s.memory.addAndGet(-bytes);s.snapshotMemory.addAndGet(-bytes);return false;
@@ -734,7 +735,20 @@ public final class RemoteClient {
     private static void invalidateSnapshots(Session s,int x,int z){
         for(int y=s.hello.minY();y<s.hello.maxY();y++)s.latestSnapshots.remove(SectionPos.asLong(x,y,z));
     }
-    private static void pace(long started){double duty=DistantConfig.RECEIVE_DUTY.get();if(duty<1){long timing=DebugLog.start();java.util.concurrent.locks.LockSupport.parkNanos((long)((System.nanoTime()-started)*(1/duty-1)));DebugLog.end(CLIENT_PACE,timing);}}
+    private static void pace(Session s,long started){
+        double duty=DistantConfig.RECEIVE_DUTY.get();long now=System.nanoTime();
+        if(duty==1||s.closed){s.paceDebt=0;s.paceAt=now;return;}
+        // Idle time pays pending rest; retain oversleep credit for the next work.
+        if(s.paceAt!=0&&s.paceDebt>0)s.paceDebt=Math.max(0,s.paceDebt-(started-s.paceAt));
+        s.paceDebt+=(long)((now-started)*(1/duty-1));
+        // Windows sub-millisecond parks can each cost a full scheduler interval.
+        if(s.paceDebt>=1_000_000L){
+            long timing=DebugLog.start(),parked=System.nanoTime();
+            java.util.concurrent.locks.LockSupport.parkNanos(s.paceDebt);
+            s.paceDebt-=System.nanoTime()-parked;DebugLog.end(CLIENT_PACE,timing);
+        }
+        s.paceAt=System.nanoTime();
+    }
     private static void failed(Session s,RuntimeException e){failure=e.toString();LOG.error("Voxy Distant receive failed: world={} dimension={} epoch={} pending={} reserved_bytes={} worker_queue={} request_state={}",s.hello.world(),s.hello.dimension(),s.epoch,s.pending.size(),s.memory.get(),s.worker.getQueue().size(),s.requestState,e);Minecraft.getInstance().execute(()->{if(session==s){Protocol.CHANNEL.sendToServer(new Protocol.Requests(s.epoch,0,s.view,DistantConfig.DOWNLOAD_KBPS.get(),s.networkCapacity,List.of()));close();greeting=null;me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=null;}});}
     public static String status(){
         if(maintenancePaused)return "服务端正在导入远景";

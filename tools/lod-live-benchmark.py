@@ -44,6 +44,8 @@ parser.add_argument('--client-cache', type=Path, help='Override the client sourc
 parser.add_argument('--client-directory', type=Path, help='Isolated client source directory; defaults to the full-cache baseline')
 parser.add_argument('--retain-run-games', action='store_true', help='Keep this run\'s client and server game directories to prepare a cache-reopen input')
 parser.add_argument('--receive-memory', type=int, default=128, choices=[32, 64, 128, 256], help='Client receive budget in MiB')
+parser.add_argument('--receive-duty', type=float, default=1.0, help='Client ordered processing duty cycle, 0.05..1')
+parser.add_argument('--snapshot-columns-per-tick', type=int, default=0, help='Repeat vanilla column capture notifications until 70000 applied columns to reproduce snapshot contention')
 parser.add_argument('--player-send-memory', type=int, default=32, help='Server per-player send queue in MiB; also caps advertised credit at four times this value')
 parser.add_argument('--player-concurrency', type=int, help='Override server per-player cache/generation concurrency, 1..64')
 parser.add_argument('--server-requests-per-tick', type=int, default=256, help='Server per-player request admission limit, 1..4096')
@@ -87,6 +89,8 @@ server_source = options.server_directory.resolve() if options.server_directory e
 client_source = options.client_directory.resolve() if options.client_directory else base / 'client'
 if not 1 <= options.max_batch_columns <= 128:
     parser.error('--max-batch-columns must be from 1 to 128')
+if not 0.05 <= options.receive_duty <= 1 or not 0 <= options.snapshot_columns_per_tick <= 256:
+    parser.error('--receive-duty must be 0.05..1 and --snapshot-columns-per-tick must be 0..256')
 if options.capture_interval <= 0:
     parser.error('--capture-interval must be positive')
 if not 0.01 <= options.bandwidth_mbps <= 1000:
@@ -144,6 +148,7 @@ def launch(kind, directory, output):
     args.insert(1, '-Dstderr.encoding=UTF-8')
     if kind == 'client':
         args.insert(1, '-DvoxyDistant.benchmarkServer=' + options.server_address)
+        args.insert(1, '-DvoxyDistant.snapshotColumnsPerTick=' + str(options.snapshot_columns_per_tick))
         args += ['--username', 'LodBench', '--width', '1280', '--height', '720']
         args.insert(1, '-DvoxyDistant.fixedCamera=true')
         if options.visibility_diagnostic:
@@ -614,7 +619,7 @@ receiveMemoryMiB = {options.receive_memory}
 requestWindowColumns = {options.request_window}
 requestColumnsPerTick = {options.client_requests_per_tick}
 indexMemoryMiB = 256
-processingDutyCycle = 1.0
+processingDutyCycle = {options.receive_duty}
 [client.localGeneration]
 enabled = false
 [debug]
@@ -641,6 +646,7 @@ meshDetails = {str(options.verbose).lower()}
         (run / 'run.json').write_text(json.dumps({'mode': 'acceptance' if options.acceptance else 'benchmark',
             'profile': profile, 'bands': bands[profile], 'radius': options.radius, 'debug': options.debug,
             'receive_memory_mib': options.receive_memory, 'player_send_memory_mib': options.player_send_memory,
+            'receive_duty': options.receive_duty, 'snapshot_columns_per_tick': options.snapshot_columns_per_tick,
             'request_window_columns': options.request_window,
             'client_requests_per_tick': options.client_requests_per_tick,
             'player_concurrency': options.player_concurrency or (32 if options.rate == 'full' else 8),

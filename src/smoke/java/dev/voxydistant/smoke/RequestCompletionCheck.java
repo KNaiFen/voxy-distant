@@ -178,6 +178,57 @@ public final class RequestCompletionCheck {
                 System.out.println("DISTANT_LOADED_REVISION_PASS: range pruning keeps loaded vanilla captures eligible without retaining unloaded revisions");
             }catch(ReflectiveOperationException e){throw new CompletionException(e);}
         },worker);
+        chain=chain.thenRunAsync(()->{
+            double duty=dev.voxydistant.config.DistantConfig.RECEIVE_DUTY.get();
+            try{
+                var pace=RemoteClient.class.getDeclaredMethod("pace",type,long.class);pace.setAccessible(true);
+                for(double target:new double[]{.9,.5,.05}){
+                    dev.voxydistant.config.DistantConfig.RECEIVE_DUTY.set(target);field(type,"paceDebt").setLong(session,0);field(type,"paceAt").setLong(session,0);
+                    long work=0,started=System.nanoTime();int count=(int)(2000*target);
+                    for(int i=0;i<count;i++){
+                        long begin=System.nanoTime();while(System.nanoTime()-begin<100_000L)Thread.onSpinWait();
+                        work+=System.nanoTime()-begin;pace.invoke(null,session,begin);
+                    }
+                    double actual=(double)work/(System.nanoTime()-started);
+                    check(actual>target*.75&&actual<target+.05,"accumulated pacing respects duty without per-task oversleep: target="+target+" actual="+actual);
+                    System.out.println("DISTANT_RECEIVE_DUTY_PASS: target="+target+" actual="+actual);
+                }
+                field(type,"paceDebt").setLong(session,2_000_000L);field(type,"paceAt").setLong(session,System.nanoTime()-10_000_000L);
+                pace.invoke(null,session,System.nanoTime());check(field(type,"paceDebt").getLong(session)<1_000_000L,"idle receive worker repays accumulated rest");
+            }catch(ReflectiveOperationException e){throw new CompletionException(e);}finally{dev.voxydistant.config.DistantConfig.RECEIVE_DUTY.set(duty);}
+        },worker);
+        // Superseded snapshots must release their owned memory without throttling
+        // newer packets queued behind them, even at the minimum processing duty.
+        chain=chain.thenCompose(unused->{
+            var ready=new CompletableFuture<Void>();var release=new CountDownLatch(1);
+            var paceBefore=new java.util.concurrent.atomic.AtomicLong();var debtBefore=new java.util.concurrent.atomic.AtomicLong();
+            double duty=dev.voxydistant.config.DistantConfig.RECEIVE_DUTY.get();
+            worker.execute(()->{try{
+                paceBefore.set(((java.util.concurrent.atomic.LongAdder)field(dev.voxydistant.DebugLog.Metric.class,"count").get(dev.voxydistant.DebugLog.Metric.CLIENT_PACE)).sum());
+                debtBefore.set(field(type,"paceDebt").getLong(session));ready.complete(null);
+                check(release.await(5,TimeUnit.SECONDS),"snapshot fixture must release worker");
+            }catch(InterruptedException e){Thread.currentThread().interrupt();throw new CompletionException(e);}catch(ReflectiveOperationException e){throw new CompletionException(e);}});
+            return ready.thenRunAsync(()->{
+                try{
+                    dev.voxydistant.config.DistantConfig.RECEIVE_DUTY.set(.05);
+                    versions.put(0L,version+8);
+                    var capture=RemoteClient.class.getDeclaredMethod("capture",type,net.minecraft.world.level.chunk.LevelChunk.class,int.class);capture.setAccessible(true);
+                    var invalidate=RemoteClient.class.getDeclaredMethod("invalidateSnapshots",type,int.class,int.class);invalidate.setAccessible(true);
+                    for(int i=0;i<64;i++){
+                        check((boolean)capture.invoke(null,session,vanillaChunk,vanillaChunk.getMinSection()),"superseded snapshot fixture fits queue and memory");
+                        invalidate.invoke(null,session,0,0);
+                    }
+                }catch(ReflectiveOperationException e){throw new CompletionException(e);}finally{release.countDown();}
+            },mc).thenRunAsync(()->{
+                try{
+                    check(((java.util.concurrent.atomic.AtomicLong)field(type,"snapshotMemory").get(session)).get()==0,"superseded snapshots release memory");
+                    check(((Map<?,?>)field(type,"latestSnapshots").get(session)).isEmpty(),"superseded snapshots leave no stale ownership");
+                    check(field(type,"paceDebt").getLong(session)==debtBefore.get(),"discarded snapshots add no throttle debt");
+                    check(((java.util.concurrent.atomic.LongAdder)field(dev.voxydistant.DebugLog.Metric.class,"count").get(dev.voxydistant.DebugLog.Metric.CLIENT_PACE)).sum()==paceBefore.get(),"discarded snapshots never park the receive worker");
+                    System.out.println("DISTANT_SUPERSEDED_SNAPSHOT_PASS: 64 discarded snapshots release memory without throttling following work");
+                }catch(ReflectiveOperationException e){throw new CompletionException(e);}finally{dev.voxydistant.config.DistantConfig.RECEIVE_DUTY.set(duty);}
+            },worker);
+        });
         long phantom=ChunkPos.asLong(18,1);
         chain=chain.thenRunAsync(()->{
             try{

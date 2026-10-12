@@ -46,6 +46,8 @@ public final class LodClientBenchmark {
     private me.cortex.voxy.commonImpl.ImportManager voxyImportManager;
     private java.lang.reflect.Field voxyImportTasks;
     private boolean holdLocalPause;
+    private final int snapshotColumnsPerTick=Integer.getInteger("voxyDistant.snapshotColumnsPerTick",0);
+    private int snapshotColumn;
     private me.cortex.voxy.common.world.service.SectionSavingService voxySaving;
     private final PrintWriter importSamples;
     public LodClientBenchmark()throws IOException {
@@ -156,6 +158,17 @@ public final class LodClientBenchmark {
     private void tick(TickEvent.ClientTickEvent e) {
         if(e.phase!=TickEvent.Phase.END)return;
         var mc=Minecraft.getInstance();
+        if(snapshotColumnsPerTick>0&&mc.level!=null&&DistantConfig.RECEIVE.get()){
+            try{
+                var field=RemoteClient.class.getDeclaredField("session");field.setAccessible(true);Object current=field.get(null);
+                if(current!=null&&(long)LodMetrics.field(current,"applied")>0&&(long)LodMetrics.field(current,"applied")<70_000){
+                    for(int i=0;i<snapshotColumnsPerTick;i++){
+                        int column=snapshotColumn++&15;
+                        RemoteClient.lightApplied(mc.level,mc.player.chunkPosition().x+(column&3)-2,mc.player.chunkPosition().z+(column>>2)-2);
+                    }
+                }
+            }catch(ReflectiveOperationException ex){throw new IllegalStateException(ex);}
+        }
         if(cruiseRoute!=null&&cruiseSegment<cruiseRoute.size()){
             if(Boolean.getBoolean("voxyDistant.cpuCheck")){cameraX=mc.player.getX();cameraZ=mc.player.getZ();}
             var point=cruiseRoute.get(cruiseSegment).getAsJsonArray();double x=point.get(0).getAsDouble()*16,z=point.get(1).getAsDouble()*16,dx=x-cameraX,dz=z-cameraZ,distance=Math.hypot(dx,dz),step=cruiseSpeed/20;
