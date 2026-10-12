@@ -72,6 +72,7 @@ parser.add_argument('--server-directory', type=Path, help='Isolated server worki
 parser.add_argument('--exclusive-import-check', action='store_true', help='Pause an active client with import, reconnect, reload, then verify automatic recovery')
 parser.add_argument('--cached-import-check', action='store_true', help='After full coverage, import once and check uninterrupted cached-client recovery')
 parser.add_argument('--request-check', action='store_true', help='Run real client request-completion integration checks in a disposable scene, then exit')
+parser.add_argument('--background-check', action='store_true', help='Receive with the ESC menu open, then minimize the real client until full coverage; acceptance only')
 parser.add_argument('--prediction-check', action='store_true', help='Measure a 22 block/second route with turn and stop, recording JFR')
 parser.add_argument('--prediction-local', action='store_true', help='Use singleplayer generation for --voxy-import instead of native import')
 parser.add_argument('--boundary-check', action='store_true', help='Move across a chunk boundary during reception and remain still for at least two minutes')
@@ -114,7 +115,7 @@ if (options.debug or options.profile_pipeline or options.debug_overlay or option
     parser.error('--debug and --capture-check require --acceptance; diagnostic runs are excluded from benchmarks')
 if options.acceptance and (options.rounds != 1 or ',' in options.profiles):
     parser.error('Acceptance requires one explicit --profiles value and --rounds 1')
-if (options.request_check or options.boundary_check or options.travel_check or options.cruise_check or options.cruise_only) and not options.acceptance:
+if (options.request_check or options.background_check or options.boundary_check or options.travel_check or options.cruise_check or options.cruise_only) and not options.acceptance:
     parser.error('--request-check and --boundary-check require --acceptance')
 if options.travel_check and options.diagnostic_columns:
     parser.error('--travel-check requires a complete scene; omit --diagnostic-columns')
@@ -246,14 +247,14 @@ def latest_csv(path):
         stream.seek(0, 2)
         end = stream.tell()
         stream.seek(max(0, end - 8192))
-        tail = stream.read().decode('utf-8').splitlines()
+        tail = stream.read().splitlines()
     if end > 8192:
         tail = tail[1:]
     if not tail:
         return None
     with path.open(encoding='utf-8') as stream:
         headers = next(csv.reader(stream))
-    return dict(zip(headers, next(csv.reader([tail[-1]]))))
+    return dict(zip(headers, next(csv.reader([tail[-1].decode('utf-8')]))))
 
 
 def latest_state(path):
@@ -662,6 +663,7 @@ meshDetails = {str(options.verbose).lower()}
             'visibility_diagnostic': options.visibility_diagnostic, 'capture_interval_seconds': options.capture_interval,
             'turn_check': options.turn_check,
             'record_process': options.record_process,
+            'background_check': options.background_check,
             'import_first': options.import_first,
             'client_source': str(client_source),
             'client_cache_source': None if options.cold_client else str(options.client_cache.resolve()) if options.client_cache else str(client_source / '.voxy') if (client_source / '.voxy').is_dir() else None,
@@ -728,8 +730,28 @@ meshDetails = {str(options.verbose).lower()}
                     jcmd = Path(spec['args'][0]).with_name('jcmd.exe' if os.name == 'nt' else 'jcmd')
                     subprocess.run([str(jcmd), str(process.pid), 'JFR.start', 'name=pipeline', 'settings=profile', 'maxsize=512m'], check=True, capture_output=True, timeout=30)
             start = time.time()
-            receive_ack = client_command(client, run / 'client', 'receive')
+            receive_ack = client_command(client, run / 'client', 'receive', pause_menu=options.background_check)
             (run / 'receive-start.json').write_text(json.dumps(receive_ack), encoding='utf-8')
+            if options.background_check:
+                phases=[]
+                for phase in ('esc_menu','minimized'):
+                    if phase=='minimized':client_command(client,run/'client','window-background')
+                    first=latest_csv(run/'client/client-samples.csv');observations=[]
+                    until=time.monotonic()+6
+                    while time.monotonic()<until:
+                        time.sleep(1)
+                        state=latest_state(run/'client/states.jsonl');row=latest_csv(run/'client/client-samples.csv')
+                        if not state['in_world'] or state['screen']!='PauseScreen' or not state['pause_screen']:
+                            raise AssertionError(f'{phase}: pause menu not active: {state}')
+                        if phase=='minimized' and (state['window_active'] or not state['window_iconified'] or not state['pause_on_lost_focus']):
+                            raise AssertionError(f'Client did not lose focus with vanilla focus pause enabled: {state}')
+                        if row['request_state']=='paused':raise AssertionError(f'{phase}: reception paused')
+                        observations.append({'state':state,'sample':row})
+                    delta=int(row['applied'])-int(first['applied'])
+                    if delta<=options.request_window+16:
+                        raise AssertionError(f'{phase}: only in-flight work drained, applied delta={delta}')
+                    phases.append({'phase':phase,'before':first,'applied_delta':delta,'observations':observations})
+                (run/'background-check.json').write_text(json.dumps({'phases':phases},ensure_ascii=False,indent=2),encoding='utf-8')
             if options.prediction_check:
                 spec=json.loads((base/'client-launch.json').read_text());jcmd=str(Path(spec['args'][0]).with_name('jcmd.exe' if os.name=='nt' else 'jcmd'))
                 subprocess.run([jcmd,str(client.pid),'JFR.start','name=prediction','settings=profile'],check=True,capture_output=True,timeout=20)
@@ -942,6 +964,29 @@ meshDetails = {str(options.verbose).lower()}
                 time.sleep(5)
             if int(samples[-1]['geometry_sections']) == 0:
                 raise AssertionError(f'{name}: visual acceptance has no rendered LOD geometry')
+            if options.background_check:
+                background=latest_state(run/'client/states.jsonl')
+                if background['window_active'] or not background['window_iconified'] or background['screen']!='PauseScreen':
+                    raise AssertionError(f'Full coverage did not finish in background: {background}')
+                client_command(client,run/'client','receive-disable')
+                time.sleep(2)
+                disabled=latest_csv(run/'client/client-samples.csv')
+                if disabled['status']!='服务端远景接收已关闭' or any(int(disabled[k]) for k in ('pending','queue','active','memory')):
+                    raise AssertionError(f'Background receive disable failed: {disabled}')
+                client_command(client,run/'client','receive',pause_menu=True)
+                time.sleep(3)
+                resumed=latest_csv(run/'client/client-samples.csv')
+                if int(resumed['receive_limit'])==0 or resumed['request_state']=='paused':
+                    raise AssertionError(f'Background receive re-enable failed: {resumed}')
+                client_command(client,run/'client','window-foreground')
+                time.sleep(2)
+                restored=client_command(client,run/'client','screenshot');captures.append(restored)
+                if not restored['window_active'] or restored['window_iconified'] or restored['screen'] or not restored['lod_hello']:
+                    raise AssertionError(f'Foreground return failed: {restored}')
+                result=json.loads((run/'background-check.json').read_text(encoding='utf-8'))
+                result.update({'background_complete':background,'coverage':coverage,'disabled':disabled,'resumed':resumed,'restored':restored})
+                (run/'background-check.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+                print('BACKGROUND_RECEIVE_PASS',name,flush=True)
             if options.cruise_check:
                 cruise_check(client,server,run,captures)
             if options.travel_check:

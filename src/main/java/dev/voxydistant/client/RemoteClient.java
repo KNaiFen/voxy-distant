@@ -149,7 +149,7 @@ public final class RemoteClient {
             try{worker.execute(task);}catch(RejectedExecutionException e){if(!closed)throw e;}
         }
     }
-    private record Frame(int x,int z,int view,int requested,int renderRadius,boolean paused){}
+    private record Frame(int x,int z,int view,int requested,int renderRadius){}
     public static UUID worldId(){var hello=greeting;return hello==null?null:hello.world();}
     public static Protocol.Hello greeting(){return greeting;}
     public static void hello(Protocol.Hello hello) {
@@ -186,7 +186,7 @@ public final class RemoteClient {
         if(s.radius<s.requestedRadius&&mc.player.tickCount%100==0)mc.gui.setOverlayMessage(net.minecraft.network.chat.Component.literal("索引预算不足：实际远景 "+s.radius+" / "+s.requestedRadius+" 区块；详情见 VD 设置"),false);
         capture(s);
         int receiveRadius=DistantConfig.RECEIVE_RADIUS.get(),renderRadius=VoxyBridge.radiusChunks();
-        s.frame.set(new Frame(mc.player.chunkPosition().x,mc.player.chunkPosition().z,mc.options.renderDistance().get(),Math.min(s.hello.radius(),receiveRadius>0?receiveRadius:renderRadius),renderRadius,mc.isPaused()||mc.screen!=null&&mc.screen.isPauseScreen()));
+        s.frame.set(new Frame(mc.player.chunkPosition().x,mc.player.chunkPosition().z,mc.options.renderDistance().get(),Math.min(s.hello.radius(),receiveRadius>0?receiveRadius:renderRadius),renderRadius));
         if(s.tickQueued.compareAndSet(false,true)&&!s.offer(()->{
             var input=s.frame.getAndSet(null);s.tickQueued.set(false);if(s.closed||input==null)return;
             try{tick(s,input);}catch(RuntimeException e){failed(s,e);}
@@ -369,7 +369,7 @@ public final class RemoteClient {
     private static void requestMore(Session s) {
         if(session!=s||s.closed||maintenancePaused||s.radius==0||VoxyBridge.coverage(s.engine).overBudget())return;
         int window=DistantConfig.REQUEST_WINDOW.get();
-        s.requestState=s.input!=null&&s.input.paused()?"paused":s.worker.getQueue().remainingCapacity()==0?"worker_queue":s.pending.size()>=window&&(!s.discovery.busy()||s.preempted>=16)?"request_window":s.requestBudget==0?"request_rate":s.memory.get()>s.receiveLimit*3/4?"receive_memory":VoxyBridge.backedUp(s.engine)?"voxy_backlog":"scanning";
+        s.requestState=s.worker.getQueue().remainingCapacity()==0?"worker_queue":s.pending.size()>=window&&(!s.discovery.busy()||s.preempted>=16)?"request_window":s.requestBudget==0?"request_rate":s.memory.get()>s.receiveLimit*3/4?"receive_memory":VoxyBridge.backedUp(s.engine)?"voxy_backlog":"scanning";
         if(!s.requestState.equals("scanning")){if(DebugLog.enabled())s.requestBlocks.merge(s.requestState,1,Integer::sum);switch(s.requestState){case "request_window"->DebugLog.count(CLIENT_REQUEST_WINDOW);case "receive_memory"->DebugLog.count(CLIENT_REQUEST_MEMORY);case "voxy_backlog"->DebugLog.count(CLIENT_REQUEST_BACKLOG);}return;}
         var positions=new LinkedHashSet<Long>();
         int batch=Math.min(64,Math.min(s.requestBudget,Math.max(0,window-s.pending.size())+(!s.discovery.busy()?0:Math.max(0,16-s.preempted))));

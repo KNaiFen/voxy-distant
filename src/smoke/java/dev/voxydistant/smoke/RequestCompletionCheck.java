@@ -51,7 +51,7 @@ public final class RequestCompletionCheck {
         var fixtureCopy=dev.voxydistant.generation.ChunkSnapshot.copyBiomes(fixture);fixture.set(0,0,0,originalBiome);
         check(fixtureCopy.get(0,0,0)==differentBiome,"snapshot biome palette owns its storage");
         var frameType=Class.forName("dev.voxydistant.client.RemoteClient$Frame");var frameConstructor=frameType.getDeclaredConstructors()[0];frameConstructor.setAccessible(true);
-        Object input=frameConstructor.newInstance(0,0,2,64,64,false);
+        Object input=frameConstructor.newInstance(0,0,2,64,64);
         // An older position requires L2; move into L0 range before delivering its response.
         mc.player.setPos(-256,180,0);
         int oldTarget=dev.voxydistant.config.DistanceBands.parse(hello.bands()).select(4,0,mc.player.chunkPosition().x,mc.player.chunkPosition().z);
@@ -110,7 +110,7 @@ public final class RequestCompletionCheck {
                 check(pending.size()==64,"one batch fills reserved scan and repair slots");
                 long repairs=pending.keySet().stream().filter(v->ChunkPos.getX(v)>=32&&ChunkPos.getZ(v)>=32).count();
                 check(repairs==32,"repair traffic leaves half batch for unvisited scan");
-                request.invoke(null,session);check(pending.size()==64,"paused scheduler adds no work");
+                request.invoke(null,session);check(pending.size()==64,"maintenance-paused scheduler adds no work");
                 sessionField.set(null,null);
             }catch(ReflectiveOperationException e){throw new CompletionException(e);}
             invalid.clear();
@@ -167,7 +167,7 @@ public final class RequestCompletionCheck {
                 System.out.println("DISTANT_DIRTY_DIRECTORY_PASS: delayed summary cannot revive invalidated cache or lose its refresh candidate");
                 var loaded=(Set<Long>)field(type,"loadedFull").get(session);long retained=ChunkPos.asLong(1000,0);loaded.add(retained);versions.put(retained,version+8);
                 long unloaded=ChunkPos.asLong(1001,0);versions.put(unloaded,version+8);
-                Object outside=frameConstructor.newInstance(0,0,2,0,64,false);
+                Object outside=frameConstructor.newInstance(0,0,2,0,64);
                 var tick=RemoteClient.class.getDeclaredMethod("tick",type,frameType);tick.setAccessible(true);
                 var prediction=dev.voxydistant.movement.MovementPrediction.CLIENT;var snapshot=field(prediction.getClass(),"snapshot");var oldMotion=snapshot.get(prediction);
                 var motion=new dev.voxydistant.movement.MovementPrediction.Snapshot(0,0,0,0,1,0,0,0,Long.MAX_VALUE,false,mc.level);

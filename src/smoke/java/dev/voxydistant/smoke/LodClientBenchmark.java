@@ -100,6 +100,9 @@ public final class LodClientBenchmark {
         state.addProperty("overlay",mc.getOverlay()==null?"":mc.getOverlay().getClass().getSimpleName());
         state.addProperty("ready",mc.screen instanceof TitleScreen&&mc.getOverlay()==null);
         state.addProperty("in_world",mc.level!=null&&mc.player!=null);
+        state.addProperty("paused",mc.isPaused());state.addProperty("pause_screen",mc.screen!=null&&mc.screen.isPauseScreen());
+        state.addProperty("window_active",mc.isWindowActive());state.addProperty("pause_on_lost_focus",mc.options.pauseOnLostFocus);
+        state.addProperty("window_iconified",org.lwjgl.glfw.GLFW.glfwGetWindowAttrib(mc.getWindow().getWindow(),org.lwjgl.glfw.GLFW.GLFW_ICONIFIED)==org.lwjgl.glfw.GLFW.GLFW_TRUE);
         state.addProperty("vsync",mc.options.enableVsync().get());state.addProperty("max_fps",mc.getWindow().getFramerateLimit());
         state.addProperty("lod_hello",RemoteClient.greeting()!=null);
         if(NoxyModelMetrics.ENABLED)NoxyModelMetrics.snapshot(state);
@@ -215,8 +218,16 @@ public final class LodClientBenchmark {
                             var saving=me.cortex.voxy.commonImpl.VoxyInstance.class.getDeclaredField("savingService");saving.setAccessible(true);
                             voxySaving=(me.cortex.voxy.common.world.service.SectionSavingService)saving.get(instance);
                         }
-                        else if(command.equals("receive")){if(mc.level==null||RemoteClient.greeting()==null)throw new IllegalStateException("World or LOD handshake not ready");if(Boolean.getBoolean("voxyDistant.fixedCamera")){mc.options.pauseOnLostFocus=false;mc.setScreen(null);}recording=Boolean.getBoolean("voxyDistant.recordProcess");DistantConfig.RECEIVE.set(true);}
+                        else if(command.equals("receive")){
+                            if(mc.level==null||RemoteClient.greeting()==null)throw new IllegalStateException("World or LOD handshake not ready");
+                            boolean pauseMenu=request.has("pause_menu")&&request.get("pause_menu").getAsBoolean();
+                            if(Boolean.getBoolean("voxyDistant.fixedCamera")){mc.options.pauseOnLostFocus=pauseMenu;mc.setScreen(null);}
+                            recording=Boolean.getBoolean("voxyDistant.recordProcess");DistantConfig.RECEIVE.set(true);
+                            if(pauseMenu)mc.pauseGame(false);
+                        }
                         else if(command.equals("receive-disable")){DistantConfig.RECEIVE.set(false);}
+                        else if(command.equals("window-background")){mc.options.pauseOnLostFocus=true;mc.setScreen(null);org.lwjgl.glfw.GLFW.glfwIconifyWindow(mc.getWindow().getWindow());}
+                        else if(command.equals("window-foreground")){org.lwjgl.glfw.GLFW.glfwRestoreWindow(mc.getWindow().getWindow());org.lwjgl.glfw.GLFW.glfwFocusWindow(mc.getWindow().getWindow());mc.setScreen(null);}
                         else if(command.equals("respawn")){mc.player.respawn();}
                         else if(command.equals("rebuild-index")){if(!net.minecraftforge.client.ClientCommandHandler.runCommand("voxydistant rebuildindex"))throw new IllegalStateException("Index command not handled");}
                         else if(command.equals("discovery-state")){
