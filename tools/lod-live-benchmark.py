@@ -49,6 +49,7 @@ parser.add_argument('--player-concurrency', type=int, help='Override server per-
 parser.add_argument('--server-requests-per-tick', type=int, default=256, help='Server per-player request admission limit, 1..4096')
 parser.add_argument('--server-request-queue', type=int, default=256, help='Server per-player queued columns, 1..4096')
 parser.add_argument('--request-window', type=int, default=256, help='Client outstanding column window, 1..1024')
+parser.add_argument('--client-requests-per-tick', type=int, default=256, help='Client column request budget per tick, 1..4096')
 parser.add_argument('--server-address', default='127.0.0.1:25576', help='Client destination, including an external packet emulator')
 parser.add_argument('--server-bind', default='127.0.0.1', help='Bind address in the disposable server copy')
 parser.add_argument('--server-netns', help='Run the dedicated server with Linux Java 21 in this WSL namespace')
@@ -94,8 +95,8 @@ if not 1 <= options.request_window <= 1024:
     parser.error('--request-window must be from 1 to 1024')
 if options.player_concurrency is not None and not 1 <= options.player_concurrency <= 64:
     parser.error('--player-concurrency must be from 1 to 64')
-if not 1 <= options.server_requests_per_tick <= 4096:
-    parser.error('--server-requests-per-tick must be from 1 to 4096')
+if not 1 <= options.server_requests_per_tick <= 4096 or not 1 <= options.client_requests_per_tick <= 4096:
+    parser.error('Client and server requests per tick must be from 1 to 4096')
 if not 1 <= options.server_request_queue <= 4096 or options.steady_seconds < 0:
     parser.error('Server request queue must be 1..4096 and stationary duration nonnegative')
 if options.server_native_files and not options.server_netns:
@@ -611,6 +612,7 @@ receiveServerLods = false
 radius = {options.radius}
 receiveMemoryMiB = {options.receive_memory}
 requestWindowColumns = {options.request_window}
+requestColumnsPerTick = {options.client_requests_per_tick}
 indexMemoryMiB = 256
 processingDutyCycle = 1.0
 [client.localGeneration]
@@ -640,6 +642,7 @@ meshDetails = {str(options.verbose).lower()}
             'profile': profile, 'bands': bands[profile], 'radius': options.radius, 'debug': options.debug,
             'receive_memory_mib': options.receive_memory, 'player_send_memory_mib': options.player_send_memory,
             'request_window_columns': options.request_window,
+            'client_requests_per_tick': options.client_requests_per_tick,
             'player_concurrency': options.player_concurrency or (32 if options.rate == 'full' else 8),
             'server_requests_per_tick': options.server_requests_per_tick,
             'server_request_queue_columns': options.server_request_queue,
