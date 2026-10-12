@@ -86,9 +86,12 @@ if args.debug:
     for home in (client_home,server_home):
         with (home/'config/voxy_distant.toml').open('a',encoding='utf-8') as config:
             config.write('\n[debug]\nenabled = true\nverbose = true\nmeshDetails = false\nintervalSeconds = 2\n')
-voxy = json.loads((client_home / 'config/voxy-config.json').read_text(encoding='utf-8'))
+config_path = client_home / 'config/noxy-config.json'
+if not config_path.exists():
+    config_path = client_home / 'config/voxy-config.json'
+voxy = json.loads(config_path.read_text(encoding='utf-8'))
 voxy.update(ingest_enabled=False, section_render_distance=args.radius/32, sub_division_size=64, service_threads=8)
-(client_home / 'config/voxy-config.json').write_text(json.dumps(voxy), encoding='utf-8')
+config_path.write_text(json.dumps(voxy), encoding='utf-8')
 if args.model_options:
     (client_home / 'config/noxy-render.json').write_text(json.dumps({
         'voxy.waitForModels': args.model_options in ('wait','both'),

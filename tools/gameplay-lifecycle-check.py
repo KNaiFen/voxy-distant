@@ -25,9 +25,12 @@ shutil.copyfile(root / '.run/eula.txt', server_home / 'eula.txt')
 (server_home / 'config').mkdir(exist_ok=True)
 (server_home / 'config/voxy_distant.toml').write_text('[server]\nradius=8\ngenerateMissingChunks=true\n[debug]\nenabled=true\nverbose=true\nintervalSeconds=2\n', encoding='utf-8')
 (client_home / 'config/voxy_distant.toml').write_text('[client]\nreceiveServerLods=false\nradius=8\n[client.localGeneration]\nenabled=false\n', encoding='utf-8')
-voxy=json.loads((client_home/'config/voxy-config.json').read_text())
+config_path=client_home/'config/noxy-config.json'
+if not config_path.exists():
+    config_path=client_home/'config/voxy-config.json'
+voxy=json.loads(config_path.read_text())
 voxy.update(enabled=True,ingest_enabled=False,section_render_distance=.25,service_threads=4)
-(client_home/'config/voxy-config.json').write_text(json.dumps(voxy),encoding='utf-8')
+config_path.write_text(json.dumps(voxy),encoding='utf-8')
 (client_home/'options.txt').write_text('lang:zh_cn\nguiScale:2\nmaxFps:60\nrenderDistance:2\npauseOnLostFocus:false\ntutorialStep:none\n',encoding='utf-8')
 out=run/('result-'+args.case+'-'+str(time.time_ns()));out.mkdir()
 processes=[];logs=[]

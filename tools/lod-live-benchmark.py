@@ -414,10 +414,13 @@ def voxy_import_world():
     (game / 'config/voxy_distant.toml').write_text(f'[server]\nenabled = false\n[client]\nreceiveServerLods = false\n[client.localGeneration]\nenabled = false\n[debug]\nenabled = {str(options.debug).lower()}\nverbose = {str(options.verbose).lower()}\n', encoding='utf-8')
     if options.client_cache:
         shutil.copytree(options.client_cache,target/'voxy')
-    config = json.loads((game / 'config/voxy-config.json').read_text())
+    config_path = game / 'config/noxy-config.json'
+    if not config_path.exists():
+        config_path = game / 'config/voxy-config.json'
+    config = json.loads(config_path.read_text())
     config.update(service_threads=options.voxy_threads, section_render_distance=options.radius/32,
                   dont_use_sodium_builder_threads=options.voxy_dedicated)
-    (game / 'config/voxy-config.json').write_text(json.dumps(config, indent=2))
+    config_path.write_text(json.dumps(config, indent=2))
     if options.prediction_local:
         options_file=game / 'options.txt'
         text=options_file.read_text()
@@ -569,9 +572,12 @@ enabled = {str(options.debug).lower()}
 verbose = {str(options.verbose).lower()}
 meshDetails = {str(options.verbose).lower()}
 ''', encoding='utf-8')
-        voxy = json.loads((client_dir / 'config/voxy-config.json').read_text())
+        config_path = client_dir / 'config/noxy-config.json'
+        if not config_path.exists():
+            config_path = client_dir / 'config/voxy-config.json'
+        voxy = json.loads(config_path.read_text())
         voxy['section_render_distance'] = options.radius / 32
-        (client_dir / 'config/voxy-config.json').write_text(json.dumps(voxy))
+        config_path.write_text(json.dumps(voxy))
         text = (client_dir / 'options.txt').read_text()
         text = text.replace('tutorialStep:movement', 'tutorialStep:none')
         if options.prediction_check:
