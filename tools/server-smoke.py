@@ -98,6 +98,7 @@ if options.diagnostics and not options.hotspots:
     events.extend(summary['latest_by_event'].values())
     assert 'DISTANT_DIAGNOSTIC_ROTATION_PASS' in content
     assert any(row['event']=='CHECK fields' and row['fields']=={'number':42,'flag':True,'values':{'中文':[1,2]}} for row in events)
+    assert any(row['event']=='CHECK snapshot' and row['fields']=={'values':{'before':[3,4]},'pair':'5/6','text':'中文\n"quoted"'} for row in events)
     assert any(row.get('exception_type')=='java.lang.IllegalStateException' and 'expected' in row.get('stacktrace','') for row in events)
     required = ['SERVER cache', 'SERVER send_begin', 'SERVER submitted', 'SERVER receipt',
                 'SERVER player_interval', 'SERVER encoded', 'DATABASE interval',

@@ -24,6 +24,8 @@ public final class DiagnosticLogCheck {
             }
             LogManager.getLogger("dev.voxydistant.smoke").error("Diagnostic integration expected failure",new IllegalStateException("expected \"quoted\"\n错误"));
             DiagnosticLog.event("noxy","CHECK fields number={} flag={} values={}",42,true,Map.of("中文",List.of(1,2)));
+            var mutable=new LinkedHashMap<String,Object>();mutable.put("before",List.of(3,4));
+            DiagnosticLog.event("noxy","CHECK snapshot values={} pair={}/{} text={}",mutable,5,6,"中文\n\"quoted\"");mutable.clear();
             while(asynchronous.getQueueRemainingCapacity()!=2048)Thread.sleep(10);
             Thread.sleep(100);
             var directory=Path.of("logs/voxy-diagnostics");

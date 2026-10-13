@@ -617,7 +617,7 @@ public final class RemoteServer {
                     }
                     byte[] invalid=database.get(w.key.key(2)),stored=database.get(w.key.key(1));
                     long revision=invalid==null?0:ByteBuffer.wrap(invalid).getLong();
-                    LodColumn column=stored==null?null:ColumnCodec.decodeLevels(LodDatabase.unpack(stored),31);
+                    LodColumn column=stored==null?null:LodCacheCodec.decode(stored,31);
                     complete(()->{
                         long latest=Math.max(revision,versions.getOrDefault(w.key,0L));
                         if(column!=null&&column.version()>=latest){
@@ -792,11 +792,14 @@ public final class RemoteServer {
     }
     private void readCachedColumn(Work w,DistantConfig.Limits limits,int cacheMask,LodDatabase.Metadata meta){
         Key key=w.key;
+        boolean batch=DistantConfig.MAX_BATCH_COLUMNS.get()>1;int compression=DistantConfig.COMPRESSION_LEVEL.get();
+        long queued=DebugLog.start();
         workers.execute(()->{
+                DebugLog.end(SERVER_WORKER_QUEUE,queued);
                 long timing=DebugLog.start();try {
                     byte[] stored=meta.current()?database.get(key.key(1)):null;
                     long readNanos=timing==0?0:System.nanoTime()-timing,decode=DebugLog.start();
-                    LodColumn column=stored==null?null:ColumnCodec.decodeLevels(LodDatabase.unpack(stored),cacheMask);
+                    var column=stored==null?null:LodCacheCodec.prepare(stored,cacheMask,batch,compression);
                     long decodeNanos=DebugLog.end(SERVER_CACHE_DECODE,decode);
                     long revision=meta.invalid();
                     DebugLog.end(SERVER_CACHE,timing);long ready=DebugLog.start();
@@ -806,7 +809,7 @@ public final class RemoteServer {
                         if(w.demands.isEmpty()&&w.maintenance==null&&w.backgroundKind==0){finish(w,-1);return;}
                         long latest=Math.max(revision,versions.getOrDefault(key,0L));
                         if(DebugLog.verbose())DebugLog.log("SERVER cache dimension={} x={} z={} request_ids={} result={} stored_bytes={} version={} latest={} read_ms={} decode_ms={} work_ms={}",key.dimension.location(),key.x,key.z,w.demands.stream().map(d->d.want.requestId()).toList(),column==null?"missing":column.version()<latest?"stale":"hit",stored==null?0:stored.length,column==null?0:column.version(),latest,DebugLog.millis(readNanos),DebugLog.millis(decodeNanos),DebugLog.millis(System.nanoTime()-w.started));
-                        if(column!=null && column.version()>=latest) { hits++; encodeAndQueue(w,column); }
+                        if(column!=null && column.version()>=latest) { hits++; encodeAndQueue(w,column.version(),column.mask(),null,column.levels(),batch); }
                         else {
                             misses++;releaseCache(w);
                             if(DebugLog.enabled()){if(column==null)debugMissing++;else debugStale++;}
@@ -927,7 +930,7 @@ public final class RemoteServer {
                 long conversion=DebugLog.start();
                 var column = ColumnConverter.convert(w.key.x, w.key.z, w.version, w.snapshots);
                 DebugLog.end(SERVER_CONVERT,conversion);
-                boolean stored=database.storeColumn(w.key.key(1), LodDatabase.pack(ColumnCodec.encode(column, 31)),column.version(),31);
+                boolean stored=database.storeColumn(w.key.key(1), LodCacheCodec.encode(column),column.version(),31);
                 double duty = DistantConfig.serverLimits().dutyCycle();
                 if (duty < 1) {long pacing=DebugLog.start();LockSupport.parkNanos((long) ((System.nanoTime() - start) * (1 / duty - 1)));DebugLog.end(SERVER_PACE,pacing);}
                 complete(() -> {
@@ -942,15 +945,18 @@ public final class RemoteServer {
         });
     }
     private void encodeAndQueue(Work w,LodColumn column) {
+        encodeAndQueue(w,column.version(),column.mask(),column,null,DistantConfig.MAX_BATCH_COLUMNS.get()>1);
+    }
+    private void encodeAndQueue(Work w,long version,int mask,LodColumn column,Map<Integer,ColumnCodec.Encoded> prepared,boolean batch) {
         if(work.get(w.key)!=w)return;
         if(w.demands.isEmpty()&&w.maintenance==null&&w.backgroundKind==0){finish(w,-1);return;}
         if(exclusiveImport()){finish(w,-1);return;}
-        if(column.version()<versions.getOrDefault(w.key,0L)) {finish(w,1);return;}
+        if(version<versions.getOrDefault(w.key,0L)) {finish(w,1);return;}
         w.stage=3;var bands=distanceBands();
         var recipients=new HashMap<Integer,List<Demand>>();
         for(Demand d:w.demands) {
             var p=d.session.player.chunkPosition();int level=Math.max(d.want.desired(),bands.select(w.key.x,w.key.z,p.x,p.z));
-            if((column.mask()&(1<<level))==0){
+            if((mask&(1<<level))==0){
                 if(w.cacheMask!=0&&(w.cacheMask&(1<<level))==0){
                     // The player joined or moved after the read started; keep the same request ID.
                     if(players.get(d.session.player.getUUID())==d.session
@@ -958,13 +964,13 @@ public final class RemoteServer {
                         d.session.pending.put(w.key.pos(),d.want);
                 }else reply(d.session,d.want,1,"missing_level");
             }
-            else if(d.want.version()==column.version() && d.want.level()<=level) {
+            else if(d.want.version()==version && d.want.level()<=level) {
                 reply(d.session,d.want,0);
             } else recipients.computeIfAbsent(level,k -> new ArrayList<>()).add(d);
         }
         if(recipients.isEmpty()){finish(w,-1);return;}
+        if(prepared!=null){queueEncoded(w,version,recipients,prepared,batch);return;}
         int compressionLevel=DistantConfig.COMPRESSION_LEVEL.get();
-        boolean batch=DistantConfig.MAX_BATCH_COLUMNS.get()>1;
         long queued=DebugLog.start();
         workers.execute(() -> {
             DebugLog.end(SERVER_WORKER_QUEUE,queued);
@@ -977,23 +983,26 @@ public final class RemoteServer {
                 DebugLog.end(SERVER_ENCODE,timing);long ready=DebugLog.start();
                 complete(() -> {
                     DebugLog.end(SERVER_COMPLETION,ready);
-                    if(work.get(w.key)!=w)return;
-                    if(column.version()<versions.getOrDefault(w.key,0L)){finish(w,1);return;}
-                    releaseCache(w);
-                    for(var entry:recipients.entrySet())for(Demand d:entry.getValue()) {
-                        Session s=d.session;var data=encodings.get(entry.getKey());
-                        if(players.get(s.player.getUUID())!=s || !w.demands.contains(d))continue;
-                        var readyColumn=new Ready(new Protocol.Member(w.key.x,w.key.z,column.version(),entry.getKey(),d.want.requestId(),data.rawLength()),data.bytes(),ticks,w.key);
-                        long charge=batch?readyColumn.charge():data.bytes().length;
-                        if(s.bytes+s.encodingBytes+s.cacheReadBytes+charge>DistantConfig.PLAYER_SEND_MIB.get()*1048576L || totalQueuedBytes()+charge>DistantConfig.TOTAL_SEND_MIB.get()*1048576L) {reply(s,d.want,1,"send_memory");continue;}
-                        if(batch){var previous=s.ready.put(w.key.pos(),readyColumn);if(previous!=null)s.bytes-=previous.charge();}
-                        else queueTransfer(s,new Transfer(++transferSequence,w.key,entry.getKey(),column.version(),s.epoch,d.want.requestId(),data));s.bytes+=charge;
-                        if(DebugLog.verbose())DebugLog.log("SERVER queued player={} epoch={} transfer={} x={} z={} request_id={} level={} payload_bytes={} raw_bytes={} work_ms={}",s.player.getUUID(),s.epoch,transferSequence,w.key.x,w.key.z,d.want.requestId(),entry.getKey(),data.bytes().length,data.rawLength(),(System.nanoTime()-w.started)/1e6);
-                    }
-                    finish(w,-1);
+                    queueEncoded(w,version,recipients,encodings,batch);
                 });
             }catch(RuntimeException e){complete(() -> {fail(e);finish(w,1);});}
         });
+    }
+    private void queueEncoded(Work w,long version,Map<Integer,List<Demand>> recipients,Map<Integer,ColumnCodec.Encoded> encodings,boolean batch){
+        if(work.get(w.key)!=w)return;
+        if(version<versions.getOrDefault(w.key,0L)){finish(w,1);return;}
+        releaseCache(w);
+        for(var entry:recipients.entrySet())for(Demand d:entry.getValue()) {
+            Session s=d.session;var data=encodings.get(entry.getKey());
+            if(players.get(s.player.getUUID())!=s || !w.demands.contains(d))continue;
+            var readyColumn=new Ready(new Protocol.Member(w.key.x,w.key.z,version,entry.getKey(),d.want.requestId(),data.rawLength()),data.bytes(),ticks,w.key);
+            long charge=batch?readyColumn.charge():data.bytes().length;
+            if(s.bytes+s.encodingBytes+s.cacheReadBytes+charge>DistantConfig.PLAYER_SEND_MIB.get()*1048576L || totalQueuedBytes()+charge>DistantConfig.TOTAL_SEND_MIB.get()*1048576L) {reply(s,d.want,1,"send_memory");continue;}
+            if(batch){var previous=s.ready.put(w.key.pos(),readyColumn);if(previous!=null)s.bytes-=previous.charge();}
+            else queueTransfer(s,new Transfer(++transferSequence,w.key,entry.getKey(),version,s.epoch,d.want.requestId(),data));s.bytes+=charge;
+            if(DebugLog.verbose())DebugLog.log("SERVER queued player={} epoch={} transfer={} x={} z={} request_id={} level={} payload_bytes={} raw_bytes={} work_ms={}",s.player.getUUID(),s.epoch,transferSequence,w.key.x,w.key.z,d.want.requestId(),entry.getKey(),data.bytes().length,data.rawLength(),(System.nanoTime()-w.started)/1e6);
+        }
+        finish(w,-1);
     }
     private void finish(Work w,int status) {
         if(work.get(w.key)!=w)return;
@@ -1189,7 +1198,7 @@ public final class RemoteServer {
                     byte[] invalid = database.get(entry.key.key(2));
                     byte[] stored = database.get(entry.key.key(1));
                     int mask = 31;
-                    LodColumn column = stored == null ? null : ColumnCodec.decodeLevels(LodDatabase.unpack(stored), mask);
+                    LodColumn column = stored == null ? null : LodCacheCodec.decode(stored, mask);
                     long revision = invalid == null ? 0 : ByteBuffer.wrap(invalid).getLong();
                     complete(() -> {
                         long latest = Math.max(revision, versions.getOrDefault(entry.key, 0L));
@@ -1521,7 +1530,7 @@ public final class RemoteServer {
                     start=System.nanoTime();
                     var column=ColumnConverter.convert(entry.key.x,entry.key.z,task.version,snapshots);
                     task.convertNanos.add(System.nanoTime()-start);start=System.nanoTime();
-                    byte[] encoded=LodDatabase.pack(ColumnCodec.encode(column,31));
+                    byte[] encoded=LodCacheCodec.encode(column);
                     task.encodeNanos.add(System.nanoTime()-start);start=System.nanoTime();
                     try{database.importColumn(entry.key.key(1),encoded,task.version,31);}
                     catch(RuntimeException ex){importStorageFailed=true;throw ex;}

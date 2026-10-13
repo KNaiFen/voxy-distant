@@ -122,7 +122,7 @@ public final class ServerSmoke {
                 check(a.version()==b.version(),"overlapping players share revision");check(a.mask()==2,"distance requests exactly L1");
                 check(((Long)field(service,"completed"))==1,"overlapping generation must convert once");
                 oldVersion=a.version();
-                var db=(LodDatabase)field(service,"database");var stored=ColumnCodec.decode(LodDatabase.unpack(db.get(LodDatabase.key("minecraft:overworld",net.minecraft.world.level.ChunkPos.asLong(40,40),1))));check(stored.mask()==31,"server stores all levels");
+                var db=(LodDatabase)field(service,"database");var stored=LodCacheCodec.decode(db.get(LodDatabase.key("minecraft:overworld",net.minecraft.world.level.ChunkPos.asLong(40,40),1)),31);check(stored.mask()==31,"server stores all levels");
                 // Both players request the same cached column, but now require different levels.
                 peers.getLast().player.setPos(640,100,640);
                 for(var p:peers)RemoteServer.requests(p.player,new Protocol.Requests(1,96,2,0,32<<20,List.of(new Protocol.Want(40,40,0,5,0,p==peers.getLast()?3:0))));
@@ -425,7 +425,7 @@ public final class ServerSmoke {
         var capacity=type.getDeclaredField("capacity");capacity.setAccessible(true);capacity.setInt(session,limit);
         var advertised=type.getDeclaredField("advertisedCapacity");advertised.setAccessible(true);advertised.setInt(session,limit);
         if(batchCase==5){var batching=type.getDeclaredField("batching");batching.setAccessible(true);batching.setBoolean(session,true);RemoteServer.requests(batchPeer.player,new Protocol.Requests(1,256,2,0,120<<20,List.of(new Protocol.Want(40,40,0,5))));return false;}
-        var db=(LodDatabase)field(service,"database");var source=ColumnCodec.decode(LodDatabase.unpack(db.get(LodDatabase.key("minecraft:overworld",net.minecraft.world.level.ChunkPos.asLong(40,40),1))));
+        var db=(LodDatabase)field(service,"database");var source=LodCacheCodec.decode(db.get(LodDatabase.key("minecraft:overworld",net.minecraft.world.level.ChunkPos.asLong(40,40),1)),31);
         var readyType=Class.forName("dev.voxydistant.server.RemoteServer$Ready");var readyCtor=readyType.getDeclaredConstructors()[0];readyCtor.setAccessible(true);var queue=(Map<Long,Object>)field(session,"ready");
         var bands=dev.voxydistant.config.DistanceBands.parse(List.of("32:0","64:1","96:2"));long charge=0;int totalRaw=4;var batchMembers=new ArrayList<Protocol.Member>();
         for(int i=0;i<expectedBatchColumns;i++){
@@ -441,7 +441,7 @@ public final class ServerSmoke {
         var sessions=(Map<UUID,Object>)field(service,"players");Peer peer=new Peer(80);
         var type=Class.forName("dev.voxydistant.server.RemoteServer$Session");var ctor=type.getDeclaredConstructor(ServerPlayer.class);ctor.setAccessible(true);Object s=ctor.newInstance(peer.player);sessions.put(peer.player.getUUID(),s);
         RemoteServer.requests(peer.player,new Protocol.Requests(1,256,2,0,120<<20,List.of()));
-        var db=(LodDatabase)field(service,"database");var c=ColumnCodec.decode(LodDatabase.unpack(db.get(LodDatabase.key("minecraft:overworld",net.minecraft.world.level.ChunkPos.asLong(40,40),1))));
+        var db=(LodDatabase)field(service,"database");var c=LodCacheCodec.decode(db.get(LodDatabase.key("minecraft:overworld",net.minecraft.world.level.ChunkPos.asLong(40,40),1)),31);
         var raw=ColumnCodec.encodeRaw(c,2);var members=List.of(new Protocol.Member(40,40,c.version(),1,raw.length));var data=BatchCodec.encode(List.of(raw),1);
         var transfer=Class.forName("dev.voxydistant.server.RemoteServer$Transfer");var tc=transfer.getDeclaredConstructor(long.class,net.minecraft.resources.ResourceKey.class,int.class,List.class,ColumnCodec.Encoded.class);tc.setAccessible(true);
         var bytes=type.getDeclaredField("bytes");bytes.setAccessible(true);var reserved=type.getDeclaredField("reserved");reserved.setAccessible(true);var bc=type.getDeclaredField("batchCredit");bc.setAccessible(true);
