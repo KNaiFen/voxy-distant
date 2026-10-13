@@ -4,7 +4,7 @@ license="MIT"
 issueTrackerURL="https://github.com/KNaiFen/voxy-distant/issues"
 [[mods]]
 modId="voxy_distant"
-version="0.2.39-forge-1.20.1"
+version="0.2.40-forge-1.20.1"
 displayName="Voxy Distant"
 displayURL="https://github.com/KNaiFen/voxy-distant"
 displayTest="IGNORE_ALL_VERSION"

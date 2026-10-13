@@ -24,11 +24,9 @@ public final class Protocol {
         long scratch=0;for(Member m:members)scratch=Math.max(scratch,(long)sections*(37448>>(m.level()*3))+(2L<<20));
         return total+raw*3L+scratch;
     }
-    public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(new ResourceLocation("voxy_distant", "lod"),
-            () -> "17", Protocol::compatible, Protocol::compatible);
-    private static boolean compatible(String version) {
-        return version.equals("17") || version.equals(NetworkRegistry.ABSENT) || version.equals(NetworkRegistry.ACCEPTVANILLA);
-    }
+    public static final ResourceLocation CHANNEL_ID = new ResourceLocation("voxy_distant", "lod");
+    public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(CHANNEL_ID,
+            () -> "17", NetworkRegistry.acceptMissingOr("17"), NetworkRegistry.acceptMissingOr("17"));
     public record Hello(UUID world,String dimension, int radius, int minY, int maxY, List<String> bands) {}
     public record Maintenance(boolean paused) {}
     public record Want(int x, int z, long version, int level, long requestId,int desired) {

@@ -284,7 +284,8 @@ public final class RemoteServer {
             instance.missingChecks.add(new Key(l.dimension(),c.getPos().x,c.getPos().z));
     }
     private void addPlayer(ServerPlayer p) {
-        if (!Protocol.CHANNEL.isRemotePresent(p.connection.connection)) return;
+        var channels=net.minecraftforge.network.NetworkHooks.getConnectionData(p.connection.connection);
+        if(channels==null||!channels.getChannels().containsKey(Protocol.CHANNEL_ID))return;
         // Integrated owner's existing direct ingestion remains full precision, with no loopback transport.
         if (!server.isDedicatedServer() && server.isSingleplayerOwner(p.getGameProfile())) return;
         players.computeIfAbsent(p.getUUID(),id->new Session(p)); if (world!=null) hello(p);

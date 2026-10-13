@@ -39,6 +39,7 @@ public final class ServerSmoke {
     private static Object current()throws ReflectiveOperationException{var f=RemoteServer.class.getDeclaredField("instance");f.setAccessible(true);return f.get(null);}
     private static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
     public ServerSmoke(){
+        if(Boolean.getBoolean("voxyDistant.optionalConnectionCheck")){new OptionalConnectionCheck();return;}
         if(Boolean.getBoolean("voxyDistant.diagnosticLogCheck"))DiagnosticLogCheck.run();
         var regionBuffer=new FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
         try{long[] versions=new long[1024];byte[] masks=new byte[1024];for(int i=0;i<1024;i++){versions[i]=i+9000;masks[i]=(byte)(i%32);}
