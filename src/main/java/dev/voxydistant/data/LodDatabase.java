@@ -140,9 +140,14 @@ public final class LodDatabase implements AutoCloseable {
         byte[] name=dimension.getBytes(StandardCharsets.UTF_8);
         return ByteBuffer.allocate(name.length+10).put((byte)kind).put(name).put((byte)0).putInt(rx).putInt(rz).array();
     }
-    public synchronized Metadata metadata(byte[] column){
-        byte[] existing=get(metadataKey(column));if(existing!=null)return Metadata.decode(existing);
-        Metadata result=legacyMetadata(column);put(metadataKey(column),result.encode());return result;
+    public Metadata metadata(byte[] column){
+        byte[] key=metadataKey(column),existing=get(key);
+        // A persisted record is atomically replaced with the column/invalidation batch.
+        if(existing!=null)return Metadata.decode(existing);
+        synchronized(this){
+            existing=get(key);if(existing!=null)return Metadata.decode(existing);
+            Metadata result=legacyMetadata(column);put(key,result.encode());return result;
+        }
     }
     private Metadata legacyMetadata(byte[] column){
         byte[] stored=get(column),invalid=get(keyWithKind(column,2));long revision=invalid==null?0:ByteBuffer.wrap(invalid).getLong();

@@ -7,6 +7,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.List;
+import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LodDatabaseDirectoryTest {
@@ -54,6 +55,20 @@ class LodDatabaseDirectoryTest {
             var region=db.region("minecraft:overworld",0,0);
             assertEquals(7,region[0].version());assertEquals(31,region[0].mask());
             assertEquals(0,region[32].mask());
+        }
+    }
+    @Test void persistedMetadataReadsDoNotWaitForOtherColumnWriters()throws Exception{
+        try(var db=new LodDatabase(directory,8L<<20);var reader=Executors.newSingleThreadExecutor()){
+            db.storeColumn(key(0,0),body(10),10,31);
+            synchronized(db){
+                assertEquals(new LodDatabase.Metadata(10,0,31),reader.submit(()->db.metadata(key(0,0))).get(5,TimeUnit.SECONDS));
+            }
+            byte[] invalid=LodDatabase.key("minecraft:overworld",0,2);
+            db.invalidationsAndMissing(Map.of(invalid,ByteBuffer.allocate(8).putLong(11).array()),List.of());
+            assertEquals(new LodDatabase.Metadata(10,11,31),reader.submit(()->db.metadata(key(0,0))).get(5,TimeUnit.SECONDS));
+            assertFalse(db.storeColumn(key(0,0),body(10),10,31));
+            db.storeColumn(key(0,0),body(12),12,31);
+            assertEquals(new LodDatabase.Metadata(12,11,31),reader.submit(()->db.metadata(key(0,0))).get(5,TimeUnit.SECONDS));
         }
     }
 }
