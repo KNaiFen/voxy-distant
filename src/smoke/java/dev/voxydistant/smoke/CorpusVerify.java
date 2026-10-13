@@ -34,7 +34,7 @@ public final class CorpusVerify {
         }
         var actual=ColumnConverter.convert(pending.x,pending.z,1,snapshots);
         try(var db=new LodDatabase(Path.of(System.getProperty("voxyDistant.verifyCache")),8L<<20)) {
-            var expected=LodCacheCodec.decode(db.get(LodDatabase.key("minecraft:overworld",pending.toLong(),1)),31);
+            var expected=ColumnCodec.decode(LodDatabase.unpack(db.get(LodDatabase.key("minecraft:overworld",pending.toLong(),1))));
             long mismatch=0;
             for(int s=0;s<24;s++)for(int l=0;l<5;l++)for(int i=0;i<actual.sections()[s][l].length;i++) {
                 long a=actual.sections()[s][l][i],b=expected.sections()[s][l][i];

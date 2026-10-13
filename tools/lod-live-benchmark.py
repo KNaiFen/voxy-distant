@@ -69,7 +69,6 @@ parser.add_argument('--voxy-import', action='store_true', help='Copy the server 
 parser.add_argument('--voxy-threads', type=int, default=10, help='Voxy service threads for --voxy-import')
 parser.add_argument('--voxy-dedicated', action='store_true', help='Disable Embeddium worker borrowing for a controlled Voxy thread count')
 parser.add_argument('--server-directory', type=Path, help='Isolated server working directory for acceptance')
-parser.add_argument('--server-cache', type=Path, help='Stopped server LOD database to copy into the disposable scene; acceptance only')
 parser.add_argument('--exclusive-import-check', action='store_true', help='Pause an active client with import, reconnect, reload, then verify automatic recovery')
 parser.add_argument('--cached-import-check', action='store_true', help='After full coverage, import once and check uninterrupted cached-client recovery')
 parser.add_argument('--request-check', action='store_true', help='Run real client request-completion integration checks in a disposable scene, then exit')
@@ -130,8 +129,6 @@ if options.client_cache and (not options.acceptance or not options.client_cache.
     parser.error('--client-cache requires --acceptance and an existing .voxy directory')
 if options.cold_client and options.client_cache:
     parser.error('--cold-client cannot use --client-cache')
-if options.server_cache and (not options.acceptance or not options.server_cache.is_dir()):
-    parser.error('--server-cache requires --acceptance and an existing database directory')
 if not server_source.is_dir() or not client_source.is_dir():
     parser.error('Server and client source directories must exist')
 if options.voxy_import and (options.import_first or not 1 <= options.voxy_threads <= 256):
@@ -607,8 +604,7 @@ for round_index in range(options.rounds):
         run = base / 'live' / name
         run.mkdir(parents=True)
         server_home = run / 'server-game'
-        shutil.copytree(server_source, server_home, ignore=shutil.ignore_patterns('session.lock', 'logs', 'crash-reports', *(['voxy-distant'] if options.server_cache else [])))
-        if options.server_cache:shutil.copytree(options.server_cache,server_home/'world/data/voxy-distant')
+        shutil.copytree(server_source, server_home, ignore=shutil.ignore_patterns('session.lock', 'logs', 'crash-reports'))
         properties = server_home / 'server.properties'
         properties.write_text(re.sub(r'(?m)^server-ip=.*$', 'server-ip=' + options.server_bind, properties.read_text()))
         client_dir = run / 'game'
@@ -672,7 +668,6 @@ meshDetails = {str(options.verbose).lower()}
             'client_source': str(client_source),
             'client_cache_source': None if options.cold_client else str(options.client_cache.resolve()) if options.client_cache else str(client_source / '.voxy') if (client_source / '.voxy').is_dir() else None,
             'server_source': str(server_source),
-            'server_cache_source': str(options.server_cache.resolve()) if options.server_cache else None,
             'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
             'working_tree': subprocess.check_output(['git', 'status', '--short'], cwd=root, text=True)}), encoding='utf-8')
         (run / 'source.patch').write_bytes(subprocess.check_output(['git', 'diff', 'HEAD', '--binary'], cwd=root))

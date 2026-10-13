@@ -104,7 +104,7 @@ public final class MaintenanceSmoke {
     private LodDatabase db()throws Exception{return (LodDatabase)field(service,"database");}
     private LodColumn column(ServerLevel level,int x,int z)throws Exception{
         byte[] bytes=db().get(LodDatabase.key(level.dimension().location().toString(),ChunkPos.asLong(x,z),1));
-        return bytes==null?null:LodCacheCodec.decode(bytes,31);
+        return bytes==null?null:ColumnCodec.decode(LodDatabase.unpack(bytes));
     }
     private static CompoundTag chunk(int x,int z,int sectionY){
         var chunk=new CompoundTag();chunk.putString("Status","minecraft:full");chunk.putInt("xPos",x);chunk.putInt("zPos",z);

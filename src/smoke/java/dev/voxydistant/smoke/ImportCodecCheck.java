@@ -45,8 +45,9 @@ public final class ImportCodecCheck {
                     try(var options=new org.rocksdb.Options();var db=org.rocksdb.RocksDB.openReadOnly(options,audit);var iterator=db.newIterator()){
                         for(iterator.seekToFirst();iterator.isValid();iterator.next()){
                             byte[] key=iterator.key();if(key[0]!=1)continue;
-                            var column=LodCacheCodec.decode(iterator.value(),31);
-                            if(column.mask()!=31)throw new AssertionError("Incomplete LOD levels");
+                            byte[] raw=ColumnCodec.uncompress(LodDatabase.unpack(iterator.value()));
+                            if(raw[24]!=31)throw new AssertionError("Incomplete LOD levels");
+                            var column=ColumnCodec.decodeRaw(raw,0);
                             long position=java.nio.ByteBuffer.wrap(key,key.length-8,8).getLong();
                             if(column.x()!=ChunkPos.getX(position)||column.z()!=ChunkPos.getZ(position))throw new AssertionError("LOD coordinate/key mismatch");
                             String dimension=new String(key,1,key.length-10,java.nio.charset.StandardCharsets.UTF_8);

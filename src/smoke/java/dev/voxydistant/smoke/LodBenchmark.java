@@ -25,7 +25,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class LodBenchmark {
     public static final Path OUTPUT=Path.of(System.getProperty("voxyDistant.benchmarkOutput"));
     public LodBenchmark() {
-        if(System.getProperty("voxyDistant.cacheCodecCheck")!=null){new CacheCodecCheck();return;}
         if(System.getProperty("voxyDistant.importCodecCheck")!=null){new ImportCodecCheck();return;}
         if(System.getProperty("voxyDistant.verifyCache")!=null){new CorpusVerify();return;}
         if(System.getProperty("voxyDistant.benchmarkRegion")!=null) {
