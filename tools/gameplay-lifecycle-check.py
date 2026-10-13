@@ -86,11 +86,10 @@ def server(text):
     service.stdin.write(text+'\n');service.stdin.flush()
 
 def epoch():
-    p=out/'server/console.log'
-    lines=p.read_text(encoding='utf-8').splitlines()
-    import re
-    values=[int(m.group(1)) for line in lines if (m:=re.search(r'SERVER request player=.*? epoch=(\d+) radius=[1-9]',line))]
-    return max(values,default=0)
+    p=server_home/'logs/voxy-diagnostics/summary.json'
+    if not p.exists():return 0
+    events=json.loads(p.read_text(encoding='utf-8'))['latest_by_event'].values()
+    return max((row['fields']['epoch'] for row in events if row['event']=='SERVER request' and row['fields']['radius']>0),default=0)
 
 try:
     if args.case=='local-cache':
