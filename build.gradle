@@ -4,9 +4,25 @@ plugins {
 }
 
 group = 'dev.voxydistant'
-version = '0.2.40-forge-1.20.1'
+version = '0.2.41-forge-1.20.1'
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 base.archivesName = 'voxy-distant'
+def nativePlatform = providers.gradleProperty('nativePlatform').orElse('windows').get()
+def nativeFiles = [
+    windows: [
+        'rocksdbjni-10.2.1.jar': ['librocksdbjni-win64.dll'],
+        'zstd-jni-1.5.7-6.jar': ['win/amd64/libzstd-jni-1.5.7-6.dll']
+    ],
+    linux: [
+        'rocksdbjni-10.2.1.jar': ['librocksdbjni-linux64.so', 'librocksdbjni-linux64-musl.so'],
+        'zstd-jni-1.5.7-6.jar': ['linux/amd64/libzstd-jni-1.5.7-6.so']
+    ],
+    'macos-arm64': [
+        'rocksdbjni-10.2.1.jar': ['librocksdbjni-osx-arm64.jnilib'],
+        'zstd-jni-1.5.7-6.jar': ['darwin/aarch64/libzstd-jni-1.5.7-6.dylib']
+    ]
+][nativePlatform]
+if (nativeFiles == null) throw new GradleException("Unknown nativePlatform '${nativePlatform}'; use windows, linux or macos-arm64")
 
 repositories {
     mavenCentral()
@@ -46,7 +62,8 @@ legacyForge {
     }
 }
 
-def voxyJar = providers.gradleProperty('voxyJar').orElse('../noxy/versions/1.20.1-forge/build/devlibs/noxy-0.1.13+1.20.1-legacyforge.jar')
+// Compilation uses platform-independent Java classes; local development defaults to Windows.
+def voxyJar = providers.gradleProperty('voxyJar').orElse('../noxy/versions/1.20.1-forge/build/devlibs/noxy-0.1.16+1.20.1-legacyforge-windows.jar')
 dependencies {
     // A named (development) Noxy JAR from the pinned checkout, never bundled.
     compileOnly files(voxyJar)
@@ -101,21 +118,12 @@ tasks.named('test') {
 sourceSets.test.compileClasspath += sourceSets.main.compileClasspath
 sourceSets.test.runtimeClasspath += sourceSets.main.runtimeClasspath
 tasks.named('jar') {
+    archiveClassifier = nativePlatform
     manifest.attributes('MixinConfigs': 'voxy_distant.mixins.json')
 }
-// Keep one distributable for Windows x64 and Linux x64 (glibc/musl).
 // Trim only JarJar's staging copies; the resolved development dependencies stay intact.
 tasks.named('jarJar') {
-    def nativeFiles = [
-        'rocksdbjni-10.2.1.jar': [
-            'librocksdbjni-win64.dll',
-            'librocksdbjni-linux64.so', 'librocksdbjni-linux64-musl.so'
-        ],
-        'zstd-jni-1.5.7-6.jar': [
-            'win/amd64/libzstd-jni-1.5.7-6.dll',
-            'linux/amd64/libzstd-jni-1.5.7-6.so'
-        ]
-    ]
+    inputs.property('nativePlatform', nativePlatform)
     inputs.property('nativeFiles', nativeFiles)
     doLast {
         nativeFiles.each { name, keep ->
