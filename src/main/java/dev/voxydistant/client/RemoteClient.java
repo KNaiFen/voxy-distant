@@ -495,7 +495,7 @@ public final class RemoteClient {
     private static long reserve(Session s,Protocol.Fragment f){return Protocol.reservation(f.totalLength(),f.rawLength(),f.level(),s.hello.maxY()-s.hello.minY());}
     public static void fragment(Protocol.Fragment f) {
         Session s=session;if(s==null||s.closed||f.epoch()!=s.epoch){if(DebugLog.verbose())DebugLog.log("CLIENT discard epoch={} transfer={} reason=inactive_epoch",f.epoch(),f.transfer());return;}
-        s.receive(()->fragment(s,f));
+        long queued=DebugLog.start();s.receive(()->{DebugLog.end(CLIENT_RECEIVE_QUEUE,queued);fragment(s,f);});
     }
     private static void fragment(Session s,Protocol.Fragment f){
         if(s.closed||f.epoch()!=s.epoch)return;
@@ -513,23 +513,23 @@ public final class RemoteClient {
                 if(a.offset!=a.bytes.length)return;s.assemblies.remove(f.transfer());complete=a;
             }
             {
-                long started=System.nanoTime();String result="discarded";try {
+                long started=System.nanoTime(),lockWait=0;String result="discarded";try {
                     if(s.closed||s.epoch!=f.epoch())return;
                     long decode=DebugLog.start();var column=ColumnCodec.decode(new ColumnCodec.Encoded(f.compressed(),f.rawLength(),complete.bytes));complete.trace.decode+=DebugLog.end(CLIENT_DECODE,decode);
                     if(column.x()!=f.x()||column.z()!=f.z()||column.version()!=f.version()||column.minimumLevel()!=f.level()||column.minY()!=s.hello.minY()||column.sections().length!=s.hello.maxY()-s.hello.minY())throw new IllegalArgumentException("LOD column metadata mismatch");
                     long latest=s.versions.getOrDefault(ChunkPos.asLong(f.x(),f.z()),0L);
                     long position=ChunkPos.asLong(f.x(),f.z());
                     var coverage=VoxyBridge.coverage(s.engine);
-                    long lock=DebugLog.start();
+                    long lock=System.nanoTime();
                     synchronized(coverage){
-                        DebugLog.end(CLIENT_COVERAGE_LOCK,lock);
+                        lockWait=System.nanoTime()-lock;DebugLog.end(CLIENT_COVERAGE_LOCK,DebugLog.enabled()?lock:0);
                         if(session==s&&s.epoch==f.epoch()&&currentRequest(s,position,f.requestId())&&!s.loadedFull.contains(position)&&column.version()>=latest){long apply=DebugLog.start();int conflicts=coverage.conflicts(column.x(),column.z(),s.hello.minY(),s.hello.maxY(),column.version());if(conflicts>0){DebugLog.count(CLIENT_OLD_VERSION_REPLACED);if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);}CoarseLodReceiver.receive(s.engine,column,s.registries,true);complete.trace.apply+=DebugLog.end(CLIENT_APPLY,apply);s.applied++;complete.trace.applied++;}
                     }
                     result="ok";
                     if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} payload_bytes={} raw_bytes={} reservation={} applied={}",s.epoch,f.transfer(),f.x(),f.z(),f.requestId(),f.level(),f.version(),latest,complete.bytes.length,f.rawLength(),complete.reservation,currentRequest(s,ChunkPos.asLong(f.x(),f.z()),f.requestId())&&column.version()>=latest);
                     completed(s,f.epoch(),ChunkPos.asLong(f.x(),f.z()),f.requestId(),f.version(),"column");
                 }catch(RuntimeException e){result="failed";if(DebugLog.enabled())DebugLog.log("CLIENT failed epoch={} transfer={} error={}",f.epoch(),f.transfer(),e.toString());failed(s,e);}
-                finally{long paced=System.nanoTime();pace(s,started);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();Protocol.CHANNEL.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}}
+                finally{long paced=System.nanoTime();pace(s,started+lockWait);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();Protocol.CHANNEL.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}}
             }
         }catch(RuntimeException e){failed(s,e);}
     }
@@ -555,7 +555,7 @@ public final class RemoteClient {
     }
     public static void batchFragment(Protocol.BatchFragment f) {
         Session s=session;if(s==null||s.closed||f.epoch()!=s.epoch){if(DebugLog.verbose())DebugLog.log("CLIENT discard epoch={} transfer={} reason=inactive_epoch",f.epoch(),f.transfer());return;}
-        s.receive(()->batchFragment(s,f));
+        long queued=DebugLog.start();s.receive(()->{DebugLog.end(CLIENT_RECEIVE_QUEUE,queued);batchFragment(s,f);});
     }
     private static void batchFragment(Session s,Protocol.BatchFragment f){
         if(s.closed||f.epoch()!=s.epoch)return;
@@ -598,7 +598,7 @@ public final class RemoteClient {
                 if(a.offset!=a.bytes.length)return;s.batchAssemblies.remove(f.transfer());complete=a;
             }
             {
-                long started=System.nanoTime();String result="discarded";
+                long started=System.nanoTime(),lockWait=0;String result="discarded";
                 try{
                     if(s.closed||s.epoch!=f.epoch())return;
                     long decode=DebugLog.start();byte[] raw=ColumnCodec.uncompress(new ColumnCodec.Encoded(f.compressed(),f.rawLength(),complete.bytes));
@@ -610,11 +610,11 @@ public final class RemoteClient {
                     buffer.position(4);complete.trace.decode+=DebugLog.end(CLIENT_DECODE,decode);
                     var batch=new CoarseLodReceiver.Batch(s.engine);
                     var coverage=VoxyBridge.coverage(s.engine);
-                    long lock=DebugLog.start();
+                    long lock=System.nanoTime();
                     // Save workers snapshot the completed batch, so shared parent
                     // nodes are not serialized again after each member changes them.
                     synchronized(coverage){
-                        DebugLog.end(CLIENT_COVERAGE_LOCK,lock);
+                        lockWait=System.nanoTime()-lock;DebugLog.end(CLIENT_COVERAGE_LOCK,DebugLog.enabled()?lock:0);
                         try{for(var m:members){
                             if(s.closed||s.epoch!=f.epoch())return;
                             int length=buffer.getInt();byte[] bytes=new byte[length];buffer.get(bytes);
@@ -629,7 +629,7 @@ public final class RemoteClient {
                     }
                     result="ok";
                 }catch(RuntimeException e){result="failed";if(DebugLog.enabled())DebugLog.log("CLIENT failed epoch={} transfer={} error={}",f.epoch(),f.transfer(),e.toString());failed(s,e);}
-                finally{long paced=System.nanoTime();pace(s,started);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();Protocol.CHANNEL.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}}
+                finally{long paced=System.nanoTime();pace(s,started+lockWait);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();Protocol.CHANNEL.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}}
             }
         }catch(RuntimeException e){failed(s,e);}
     }
@@ -738,6 +738,7 @@ public final class RemoteClient {
     private static void pace(Session s,long started){
         double duty=DistantConfig.RECEIVE_DUTY.get();long now=System.nanoTime();
         if(duty==1||s.closed){s.paceDebt=0;s.paceAt=now;return;}
+        // Callers exclude coverage-lock waits; that blocked time also pays pending rest.
         // Idle time pays pending rest; retain oversleep credit for the next work.
         if(s.paceAt!=0&&s.paceDebt>0)s.paceDebt=Math.max(0,s.paceDebt-(started-s.paceAt));
         s.paceDebt+=(long)((now-started)*(1/duty-1));
