@@ -150,7 +150,7 @@ public final class RemoteClient {
         }
     }
     private record Frame(int x,int z,int view,int requested,int renderRadius){}
-    public static UUID worldId(){var hello=greeting;return hello==null?null:hello.world();}
+    public static String worldId(){var hello=greeting;return hello==null?null:hello.world();}
     public static Protocol.Hello greeting(){return greeting;}
     public static void hello(Protocol.Hello hello) {
         ColumnCodec.bounded(hello.radius(),1,2048);ColumnCodec.bounded(hello.minY(),-256,255);ColumnCodec.bounded(hello.maxY(),hello.minY()+1,256);

@@ -163,8 +163,8 @@ public final class DistantConfig {
 
     public static void validate() {
         String uuid = SERVER_UUID.get();
-        if (!uuid.isEmpty() && !java.util.UUID.fromString(uuid).toString().equalsIgnoreCase(uuid))
-            throw new IllegalArgumentException("server.uuid 必须为完整 UUID 或空字符串");
+        if (!uuid.isEmpty() && !uuid.matches("[A-Za-z0-9_-]{1,64}"))
+            throw new IllegalArgumentException("server.uuid 必须为空或 1～64 位字母、数字、下划线、连字符");
         if(MOVEMENT_MAXIMUM.get()<=MOVEMENT_START.get())throw new IllegalArgumentException("最大变形速度必须大于开始变形速度");
         if(IMPORT_MEMORY.get()!=0&&IMPORT_MEMORY.get()<64)throw new IllegalArgumentException("导入快照内存必须为 0 或 64～4096 MiB");
         DistanceBands.parse(BANDS.get());
@@ -204,6 +204,19 @@ public final class DistantConfig {
                 live.valueMap().put("debug",debug);SPEC.afterReload();
             }
         }
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static void saveClient(java.util.Map<ForgeConfigSpec.ConfigValue<?>, Object> values) {
+        var live=(CommentedFileConfig)registered.getConfigData();
+        try(var disk=CommentedFileConfig.of(live.getNioPath())){
+            disk.load();
+            live.<com.electronwill.nightconfig.core.CommentedConfig>get("server").valueMap()
+                    .put("uuid",disk.getOrElse(SERVER_UUID.getPath(),SERVER_UUID::get));
+        }
+        SPEC.afterReload();
+        values.forEach((value, result)->((ForgeConfigSpec.ConfigValue)value).set(result));
+        SPEC.save();
     }
 
     /** Save server settings, diagnostics and comment language before exposing them to running workers. */

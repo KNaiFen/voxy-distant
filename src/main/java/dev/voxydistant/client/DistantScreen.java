@@ -135,7 +135,6 @@ public final class DistantScreen extends Screen {
         }
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked"})
     private void save() {
         var parsed = new LinkedHashMap<ForgeConfigSpec.ConfigValue<?>, Object>();
         for (var settings : PAGES) for (var setting : settings) {
@@ -157,8 +156,7 @@ public final class DistantScreen extends Screen {
             try { DistantConfig.validateReceiveMemory(minecraft.level.getSectionsCount(),(int)parsed.get(DistantConfig.RECEIVE_MIB)); }
             catch (IllegalArgumentException ex) { error = ex.getMessage(); return; }
         }
-        parsed.forEach((value, result) -> ((ForgeConfigSpec.ConfigValue) value).set(result));
-        DistantConfig.SPEC.save();
+        DistantConfig.saveClient(parsed);
         onClose();
     }
 

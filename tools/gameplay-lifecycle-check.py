@@ -10,6 +10,7 @@ import uuid
 import csv
 import math
 import tomllib
+import re
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
@@ -18,6 +19,7 @@ parser.add_argument('--launch-build',type=Path,default=root/'build')
 args = parser.parse_args()
 run = root / ('build/server-identity' if args.case=='server-identity' else 'build/gameplay-lifecycle')
 server_home, client_home = run / 'server', run / 'client'
+guest_out=None
 server_home.mkdir(parents=True, exist_ok=True)
 if not client_home.exists():
     if args.case=='server-identity':
@@ -55,20 +57,20 @@ def measure_local(label,start):
         'frame_p99_ms':frames[math.ceil(len(frames)*.99)-1],'frame_max_ms':frames[-1],
         'thread_cpu_seconds':{name:(values[-1]-values[0])/1e9 for (_,name),values in threads.items()},'state':state()}
 
-def launch(kind,home):
+def launch(kind,home,label=None):
     build=args.launch_build.resolve()
     spec=json.loads((build/('smoke-launch.json' if kind=='server' else 'client-launch.json')).read_text(encoding='utf-8'))
     folders=spec['mod_classes'].split(';distant_smoke')[0]+f';distant_smoke%%{build / "classes/java/smoke"};distant_smoke%%{build / "resources/smoke"}'
-    output=out/kind;output.mkdir(exist_ok=True)
+    output=out/(label or kind);output.mkdir(exist_ok=True)
     command=[a for a in spec['args'] if not a.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
     command[1:1]=['-Xmx3G','-Dfile.encoding=UTF-8','-Dstdout.encoding=UTF-8','-Dstderr.encoding=UTF-8','-Dfml.modFolders='+folders,'-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(output)]
-    if kind=='client':command+=['--username','LodBench','--width','960','--height','540']
+    if kind=='client':command+=['--username','LodGuest' if label=='guest' else 'LodBench','--width','960','--height','540']
     log=(output/'console.log').open('w',encoding='utf-8');logs.append(log)
     env=os.environ.copy();env['MOD_CLASSES']=folders
     p=subprocess.Popen(command,cwd=home,env=env,stdin=subprocess.PIPE,stdout=log,stderr=subprocess.STDOUT,text=True,encoding='utf-8');processes.append(p);return p
 
-def state():
-    p=out/'client/states.jsonl'
+def state(output=None):
+    p=(output or out/'client')/'states.jsonl'
     return json.loads(p.read_text(encoding='utf-8').splitlines()[-1]) if p.exists() and p.stat().st_size else {}
 
 def wait(predicate,seconds=120):
@@ -79,10 +81,11 @@ def wait(predicate,seconds=120):
         time.sleep(.25)
     raise TimeoutError(str(state()))
 
-def client(command,**fields):
-    identity=uuid.uuid4().hex;p=out/'client/client-command.json';temp=p.with_suffix('.tmp')
+def client(command,output=None,**fields):
+    output=output or out/'client'
+    identity=uuid.uuid4().hex;p=output/'client-command.json';temp=p.with_suffix('.tmp')
     temp.write_text(json.dumps(dict(id=identity,command=command,**fields)),encoding='utf-8');temp.replace(p)
-    ack=out/'client/acks'/f'{identity}.json';wait(ack.exists)
+    ack=output/'acks'/f'{identity}.json';wait(ack.exists)
     value=json.loads(ack.read_text(encoding='utf-8'))
     if value['result']!='ok':raise AssertionError(value)
     return value
@@ -144,10 +147,14 @@ try:
         wait(lambda:state().get('dimension')=='minecraft:overworld' and state().get('hello_dimension')=='minecraft:overworld')
         config=server_home/'config/voxy_distant.toml'
         wait(lambda:bool(tomllib.loads(config.read_text(encoding='utf-8'))['server']['uuid']))
-        identity=tomllib.loads(config.read_text(encoding='utf-8'))['server']['uuid']
-        assert str(uuid.UUID(identity))==identity
-        first=state();assert first['hello_world']==identity
+        configured=tomllib.loads(config.read_text(encoding='utf-8'))['server']['uuid']
+        assert str(uuid.UUID(configured))==configured
+        first=state();identity=first['hello_world']
+        assert re.fullmatch(re.escape(configured)+r'-[A-Za-z0-9_-]{5}',identity)
         assert Path(first['storage_base'])==client_home/'.voxy/saves'/identity
+        performance=client('identity-performance')['measurements']
+        assert max(sample['identity_ms'] for sample in performance)<700, performance
+        wait(lambda:state().get('hello_world')==identity)
         client('receive');wait(lambda:epoch()>0);time.sleep(5)
         cached=client('identity-cache');assert cached['cache_version']>0 and cached['cache_level']<5
         client('disconnect');wait(lambda:state().get('ready') and state().get('remote_world_id')=='null')
@@ -156,7 +163,7 @@ try:
         alias=state();assert (alias['storage_base'],alias['world_id'])==(first['storage_base'],first['world_id'])
         reopened=client('identity-cache');assert reopened['cache_version']>=cached['cache_version'] and reopened['cache_level']<=cached['cache_level']
         server('voxydistant reload');time.sleep(2)
-        assert tomllib.loads(config.read_text(encoding='utf-8'))['server']['uuid']==identity
+        assert tomllib.loads(config.read_text(encoding='utf-8'))['server']['uuid']==configured
         server('execute in minecraft:the_nether run tp LodBench 0 100 0')
         wait(lambda:state().get('hello_dimension')=='minecraft:the_nether' and state().get('dimension')=='minecraft:the_nether')
         dimension=state();assert dimension['storage_base']==first['storage_base'] and dimension['world_id']!=first['world_id']
@@ -170,27 +177,65 @@ try:
         client('disconnect');wait(lambda:state().get('ready'))
         server('stop');service.wait(timeout=45);processes.remove(service)
         properties.write_text(properties.read_text(encoding='utf-8').replace('server-port=25577','server-port=25576'),encoding='utf-8')
-        custom='12345678-1234-5678-9abc-123456789abc'
-        text=config.read_text(encoding='utf-8');config.write_text(text.replace('uuid = "'+identity+'"','uuid = "'+custom+'"'),encoding='utf-8')
+        custom='shared-map'
+        text=config.read_text(encoding='utf-8');config.write_text(text.replace('uuid = "'+configured+'"','uuid = "'+custom+'"'),encoding='utf-8')
         service=launch('server',server_home);wait(lambda:'Done (' in (out/'server/console.log').read_text(encoding='utf-8'))
         client('connect');wait(lambda:state().get('in_world') and state().get('lod_hello'))
-        assert state()['hello_world']==custom and Path(state()['storage_base'])==client_home/'.voxy/saves'/custom
+        custom_identity=state()['hello_world'];assert re.fullmatch(re.escape(custom)+r'-[A-Za-z0-9_-]{5}',custom_identity)
+        assert Path(state()['storage_base'])==client_home/'.voxy/saves'/custom_identity
         assert tomllib.loads(config.read_text(encoding='utf-8'))['server']['uuid']==custom
         client('disconnect');wait(lambda:state().get('ready'))
+        client_config=client_home/'config/voxy_distant.toml'
+        client_text=client_config.read_text(encoding='utf-8');client_prefix=tomllib.loads(client_text)['server']['uuid']
+        client_config.write_text(client_text.replace('uuid = "'+client_prefix+'"','uuid = "local-edit"'),encoding='utf-8')
+        client('settings-movement-open');client('settings-movement-check')
+        assert tomllib.loads(client_config.read_text(encoding='utf-8'))['server']['uuid']=='local-edit'
         server('stop');service.wait(timeout=45);processes.remove(service)
         text=config.read_text(encoding='utf-8');config.write_text(text.replace('uuid = "'+custom+'"','uuid = ""'),encoding='utf-8')
         service=launch('server',server_home);wait(lambda:'Done (' in (out/'server/console.log').read_text(encoding='utf-8'))
-        wait(lambda:tomllib.loads(config.read_text(encoding='utf-8')).get('server',{}).get('uuid')==identity)
+        wait(lambda:tomllib.loads(config.read_text(encoding='utf-8')).get('server',{}).get('uuid')==configured)
         client('connect');wait(lambda:state().get('in_world') and state().get('lod_hello'))
         assert state()['hello_world']==identity and state()['storage_base']==first['storage_base']
-        measurements={'generated_uuid':identity,'custom_uuid':custom,'first':first,'alias':alias,'dimension':dimension,'cache_version':cached['cache_version'],'cache_level':cached['cache_level']}
+        measurements={'configured':configured,'identity':identity,'custom_identity':custom_identity,'first':first,'alias':alias,'dimension':dimension,'cache_version':cached['cache_version'],'cache_level':cached['cache_level'],'performance':performance,'client_save_preserved':True}
         client('disconnect');wait(lambda:state().get('ready'))
         server('stop');service.wait(timeout=45);processes.remove(service)
-        text=config.read_text(encoding='utf-8');config.write_text(text.replace('uuid = "'+identity+'"','uuid = "invalid-uuid"'),encoding='utf-8')
+        reset=run/'reset-save';reset.mkdir(exist_ok=True)
+        (reset/'config').mkdir(exist_ok=True);shutil.copyfile(server_home/'eula.txt',reset/'eula.txt');shutil.copyfile(properties,reset/'server.properties')
+        shutil.copyfile(config,reset/'config/voxy_distant.toml')
+        service=launch('server',reset);wait(lambda:'Done (' in (out/'server/console.log').read_text(encoding='utf-8'))
+        client('connect');wait(lambda:state().get('in_world') and state().get('lod_hello'))
+        reset_identity=state()['hello_world'];assert reset_identity.startswith(configured+'-') and reset_identity!=identity
+        measurements['reset_identity']=reset_identity
+        client('disconnect');wait(lambda:state().get('ready'))
+        server('stop');service.wait(timeout=45);processes.remove(service)
+        local=client_home/'saves'
+        for name in ('IdentityA','IdentityB'):
+            if not (local/name).exists():shutil.copytree(reset/'world',local/name,ignore=shutil.ignore_patterns('session.lock','data','playerdata','stats','advancements'))
+        guest_home=run/'guest';(guest_home/'config').mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(config_path,guest_home/'config/noxy-config.json')
+        (guest_home/'config/voxy_distant.toml').write_text('[client]\nreceiveServerLods=false\n[client.localGeneration]\nenabled=false\n',encoding='utf-8')
+        shutil.copyfile(client_home/'options.txt',guest_home/'options.txt')
+        guest_out=out/'guest';guest=launch('client',guest_home,'guest');wait(lambda:state(guest_out).get('ready'))
+        lan_identities=[];lan_worlds=[]
+        for name in ('IdentityA','IdentityB'):
+            client('open-world',world=name);wait(lambda:state().get('in_world'))
+            wait(lambda:(local/name/'data/voxy-distant/CURRENT').exists())
+            client('identity-lan',port=25578)
+            client('connect',output=guest_out,address='127.0.0.1:25578')
+            wait(lambda:state(guest_out).get('in_world') and state(guest_out).get('lod_hello'))
+            lan=state(guest_out);lan_identities.append(lan['hello_world']);lan_worlds.append(lan['world_id'])
+            assert re.fullmatch(r'local-edit-[A-Za-z0-9_-]{5}',lan['hello_world'])
+            assert Path(lan['storage_base'])==guest_home/'.voxy/saves'/lan['hello_world']
+            client('disconnect',output=guest_out);wait(lambda:state(guest_out).get('ready'))
+            client('disconnect');wait(lambda:state().get('ready'))
+        assert lan_identities[0]!=lan_identities[1] and lan_worlds[0]==lan_worlds[1]
+        measurements['lan_identities']=lan_identities;measurements['same_seed_lan_separate']=True
+        client('quit',output=guest_out);guest.wait(timeout=45);processes.remove(guest)
+        text=config.read_text(encoding='utf-8');config.write_text(text.replace('uuid = "'+configured+'"','uuid = "../invalid"'),encoding='utf-8')
         service=launch('server',server_home);service.wait(timeout=45);processes.remove(service)
         invalid=(out/'server/console.log').read_text(encoding='utf-8')
-        assert 'Invalid UUID string: invalid-uuid' in invalid and 'Done (' not in invalid
-        assert tomllib.loads(config.read_text(encoding='utf-8'))['server']['uuid']=='invalid-uuid'
+        assert 'server.uuid' in invalid and 'IllegalArgumentException' in invalid and 'Done (' not in invalid
+        assert tomllib.loads(config.read_text(encoding='utf-8'))['server']['uuid']=='../invalid'
         config.write_text(text,encoding='utf-8')
         measurements['invalid_uuid_rejected']=True
         print('LIVE_SERVER_IDENTITY_PASS',json.dumps(measurements,ensure_ascii=False),flush=True)

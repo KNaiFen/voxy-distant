@@ -27,23 +27,23 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 
 | 安装位置 | 所需 Mod |
 | --- | --- |
-| 客户端（当前源码） | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.20`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
+| 客户端（当前源码） | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.21`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
 | 专用服务器 | Voxy Distant；无需安装 Voxy 或 Embeddium |
 
-把对应平台的安装版 JAR 放入游戏或服务器的 `mods/`：文件名以 `-windows.jar`、`-linux.jar` 或 `-macos-arm64.jar` 结尾。Windows 客户端配套 Noxy 使用 `noxy-0.1.20+1.20.1-legacyforge-windows.jar`，其他平台选择同名平台后缀；替换旧 Voxy/Noxy JAR，并移除已迁入本体的独立 Voxy SR/Shadows；开发包仅用于编译。服务器安装 Voxy Distant 不会强制客户端安装；未安装的客户端可正常进服，仅不接收服务端远景。多人远景传输需要两端安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
+把对应平台的安装版 JAR 放入游戏或服务器的 `mods/`：文件名以 `-windows.jar`、`-linux.jar` 或 `-macos-arm64.jar` 结尾。Windows 客户端配套 Noxy 使用 `noxy-0.1.21+1.20.1-legacyforge-windows.jar`，其他平台选择同名平台后缀；替换旧 Voxy/Noxy JAR，并移除已迁入本体的独立 Voxy SR/Shadows；开发包仅用于编译。服务器安装 Voxy Distant 不会强制客户端安装；未安装的客户端可正常进服，仅不接收服务端远景。多人远景传输需要两端安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
 
 当前源码已将 Voxy 内部的接收、网格、节点与保存修改迁入配套 Noxy，使用客户端 VD 时必须使用上述 Noxy 版本。公开发行的旧包仍按对应发行说明安装；本次迁移尚未发布。
 
 进入游戏后，在原版“选项”页点击 **VD** 按钮。配置文件为 `config/voxy_distant.toml`；OP 可在 VD 页面远程调整服务器设置。
 
-服务端的 `[server]` 下新增 `uuid = ""`：留空时沿用已有 LOD 数据库 UUID，新服务器则自动生成，并将 UUID 写回配置；也可填写自定义完整 UUID，修改后重启服务端生效。Noxy 按此 UUID 保存多人远景，同一服务器的域名、IP、端口别名共用 `.voxy/saves/<UUID>/`。旧地址缓存保留，不自动合并。不同地图须使用不同 UUID，复制配置到新地图时清空该值。UUID 通过文件配置，VD 设置页面的其他保存与重读操作会保留它。
+服务端的 `[server]` 下有 `uuid = ""`：留空时沿用已有 LOD 数据库 UUID 或自动生成，并将值写回配置；也可自定义 1～64 位字母、数字、下划线或连字符，修改后重启服务端生效。服务端把配置值与存档专属 UUID 做 SHA-256 摘要，取 URL-safe Base64 中间 5 位作为后缀，下发身份为 `<配置值>-<后缀>`。同一存档的域名、IP、端口别名共用 `.voxy/saves/<身份>/`；同配置的不同局域网存档、重建后的服务端存档使用不同后缀。旧 UUID 与地址缓存保留，不自动合并。仅删除 LOD 数据库也会重新生成存档标识。VD 设置页面的其他保存与重读操作会保留文件中的配置值。
 
 ## 功能与当前状态
 
 - 单人世界在玩家周围生成远景，复用已经保存的完整 LOD。
 - 多人服务端缓存 L0～L4，按距离选择精度并合批压缩；移动、转向和靠近时继续补齐。
 - 支持已有世界导入、预生成、带宽与内存预算、服务端负载节流，以及客户端手动重建覆盖索引。
-- 当前源码版本 **0.2.46-forge-1.20.1**，协议 **17**。配套 Noxy `0.1.20` 仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+- 当前源码版本 **0.2.47-forge-1.20.1**，协议 **18**。配套 Noxy `0.1.21` 仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
 
 Voxy 的 **Chunk Ingest（区块摄入）** 与 VD 的“接收服务端远景”独立。远程接收需要开启 Voxy 渲染；单人本地生成仍需开启区块摄入。
 

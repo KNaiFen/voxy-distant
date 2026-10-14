@@ -60,7 +60,7 @@ public final class RemoteServer {
     private final AtomicLong sequence = new AtomicLong(System.currentTimeMillis() << 16);
     private final AtomicLong dirtyWrites=new AtomicLong();
     private volatile LodDatabase database;
-    private UUID world;
+    private String world;
     private boolean stopping;
     private long configRevision;
     private DistanceBands parsedBands;
@@ -255,10 +255,15 @@ public final class RemoteServer {
         var path=server.getWorldPath(LevelResource.ROOT).resolve("data/voxy-distant");
         String uuid=DistantConfig.SERVER_UUID.get();
         workers.execute(() -> {
-            try { var db=new LodDatabase(path,DistantConfig.SERVER_CACHE_MIB.get()*1048576L); UUID id=uuid.isEmpty()?db.worldId():UUID.fromString(uuid);database=db; complete(() -> {
-                if(uuid.isEmpty()){DistantConfig.SERVER_UUID.set(id.toString());DistantConfig.SPEC.save();}
-                world=id;for(Session s:players.values())hello(s.player);
-            }); }
+            try { var db=new LodDatabase(path,DistantConfig.SERVER_CACHE_MIB.get()*1048576L);database=db;UUID saveId=db.worldId();
+                String configured=uuid.isEmpty()?saveId.toString():uuid;
+                byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest((configured+":"+saveId).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                String suffix=Base64.getUrlEncoder().withoutPadding().encodeToString(digest).substring(19,24);
+                complete(() -> {
+                    if(uuid.isEmpty()){DistantConfig.SERVER_UUID.set(configured);DistantConfig.SPEC.save();}
+                    world=configured+"-"+suffix;for(Session s:players.values())hello(s.player);
+                }); }
+            catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
             catch (RuntimeException e) { complete(() -> fail(e)); }
         });
     }

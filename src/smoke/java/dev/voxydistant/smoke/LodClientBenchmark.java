@@ -111,7 +111,7 @@ public final class LodClientBenchmark {
         if(NoxyModelMetrics.ENABLED)NoxyModelMetrics.snapshot(state);
         if(NoxyWorkMetrics.ENABLED)NoxyWorkMetrics.snapshot(state);
         if(mc.level!=null)state.addProperty("dimension",mc.level.dimension().location().toString());
-        if(RemoteClient.greeting()!=null){state.addProperty("hello_dimension",RemoteClient.greeting().dimension());state.addProperty("hello_world",RemoteClient.greeting().world().toString());}
+        if(RemoteClient.greeting()!=null){state.addProperty("hello_dimension",RemoteClient.greeting().dimension());state.addProperty("hello_world",RemoteClient.greeting().world());}
         if(mc.level!=null)state.addProperty("world_id",me.cortex.voxy.commonImpl.WorldIdentifier.of(mc.level).getWorldId());
         if(mc.player!=null)state.addProperty("dead",mc.player.isDeadOrDying());
         if(RemoteClient.greeting()!=null){state.addProperty("hello_radius",RemoteClient.greeting().radius());state.add("hello_bands",json.toJsonTree(RemoteClient.greeting().bands()));}
@@ -277,6 +277,19 @@ public final class LodClientBenchmark {
                         else if(command.equals("quit")){mc.stop();}
                         else if(command.equals("reload")){DistantConfig.reload();}
                         else if(command.equals("renderer")){dev.voxydistant.compat.VoxyBridge.resetRenderer();}
+                        else if(command.equals("identity-performance")){
+                            var hello=RemoteClient.greeting();var measurements=new com.google.gson.JsonArray();
+                            for(int sample=0;sample<3;sample++){
+                                long started=System.nanoTime();dev.voxydistant.compat.VoxyBridge.resetRenderer();long renderer=System.nanoTime()-started;
+                                started=System.nanoTime();RemoteClient.hello(new dev.voxydistant.network.Protocol.Hello(hello.world()+"-"+sample,hello.dimension(),hello.radius(),hello.minY(),hello.maxY(),hello.bands()));
+                                var measurement=new JsonObject();measurement.addProperty("renderer_ms",renderer/1e6);measurement.addProperty("identity_ms",(System.nanoTime()-started)/1e6);measurements.add(measurement);
+                            }
+                            RemoteClient.hello(hello);var details=state();details.add("measurements",measurements);ack(id,"ok",details);
+                        }
+                        else if(command.equals("identity-lan")){
+                            mc.getSingleplayerServer().setUsesAuthentication(false);
+                            if(!mc.getSingleplayerServer().publishServer(net.minecraft.world.level.GameType.CREATIVE,false,request.get("port").getAsInt()))throw new IllegalStateException("LAN publication failed");
+                        }
                         else if(command.equals("turn")){cameraYaw+=90;}
                         else if(command.equals("move-camera")){cruiseRoute=null;cameraX=request.get("x").getAsDouble();cameraZ=request.get("z").getAsDouble();if(request.has("y"))cameraY=request.get("y").getAsDouble();if(request.has("pitch"))cameraPitch=request.get("pitch").getAsFloat();mc.player.setPos(cameraX,cameraY,cameraZ);}
                         else if(command.equals("receive-radius")){DistantConfig.RECEIVE_RADIUS.set(request.get("radius").getAsInt());}
@@ -322,7 +335,7 @@ public final class LodClientBenchmark {
                         else if(command.equals("screenshot")){capture=request;}
                         else if(command.startsWith("settings-")){try{SettingsClientCheck.command(request);}catch(ReflectiveOperationException ex){throw new IllegalStateException(ex);}}
                         else throw new IllegalArgumentException("Unknown acceptance command "+command);
-                        if(!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache"))ack(id,"ok",state());
+                        if(!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance"))ack(id,"ok",state());
                     }catch(RuntimeException ex){com.mojang.logging.LogUtils.getLogger().error("Client acceptance command failed: "+id,ex);var details=state();details.addProperty("error",ex.toString());ack(id,"error",details);}
                 }
             }

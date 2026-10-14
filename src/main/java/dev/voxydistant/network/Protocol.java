@@ -26,8 +26,8 @@ public final class Protocol {
     }
     public static final ResourceLocation CHANNEL_ID = new ResourceLocation("voxy_distant", "lod");
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(CHANNEL_ID,
-            () -> "17", NetworkRegistry.acceptMissingOr("17"), NetworkRegistry.acceptMissingOr("17"));
-    public record Hello(UUID world,String dimension, int radius, int minY, int maxY, List<String> bands) {}
+            () -> "18", NetworkRegistry.acceptMissingOr("18"), NetworkRegistry.acceptMissingOr("18"));
+    public record Hello(String world,String dimension, int radius, int minY, int maxY, List<String> bands) {}
     public record Maintenance(boolean paused) {}
     public record Want(int x, int z, long version, int level, long requestId,int desired) {
         public Want(int x,int z,long version,int level,long requestId){this(x,z,version,level,requestId,0);}
@@ -71,10 +71,11 @@ public final class Protocol {
         CHANNEL.registerMessage(10, Maintenance.class, (m,b)->b.writeBoolean(m.paused), b->new Maintenance(b.readBoolean()),
                 (m,c)->clientAsync(c,()->RemoteClient.maintenance(m)), Optional.of(NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(0, Hello.class, (m,b) -> {
-            b.writeUUID(m.world);b.writeUtf(m.dimension,256); b.writeVarInt(m.radius); b.writeInt(m.minY); b.writeInt(m.maxY);
+            b.writeUtf(m.world,70);b.writeUtf(m.dimension,256); b.writeVarInt(m.radius); b.writeInt(m.minY); b.writeInt(m.maxY);
             b.writeVarInt(m.bands.size()); m.bands.forEach(s -> b.writeUtf(s, 32));
         }, b -> {
-            var id = b.readUUID();String dimension=b.readUtf(256); int radius = b.readVarInt(), min = b.readInt(), max = b.readInt();
+            var id = b.readUtf(70);String dimension=b.readUtf(256); int radius = b.readVarInt(), min = b.readInt(), max = b.readInt();
+            if(!id.matches("[A-Za-z0-9_-]{1,64}-[A-Za-z0-9_-]{5}"))throw new IllegalArgumentException("Invalid server map identity");
             int count = ColumnCodec.bounded(b.readVarInt(), 1, 32); var bands = new ArrayList<String>();
             for (int i = 0; i < count; i++) bands.add(b.readUtf(32)); return new Hello(id,dimension, radius, min, max, bands);
         }, (m,c) -> client(c, () -> RemoteClient.hello(m)), Optional.of(NetworkDirection.PLAY_TO_CLIENT));

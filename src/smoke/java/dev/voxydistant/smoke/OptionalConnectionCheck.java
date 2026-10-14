@@ -40,8 +40,8 @@ public final class OptionalConnectionCheck {
                     for(String name:List.of("validateServerChannels","validateClientChannels")){
                         var validate=NetworkRegistry.class.getDeclaredMethod(name,Map.class);validate.setAccessible(true);
                         check(((Map<?,?>)validate.invoke(null,channels)).isEmpty(),name+" accepts missing VD");
-                        channels.put(channel,"17");check(((Map<?,?>)validate.invoke(null,channels)).isEmpty(),name+" accepts protocol 17");
-                        channels.put(channel,"16");check(((Map<?,?>)validate.invoke(null,channels)).containsKey(channel),name+" rejects protocol 16");channels.remove(channel);
+                        channels.put(channel,"18");check(((Map<?,?>)validate.invoke(null,channels)).isEmpty(),name+" accepts protocol 18");
+                        channels.put(channel,"17");check(((Map<?,?>)validate.invoke(null,channels)).containsKey(channel),name+" rejects protocol 17");channels.remove(channel);
                     }
                     check(NetworkRegistry.acceptsVanillaClientConnections(),"server accepts vanilla clients");
                     System.out.println("VD_OPTIONAL_PREDICATES_PASS: absent, vanilla, compatible, incompatible");
