@@ -9,17 +9,22 @@ import time
 import uuid
 import csv
 import math
+import tomllib
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
-parser.add_argument('--case', choices=['respawn','recovery','local-cache'], required=True)
+parser.add_argument('--case', choices=['respawn','recovery','local-cache','server-identity'], required=True)
 parser.add_argument('--launch-build',type=Path,default=root/'build')
 args = parser.parse_args()
-run = root / 'build/gameplay-lifecycle'
+run = root / ('build/server-identity' if args.case=='server-identity' else 'build/gameplay-lifecycle')
 server_home, client_home = run / 'server', run / 'client'
 server_home.mkdir(parents=True, exist_ok=True)
 if not client_home.exists():
-    shutil.copytree(root / 'build/benchmarks/lod-square256-cache128/client', client_home)
+    if args.case=='server-identity':
+        (client_home/'config').mkdir(parents=True)
+        shutil.copyfile(root/'build/benchmarks/lod-square256-cache128/client/config/voxy-config.json',client_home/'config/voxy-config.json')
+    else:
+        shutil.copytree(root / 'build/benchmarks/lod-square256-cache128/client', client_home)
 shutil.copyfile(root / '.run/eula.txt', server_home / 'eula.txt')
 (server_home / 'server.properties').write_text('server-ip=127.0.0.1\nserver-port=25576\nonline-mode=false\nview-distance=2\nsimulation-distance=2\nlevel-type=minecraft:flat\n', encoding='utf-8')
 (server_home / 'config').mkdir(exist_ok=True)
@@ -54,7 +59,7 @@ def launch(kind,home):
     build=args.launch_build.resolve()
     spec=json.loads((build/('smoke-launch.json' if kind=='server' else 'client-launch.json')).read_text(encoding='utf-8'))
     folders=spec['mod_classes'].split(';distant_smoke')[0]+f';distant_smoke%%{build / "classes/java/smoke"};distant_smoke%%{build / "resources/smoke"}'
-    output=out/kind;output.mkdir()
+    output=out/kind;output.mkdir(exist_ok=True)
     command=[a for a in spec['args'] if not a.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
     command[1:1]=['-Xmx3G','-Dfile.encoding=UTF-8','-Dstdout.encoding=UTF-8','-Dstderr.encoding=UTF-8','-Dfml.modFolders='+folders,'-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(output)]
     if kind=='client':command+=['--username','LodBench','--width','960','--height','540']
@@ -134,7 +139,62 @@ try:
         game=launch('client',client_home);wait(lambda:state().get('ready'));client('connect')
         wait(lambda:state().get('in_world') and state().get('lod_hello'))
         server('gamerule doMobSpawning false\ngamerule keepInventory true\nspawnpoint LodBench 0 80 0\ngamemode creative LodBench')
-    if args.case=='respawn':
+    if args.case=='server-identity':
+        server('execute in minecraft:overworld run tp LodBench 0 100 0')
+        wait(lambda:state().get('dimension')=='minecraft:overworld' and state().get('hello_dimension')=='minecraft:overworld')
+        config=server_home/'config/voxy_distant.toml'
+        wait(lambda:bool(tomllib.loads(config.read_text(encoding='utf-8'))['server']['uuid']))
+        identity=tomllib.loads(config.read_text(encoding='utf-8'))['server']['uuid']
+        assert str(uuid.UUID(identity))==identity
+        first=state();assert first['hello_world']==identity
+        assert Path(first['storage_base'])==client_home/'.voxy/saves'/identity
+        client('receive');wait(lambda:epoch()>0);time.sleep(5)
+        cached=client('identity-cache');assert cached['cache_version']>0 and cached['cache_level']<5
+        client('disconnect');wait(lambda:state().get('ready') and state().get('remote_world_id')=='null')
+        client('connect',address='localhost:25576')
+        wait(lambda:state().get('in_world') and state().get('lod_hello'))
+        alias=state();assert (alias['storage_base'],alias['world_id'])==(first['storage_base'],first['world_id'])
+        reopened=client('identity-cache');assert reopened['cache_version']>=cached['cache_version'] and reopened['cache_level']<=cached['cache_level']
+        server('voxydistant reload');time.sleep(2)
+        assert tomllib.loads(config.read_text(encoding='utf-8'))['server']['uuid']==identity
+        server('execute in minecraft:the_nether run tp LodBench 0 100 0')
+        wait(lambda:state().get('hello_dimension')=='minecraft:the_nether' and state().get('dimension')=='minecraft:the_nether')
+        dimension=state();assert dimension['storage_base']==first['storage_base'] and dimension['world_id']!=first['world_id']
+        client('disconnect');wait(lambda:state().get('ready'))
+        server('stop');service.wait(timeout=45);processes.remove(service)
+        properties=server_home/'server.properties'
+        properties.write_text(properties.read_text(encoding='utf-8').replace('server-port=25576','server-port=25577'),encoding='utf-8')
+        service=launch('server',server_home);wait(lambda:'Done (' in (out/'server/console.log').read_text(encoding='utf-8'))
+        client('connect',address='127.0.0.1:25577');wait(lambda:state().get('in_world') and state().get('lod_hello'))
+        assert state()['hello_world']==identity and state()['storage_base']==first['storage_base']
+        client('disconnect');wait(lambda:state().get('ready'))
+        server('stop');service.wait(timeout=45);processes.remove(service)
+        properties.write_text(properties.read_text(encoding='utf-8').replace('server-port=25577','server-port=25576'),encoding='utf-8')
+        custom='12345678-1234-5678-9abc-123456789abc'
+        text=config.read_text(encoding='utf-8');config.write_text(text.replace('uuid = "'+identity+'"','uuid = "'+custom+'"'),encoding='utf-8')
+        service=launch('server',server_home);wait(lambda:'Done (' in (out/'server/console.log').read_text(encoding='utf-8'))
+        client('connect');wait(lambda:state().get('in_world') and state().get('lod_hello'))
+        assert state()['hello_world']==custom and Path(state()['storage_base'])==client_home/'.voxy/saves'/custom
+        assert tomllib.loads(config.read_text(encoding='utf-8'))['server']['uuid']==custom
+        client('disconnect');wait(lambda:state().get('ready'))
+        server('stop');service.wait(timeout=45);processes.remove(service)
+        text=config.read_text(encoding='utf-8');config.write_text(text.replace('uuid = "'+custom+'"','uuid = ""'),encoding='utf-8')
+        service=launch('server',server_home);wait(lambda:'Done (' in (out/'server/console.log').read_text(encoding='utf-8'))
+        wait(lambda:tomllib.loads(config.read_text(encoding='utf-8')).get('server',{}).get('uuid')==identity)
+        client('connect');wait(lambda:state().get('in_world') and state().get('lod_hello'))
+        assert state()['hello_world']==identity and state()['storage_base']==first['storage_base']
+        measurements={'generated_uuid':identity,'custom_uuid':custom,'first':first,'alias':alias,'dimension':dimension,'cache_version':cached['cache_version'],'cache_level':cached['cache_level']}
+        client('disconnect');wait(lambda:state().get('ready'))
+        server('stop');service.wait(timeout=45);processes.remove(service)
+        text=config.read_text(encoding='utf-8');config.write_text(text.replace('uuid = "'+identity+'"','uuid = "invalid-uuid"'),encoding='utf-8')
+        service=launch('server',server_home);service.wait(timeout=45);processes.remove(service)
+        invalid=(out/'server/console.log').read_text(encoding='utf-8')
+        assert 'Invalid UUID string: invalid-uuid' in invalid and 'Done (' not in invalid
+        assert tomllib.loads(config.read_text(encoding='utf-8'))['server']['uuid']=='invalid-uuid'
+        config.write_text(text,encoding='utf-8')
+        measurements['invalid_uuid_rejected']=True
+        print('LIVE_SERVER_IDENTITY_PASS',json.dumps(measurements,ensure_ascii=False),flush=True)
+    elif args.case=='respawn':
         server('tp LodBench 1024 100 0')
         client('receive');wait(lambda:epoch()>0);before=epoch()
         server('kill LodBench');wait(lambda:state().get('dead'));client('respawn')
@@ -162,7 +222,7 @@ try:
 finally:
     for p in reversed(processes):
         if p.poll() is None:
-            if p is processes[0] and args.case!='local-cache':p.stdin.write('stop\n');p.stdin.flush()
+            if args.case!='local-cache' and p is service:p.stdin.write('stop\n');p.stdin.flush()
             else:p.terminate()
             try:p.wait(timeout=45)
             except subprocess.TimeoutExpired:p.kill();p.wait()

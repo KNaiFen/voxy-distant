@@ -253,8 +253,12 @@ public final class RemoteServer {
             var t=new Thread(r,"Voxy Distant server"); t.setDaemon(true); t.setPriority(Thread.MIN_PRIORITY); return t;
         });
         var path=server.getWorldPath(LevelResource.ROOT).resolve("data/voxy-distant");
+        String uuid=DistantConfig.SERVER_UUID.get();
         workers.execute(() -> {
-            try { var db=new LodDatabase(path,DistantConfig.SERVER_CACHE_MIB.get()*1048576L); UUID id=db.worldId();database=db; complete(() -> { world=id;for(Session s:players.values())hello(s.player); }); }
+            try { var db=new LodDatabase(path,DistantConfig.SERVER_CACHE_MIB.get()*1048576L); UUID id=uuid.isEmpty()?db.worldId():UUID.fromString(uuid);database=db; complete(() -> {
+                if(uuid.isEmpty()){DistantConfig.SERVER_UUID.set(id.toString());DistantConfig.SPEC.save();}
+                world=id;for(Session s:players.values())hello(s.player);
+            }); }
             catch (RuntimeException e) { complete(() -> fail(e)); }
         });
     }

@@ -155,11 +155,19 @@ public final class RemoteClient {
     public static void hello(Protocol.Hello hello) {
         ColumnCodec.bounded(hello.radius(),1,2048);ColumnCodec.bounded(hello.minY(),-256,255);ColumnCodec.bounded(hello.maxY(),hello.minY()+1,256);
         if(greeting!=null&&greeting.equals(hello)&&session!=null)return;
-        boolean changed=greeting==null||!greeting.world().equals(hello.world());
+        boolean changed=!hello.world().equals(me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId);
         if(greeting!=null&&(changed||!greeting.dimension().equals(hello.dimension())))initialVersions.clear();
         close();greeting=hello;me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=hello.world();
         if(DebugLog.enabled())DebugLog.log("CLIENT hello world={} dimension={} radius={} bands={}",hello.world(),hello.dimension(),hello.radius(),hello.bands());
-        if(changed&&Minecraft.getInstance().level!=null)VoxyBridge.resetRenderer();
+        if(changed&&Minecraft.getInstance().level!=null){
+            var renderer=(me.cortex.voxy.client.core.IGetVoxyRenderSystem)Minecraft.getInstance().levelRenderer;
+            renderer.voxy$shutdownRenderer();
+            if(me.cortex.voxy.commonImpl.VoxyCommon.getInstance()!=null){
+                me.cortex.voxy.commonImpl.VoxyCommon.shutdownInstance();
+                me.cortex.voxy.commonImpl.VoxyCommon.createInstance();
+            }
+            renderer.voxy$createRenderer();
+        }
     }
     public static void tick() {
         me.cortex.voxy.common.world.remote.RemoteLodDiagnostics.configure(DebugLog.enabled(),DebugLog.verbose(),DebugLog.mesh(),DistantConfig.DEBUG_INTERVAL.get());
@@ -750,7 +758,7 @@ public final class RemoteClient {
         }
         s.paceAt=System.nanoTime();
     }
-    private static void failed(Session s,RuntimeException e){failure=e.toString();LOG.error("Voxy Distant receive failed: world={} dimension={} epoch={} pending={} reserved_bytes={} worker_queue={} request_state={}",s.hello.world(),s.hello.dimension(),s.epoch,s.pending.size(),s.memory.get(),s.worker.getQueue().size(),s.requestState,e);Minecraft.getInstance().execute(()->{if(session==s){Protocol.CHANNEL.sendToServer(new Protocol.Requests(s.epoch,0,s.view,DistantConfig.DOWNLOAD_KBPS.get(),s.networkCapacity,List.of()));close();greeting=null;me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=null;}});}
+    private static void failed(Session s,RuntimeException e){failure=e.toString();LOG.error("Voxy Distant receive failed: world={} dimension={} epoch={} pending={} reserved_bytes={} worker_queue={} request_state={}",s.hello.world(),s.hello.dimension(),s.epoch,s.pending.size(),s.memory.get(),s.worker.getQueue().size(),s.requestState,e);Minecraft.getInstance().execute(()->{if(session==s){Protocol.CHANNEL.sendToServer(new Protocol.Requests(s.epoch,0,s.view,DistantConfig.DOWNLOAD_KBPS.get(),s.networkCapacity,List.of()));close();greeting=null;}});}
     public static String status(){
         if(maintenancePaused)return "服务端正在导入远景";
         Session s=session;

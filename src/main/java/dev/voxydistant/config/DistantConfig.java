@@ -17,6 +17,7 @@ public final class DistantConfig {
     public static final ForgeConfigSpec.BooleanValue DEBUG, DEBUG_VERBOSE, DEBUG_MESH;
     public static final ForgeConfigSpec.IntValue DEBUG_INTERVAL;
     public static final ForgeConfigSpec.ConfigValue<String> CONFIG_LANGUAGE;
+    public static final ForgeConfigSpec.ConfigValue<String> SERVER_UUID;
     public static final ForgeConfigSpec.IntValue CONFIG_VERSION;
     public static final ForgeConfigSpec.BooleanValue ENABLED;
     public static final ForgeConfigSpec.EnumValue<Preset> PRESET;
@@ -73,6 +74,7 @@ public final class DistantConfig {
         b.pop();
         b.pop(); b.pop();
         b.push("server");
+        SERVER_UUID = b.comment(ConfigLanguage.comment("SERVER_UUID")).define("uuid", "");
         SERVER_ENABLED = b.comment(ConfigLanguage.comment("SERVER_ENABLED")).define("enabled", true);
         SERVER_GENERATE = b.comment(ConfigLanguage.comment("SERVER_GENERATE")).define("generateMissingChunks", true);
         SERVER_RADIUS = b.comment(ConfigLanguage.comment("SERVER_RADIUS")).defineInRange("radius", 256, 1, 2048);
@@ -160,6 +162,9 @@ public final class DistantConfig {
     }
 
     public static void validate() {
+        String uuid = SERVER_UUID.get();
+        if (!uuid.isEmpty() && !java.util.UUID.fromString(uuid).toString().equalsIgnoreCase(uuid))
+            throw new IllegalArgumentException("server.uuid 必须为完整 UUID 或空字符串");
         if(MOVEMENT_MAXIMUM.get()<=MOVEMENT_START.get())throw new IllegalArgumentException("最大变形速度必须大于开始变形速度");
         if(IMPORT_MEMORY.get()!=0&&IMPORT_MEMORY.get()<64)throw new IllegalArgumentException("导入快照内存必须为 0 或 64～4096 MiB");
         DistanceBands.parse(BANDS.get());
@@ -210,6 +215,8 @@ public final class DistantConfig {
         try {
             try(var output=CommentedFileConfig.builder(temporary,com.electronwill.nightconfig.toml.TomlFormat.instance()).sync().build()) {
                 try(var disk=CommentedFileConfig.of(path)){disk.load();output.putAll(disk);output.putAllComments(disk);}
+                section.set("uuid",output.getOrElse(SERVER_UUID.getPath(),SERVER_UUID::get));
+                section.setComment("uuid",live.getComment(SERVER_UUID.getPath()));
                 // Stage the sections without mutating the live config between individual fields.
                 for(int i=0;i<ServerSettings.FIELDS.size();i++) {
                     var field=ServerSettings.FIELDS.get(i);var key=field.value().getPath();

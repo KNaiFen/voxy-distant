@@ -105,10 +105,14 @@ public final class LodClientBenchmark {
         state.addProperty("window_iconified",org.lwjgl.glfw.GLFW.glfwGetWindowAttrib(mc.getWindow().getWindow(),org.lwjgl.glfw.GLFW.GLFW_ICONIFIED)==org.lwjgl.glfw.GLFW.GLFW_TRUE);
         state.addProperty("vsync",mc.options.enableVsync().get());state.addProperty("max_fps",mc.getWindow().getFramerateLimit());
         state.addProperty("lod_hello",RemoteClient.greeting()!=null);
+        var instance=me.cortex.voxy.commonImpl.VoxyCommon.getInstance();
+        if(instance!=null)state.addProperty("storage_base",((me.cortex.voxy.client.VoxyClientInstance)instance).getStorageBasePath().toString());
+        state.addProperty("remote_world_id",String.valueOf(me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId));
         if(NoxyModelMetrics.ENABLED)NoxyModelMetrics.snapshot(state);
         if(NoxyWorkMetrics.ENABLED)NoxyWorkMetrics.snapshot(state);
         if(mc.level!=null)state.addProperty("dimension",mc.level.dimension().location().toString());
-        if(RemoteClient.greeting()!=null)state.addProperty("hello_dimension",RemoteClient.greeting().dimension());
+        if(RemoteClient.greeting()!=null){state.addProperty("hello_dimension",RemoteClient.greeting().dimension());state.addProperty("hello_world",RemoteClient.greeting().world().toString());}
+        if(mc.level!=null)state.addProperty("world_id",me.cortex.voxy.commonImpl.WorldIdentifier.of(mc.level).getWorldId());
         if(mc.player!=null)state.addProperty("dead",mc.player.isDeadOrDying());
         if(RemoteClient.greeting()!=null){state.addProperty("hello_radius",RemoteClient.greeting().radius());state.add("hello_bands",json.toJsonTree(RemoteClient.greeting().bands()));}
         state.addProperty("status",RemoteClient.status());
@@ -198,7 +202,7 @@ public final class LodClientBenchmark {
                     try{
                         if(command.equals("connect")){
                             if(!state().get("ready").getAsBoolean())throw new IllegalStateException("Client title screen not ready");
-                            String address=System.getProperty("voxyDistant.benchmarkServer","127.0.0.1:25576");
+                            String address=request.has("address")?request.get("address").getAsString():System.getProperty("voxyDistant.benchmarkServer","127.0.0.1:25576");
                             ConnectScreen.startConnecting(new TitleScreen(),mc,ServerAddress.parseString(address),new ServerData("LOD Acceptance",address,false),false);
                         }
                         else if(command.equals("open-world")){
@@ -237,6 +241,13 @@ public final class LodClientBenchmark {
                                 details.addProperty("generation",(int)LodMetrics.field(current,"generation"));details.addProperty("center",(int)LodMetrics.field(current,"x"));
                                 mc.execute(()->{try{ack(id,"ok",details);}catch(IOException ex){throw new UncheckedIOException(ex);}});
                             });
+                        }
+                        else if(command.equals("identity-cache")){
+                            var world=dev.voxydistant.compat.VoxyBridge.acquire(mc.level);
+                            try{
+                                var stamp=world.getCoverage().column(0,0,mc.level.getMinSection(),mc.level.getMaxSection());
+                                var details=state();details.addProperty("cache_version",stamp.version());details.addProperty("cache_level",stamp.level());ack(id,"ok",details);
+                            }finally{world.releaseRef();}
                         }
                         else if(command.equals("auto-ingest")){me.cortex.voxy.client.config.VoxyConfig.CONFIG.ingestEnabled=request.get("enabled").getAsBoolean();}
                         else if(command.equals("prediction-toggle")){DistantConfig.MOVEMENT_PREDICTION.set(request.get("enabled").getAsBoolean());}
@@ -311,7 +322,7 @@ public final class LodClientBenchmark {
                         else if(command.equals("screenshot")){capture=request;}
                         else if(command.startsWith("settings-")){try{SettingsClientCheck.command(request);}catch(ReflectiveOperationException ex){throw new IllegalStateException(ex);}}
                         else throw new IllegalArgumentException("Unknown acceptance command "+command);
-                        if(!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources"))ack(id,"ok",state());
+                        if(!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache"))ack(id,"ok",state());
                     }catch(RuntimeException ex){com.mojang.logging.LogUtils.getLogger().error("Client acceptance command failed: "+id,ex);var details=state();details.addProperty("error",ex.toString());ack(id,"error",details);}
                 }
             }
