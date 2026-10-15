@@ -3,7 +3,7 @@
   "minVersion": "0.8",
   "package": "dev.voxydistant.smoke.mixin",
   "compatibilityLevel": "JAVA_17",
-  "mixins": ["CodecMetricsMixin", "BatchCodecMetricsMixin", "ExtremeMovementMixin"],
+  "mixins": ["CodecMetricsMixin", "BatchCodecMetricsMixin", "ExtremeMovementMixin", "DimensionOrderMixin"],
   "client": ["ReceiveMetricsMixin", "TransportMetricsMixin", "VisibilityMetricsMixin", "MeshQueueMetricsMixin", "MaskDiagnosticMixin", "NodeMetricsMixin", "ModelUploadMetricsMixin", "NativeWorkMetricsMixin$Writes", "NativeWorkMetricsMixin$Coverage", "NativeWorkMetricsMixin$Occupancy", "NativeWorkMetricsMixin$Mesh", "NativeWorkMetricsMixin$Reject", "NativeWorkMetricsMixin$Stamp"],
   "injectors": {"defaultRequire": 1}
 }

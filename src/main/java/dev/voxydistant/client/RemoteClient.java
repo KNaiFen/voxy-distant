@@ -82,7 +82,7 @@ public final class RemoteClient {
         private final long started,id;private final int desired,generation;
         private CoverageStore.Stamp before=new CoverageStore.Stamp(0,5);
         private long dirtyBefore;
-        private boolean sent,receiving,applying;
+        private boolean sent,receiving,applying,revision;
         private long lastProgress,transfer;
         Pending(long started,int desired,int generation,long id){this.started=started;this.lastProgress=started;this.desired=desired;this.generation=generation;this.id=id;}
         long started(){return started;}int desired(){return desired;}int generation(){return generation;}long id(){return id;}
@@ -234,7 +234,7 @@ public final class RemoteClient {
         if(maintenancePaused)return;
         for(long p:s.fullRetry){
             if(s.closed)return;
-            if(s.fullRetry.remove(p)){if(s.loadedFull.contains(p))s.captureRequested.add(p);else s.invalid.add(p);}
+            if(s.fullRetry.remove(p)){if(s.loadedFull.contains(p)&&s.versions.getOrDefault(p,0L)!=0)s.captureRequested.add(p);else s.invalid.add(p);}
         }
         int x=input.x(),z=input.z(),view=input.view(),requested=input.requested();
         int indexMiB=DistantConfig.INDEX_MIB.get();
@@ -402,11 +402,11 @@ public final class RemoteClient {
             Integer blocked=s.budgetInsufficient.get(p);if(blocked!=null&&desired(s,p)<=blocked)continue;
             // Late vanilla packets can leave this hint set after the chunk moved out of view.
             // Let main-thread capture verify it before suppressing a discovered remote gap.
-            if(s.loadedFull.contains(p)){s.fullRetry.add(p);continue;}
+            if(s.loadedFull.contains(p)&&s.versions.getOrDefault(p,0L)!=0){s.fullRetry.add(p);continue;}
             if(s.pending.size()+positions.size()>=window){var cancel=preempt(s,p,positions);if(cancel==null){s.invalid.add(p);break;}cancels.add(cancel);}
             positions.add(p);
         }
-        positions.removeIf(p->{if(!s.loadedFull.contains(p))return false;s.fullRetry.add(p);s.retries.remove(p);return true;});
+        positions.removeIf(p->{if(!s.loadedFull.contains(p)||s.versions.getOrDefault(p,0L)==0)return false;s.fullRetry.add(p);s.retries.remove(p);return true;});
         if(positions.isEmpty()){if(!cancels.isEmpty())send(s,List.of(),cancels);s.requestState=!s.discovery.busy()?"directory_complete":"directory_pending";return;}
         s.requestBudget-=positions.size();
         DebugLog.end(CLIENT_REQUEST_IDLE,s.requestIdleAt);s.requestIdleAt=0;
@@ -414,10 +414,19 @@ public final class RemoteClient {
         DebugLog.count(CLIENT_REQUEST_BATCH);
         long now=System.nanoTime();var issued=new LinkedHashMap<Long,Long>();positions.forEach(p->{long id=++s.requestSequence;s.pending.put(p,new Pending(now,desired(s,p),s.generation,id));issued.put(p,id);});int epoch=s.epoch;
         long timing=DebugLog.start();var wants=new ArrayList<Protocol.Want>();var index=VoxyBridge.coverage(s.engine);
-        for(long p:positions){int cx=ChunkPos.getX(p),cz=ChunkPos.getZ(p);var stamp=index.directoryColumn(cx,cz);var pending=s.pending.get(p);wants.add(new Protocol.Want(cx,cz,stamp.version(),stamp.level(),issued.get(p),pending.desired()));}
+        var revisions=new ArrayList<Protocol.RevisionRequest>();
+        for(long p:positions){int cx=ChunkPos.getX(p),cz=ChunkPos.getZ(p);var stamp=index.directoryColumn(cx,cz);var pending=s.pending.get(p);
+            if(s.loadedFull.contains(p)&&s.versions.getOrDefault(p,0L)==0){
+                pending.revision=true;pending.before=stamp;pending.sent=true;
+                revisions.add(new Protocol.RevisionRequest(epoch,cx,cz,pending.id()));
+            }else wants.add(new Protocol.Want(cx,cz,stamp.version(),stamp.level(),issued.get(p),pending.desired()));
+        }
         for(var w:wants){long p=ChunkPos.asLong(w.x(),w.z());var request=s.pending.get(p);request.before=new CoverageStore.Stamp(w.version(),w.level());request.dirtyBefore=s.versions.getOrDefault(p,0L);request.lastProgress=System.nanoTime();request.sent=true;if(w.level()<5&&w.version()>=request.dirtyBefore)s.checked.put(p,w.level());}
         if(DebugLog.verbose())for(var w:wants)DebugLog.log("CLIENT want epoch={} generation={} x={} z={} request_id={} version={} level={} desired={}",s.epoch,s.generation,w.x(),w.z(),w.requestId(),w.version(),w.level(),desired(s,ChunkPos.asLong(w.x(),w.z())));
-        if(s.epoch==epoch)send(s,wants,cancels);DebugLog.end(CLIENT_INDEX,timing);
+        if(s.epoch==epoch){send(s,wants,cancels);for(var revision:revisions){
+            if(DebugLog.verbose())DebugLog.log("CLIENT revision_request epoch={} x={} z={} request_id={}",epoch,revision.x(),revision.z(),revision.requestId());
+            Protocol.CHANNEL.sendToServer(revision);
+        }}DebugLog.end(CLIENT_INDEX,timing);
     }
     private static void refill(Session s){
         if(s.refillQueued)return;
@@ -503,6 +512,12 @@ public final class RemoteClient {
         Protocol.CHANNEL.sendToServer(new Protocol.Requests(s.epoch,envelope,s.view,DistantConfig.DOWNLOAD_KBPS.get(),s.networkCapacity,wants,cancels,s.shape));
     }}
     private static long reserve(Session s,Protocol.Fragment f){return Protocol.reservation(f.totalLength(),f.rawLength(),f.level(),s.hello.maxY()-s.hello.minY());}
+    private static void validateColumn(Session s,LodColumn column,int x,int z,long version,int level,long transfer,long requestId){
+        if(column.x()!=x||column.z()!=z||column.version()!=version||column.minimumLevel()!=level||column.minY()!=s.hello.minY()||column.sections().length!=s.hello.maxY()-s.hello.minY())
+            throw new IllegalArgumentException("LOD column metadata mismatch: dimension="+s.hello.dimension()+" epoch="+s.epoch+" transfer="+transfer+" request_id="+requestId
+                    +" expected=[x="+x+",z="+z+",version="+version+",level="+level+",minY="+s.hello.minY()+",sections="+(s.hello.maxY()-s.hello.minY())+"]"
+                    +" actual=[x="+column.x()+",z="+column.z()+",version="+column.version()+",level="+column.minimumLevel()+",minY="+column.minY()+",sections="+column.sections().length+"]");
+    }
     public static void fragment(Protocol.Fragment f) {
         Session s=session;if(s==null||s.closed||f.epoch()!=s.epoch){if(DebugLog.verbose())DebugLog.log("CLIENT discard epoch={} transfer={} reason=inactive_epoch",f.epoch(),f.transfer());return;}
         long queued=DebugLog.start();s.receive(()->{DebugLog.end(CLIENT_RECEIVE_QUEUE,queued);fragment(s,f);});
@@ -526,17 +541,17 @@ public final class RemoteClient {
                 long started=System.nanoTime(),lockWait=0;String result="discarded";try {
                     if(s.closed||s.epoch!=f.epoch())return;
                     long decode=DebugLog.start();var column=ColumnCodec.decode(new ColumnCodec.Encoded(f.compressed(),f.rawLength(),complete.bytes));complete.trace.decode+=DebugLog.end(CLIENT_DECODE,decode);
-                    if(column.x()!=f.x()||column.z()!=f.z()||column.version()!=f.version()||column.minimumLevel()!=f.level()||column.minY()!=s.hello.minY()||column.sections().length!=s.hello.maxY()-s.hello.minY())throw new IllegalArgumentException("LOD column metadata mismatch");
+                    validateColumn(s,column,f.x(),f.z(),f.version(),f.level(),f.transfer(),f.requestId());
                     long latest=s.versions.getOrDefault(ChunkPos.asLong(f.x(),f.z()),0L);
                     long position=ChunkPos.asLong(f.x(),f.z());
                     var coverage=VoxyBridge.coverage(s.engine);
-                    long lock=System.nanoTime();
+                    long lock=System.nanoTime();boolean applied=false;
                     synchronized(coverage){
                         lockWait=System.nanoTime()-lock;DebugLog.end(CLIENT_COVERAGE_LOCK,DebugLog.enabled()?lock:0);
-                        if(session==s&&s.epoch==f.epoch()&&currentRequest(s,position,f.requestId())&&!s.loadedFull.contains(position)&&column.version()>=latest){long apply=DebugLog.start();int conflicts=coverage.conflicts(column.x(),column.z(),s.hello.minY(),s.hello.maxY(),column.version());if(conflicts>0){DebugLog.count(CLIENT_OLD_VERSION_REPLACED);if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);}try{CoarseLodReceiver.receive(s.engine,column,s.registries,true,s.saves);}finally{s.saves.publish();}complete.trace.apply+=DebugLog.end(CLIENT_APPLY,apply);s.applied++;complete.trace.applied++;}
+                        if(session==s&&s.epoch==f.epoch()&&currentRequest(s,position,f.requestId())&&!s.loadedFull.contains(position)&&column.version()>=latest){long apply=DebugLog.start();int conflicts=coverage.conflicts(column.x(),column.z(),s.hello.minY(),s.hello.maxY(),column.version());if(conflicts>0){DebugLog.count(CLIENT_OLD_VERSION_REPLACED);if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);}try{CoarseLodReceiver.receive(s.engine,column,s.registries,true,s.saves);}finally{s.saves.publish();}complete.trace.apply+=DebugLog.end(CLIENT_APPLY,apply);s.applied++;complete.trace.applied++;applied=true;}
                     }
                     result="ok";
-                    if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} payload_bytes={} raw_bytes={} reservation={} applied={}",s.epoch,f.transfer(),f.x(),f.z(),f.requestId(),f.level(),f.version(),latest,complete.bytes.length,f.rawLength(),complete.reservation,currentRequest(s,ChunkPos.asLong(f.x(),f.z()),f.requestId())&&column.version()>=latest);
+                    if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} payload_bytes={} raw_bytes={} reservation={} applied={}",s.epoch,f.transfer(),f.x(),f.z(),f.requestId(),f.level(),f.version(),latest,complete.bytes.length,f.rawLength(),complete.reservation,applied);
                     completed(s,f.epoch(),ChunkPos.asLong(f.x(),f.z()),f.requestId(),f.version(),"column");
                 }catch(RuntimeException e){result="failed";if(DebugLog.enabled())DebugLog.log("CLIENT failed epoch={} transfer={} error={}",f.epoch(),f.transfer(),e.toString());failed(s,e);}
                 finally{long paced=System.nanoTime();pace(s,started+lockWait);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();Protocol.CHANNEL.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}}
@@ -629,11 +644,11 @@ public final class RemoteClient {
                             if(s.closed||s.epoch!=f.epoch())return;
                             int length=buffer.getInt();byte[] bytes=new byte[length];buffer.get(bytes);
                             decode=DebugLog.start();var column=ColumnCodec.decodeRaw(bytes,31);complete.trace.decode+=DebugLog.end(CLIENT_DECODE,decode);
-                            if(column.x()!=m.x()||column.z()!=m.z()||column.version()!=m.version()||column.minimumLevel()!=m.level()||column.minY()!=s.hello.minY()||column.sections().length!=s.hello.maxY()-s.hello.minY())throw new IllegalArgumentException("Batch column metadata mismatch");
+                            validateColumn(s,column,m.x(),m.z(),m.version(),m.level(),f.transfer(),m.requestId());
                             long p=ChunkPos.asLong(m.x(),m.z());
-                            long latest=s.versions.getOrDefault(p,0L);
-                            if(session==s&&s.epoch==f.epoch()&&currentRequest(s,p,m.requestId())&&!s.loadedFull.contains(p)&&column.version()>=latest){long apply=DebugLog.start();int conflicts=coverage.conflicts(column.x(),column.z(),s.hello.minY(),s.hello.maxY(),column.version());if(conflicts>0){DebugLog.count(CLIENT_OLD_VERSION_REPLACED);if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);}CoarseLodReceiver.receive(s.engine,column,s.registries,true,batch);complete.trace.apply+=DebugLog.end(CLIENT_APPLY,apply);s.applied++;complete.trace.applied++;}
-                            if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} raw_bytes={} applied={}",f.epoch(),f.transfer(),m.x(),m.z(),m.requestId(),m.level(),m.version(),latest,m.rawLength(),currentRequest(s,p,m.requestId())&&column.version()>=latest);
+                            long latest=s.versions.getOrDefault(p,0L);boolean applied=false;
+                            if(session==s&&s.epoch==f.epoch()&&currentRequest(s,p,m.requestId())&&!s.loadedFull.contains(p)&&column.version()>=latest){long apply=DebugLog.start();int conflicts=coverage.conflicts(column.x(),column.z(),s.hello.minY(),s.hello.maxY(),column.version());if(conflicts>0){DebugLog.count(CLIENT_OLD_VERSION_REPLACED);if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);}CoarseLodReceiver.receive(s.engine,column,s.registries,true,batch);complete.trace.apply+=DebugLog.end(CLIENT_APPLY,apply);s.applied++;complete.trace.applied++;applied=true;}
+                            if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} raw_bytes={} applied={}",f.epoch(),f.transfer(),m.x(),m.z(),m.requestId(),m.level(),m.version(),latest,m.rawLength(),applied);
                             completed(s,f.epoch(),p,m.requestId(),m.version(),"batch");
                         }}finally{batch.publish();}
                     }
@@ -646,12 +661,31 @@ public final class RemoteClient {
     public static void abort(Protocol.Abort a){Session s=session;if(s!=null)s.receive(()->{try{abort(s,a);}catch(RuntimeException e){failed(s,e);}});}
     private static void abort(Session s,Protocol.Abort a){if(s.closed||s.epoch!=a.epoch())return;synchronized(s.assemblies){s.discardedBatches.remove(a.transfer());Assembly removed=s.assemblies.remove(a.transfer());if(removed!=null){s.memory.addAndGet(-removed.reservation);long p=ChunkPos.asLong(removed.header.x(),removed.header.z());if(currentRequest(s,p,removed.header.requestId())){s.pending.remove(p);s.invalid.add(p);}}BatchAssembly batch=s.batchAssemblies.remove(a.transfer());if(batch!=null){s.memory.addAndGet(-batch.reservation);for(var m:batch.header.members()){long p=ChunkPos.asLong(m.x(),m.z());if(currentRequest(s,p,m.requestId())){s.pending.remove(p);s.invalid.add(p);}}}}Protocol.CHANNEL.sendToServer(new Protocol.Receipt(a.epoch(),a.transfer()));}
     public static void dirty(Protocol.Dirty d) {
-        var hello=greeting;if(hello==null||!hello.dimension().equals(d.dimension()))return;
+        var hello=greeting;if(hello==null||!hello.dimension().equals(d.dimension())){
+            if(DebugLog.verbose())DebugLog.log("CLIENT revision_discard dimension={} x={} z={} version={} reason=inactive_dimension",d.dimension(),d.x(),d.z(),d.version());
+            return;
+        }
+        if(DebugLog.verbose())DebugLog.log("CLIENT revision dimension={} x={} z={} version={} vanilla={}",d.dimension(),d.x(),d.z(),d.version(),d.vanilla());
         Session s=session;long pos=ChunkPos.asLong(d.x(),d.z());if(s==null){initialVersions.merge(pos,d.version(),Math::max);return;}
         long previous=s.versions.getOrDefault(pos,0L);s.versions.merge(pos,d.version(),Math::max);
         invalidateSnapshots(s,d.x(),d.z());
         if(d.vanilla())s.vanillaDirty.add(pos);
         else s.receive(()->{try{dirty(s,d,pos,previous);}catch(RuntimeException e){failed(s,e);}});
+    }
+    /** Main-thread reply, ordered after the vanilla packets whose revision it confirms. */
+    public static void revision(Protocol.RevisionReply reply){
+        Session s=session;if(s==null||s.closed||s.epoch!=reply.epoch())return;
+        long p=ChunkPos.asLong(reply.x(),reply.z());var pending=s.pending.get(p);
+        if(pending==null||!pending.revision||pending.id()!=reply.requestId())return;
+        boolean loaded=s.level.getChunkSource().getChunk(reply.x(),reply.z(),ChunkStatus.FULL,false)!=null;
+        if(loaded&&reply.version()!=0)dirty(new Protocol.Dirty(s.hello.dimension(),reply.x(),reply.z(),reply.version(),true));
+        if(DebugLog.verbose())DebugLog.log("CLIENT revision_reply epoch={} x={} z={} request_id={} version={} loaded={}",reply.epoch(),reply.x(),reply.z(),reply.requestId(),reply.version(),loaded);
+        s.receive(()->{try{
+            if(s.closed||s.epoch!=reply.epoch()||!s.pending.remove(p,pending))return;
+            if(loaded&&reply.version()!=0){s.retries.remove(p);s.fullRetry.add(p);}
+            else retry(s,p,"revision_unavailable");
+            refill(s);
+        }catch(RuntimeException e){failed(s,e);}});
     }
     private static void dirty(Session s,Protocol.Dirty d,long pos,long previous){
         if(s.closed)return;
@@ -706,15 +740,15 @@ public final class RemoteClient {
             if(s.latestSnapshots.containsKey(key))continue;
             var chunk=s.level.getChunkSource().getChunk(x,z,ChunkStatus.FULL,false);
             if(chunk==null){it.remove();continue;}
-            if(!lightReady.contains(p))continue;
+            if(!lightReady.contains(p)){DebugLog.count(CLIENT_SNAPSHOT_WAIT_LIGHT);continue;}
             if(!capture(s,chunk,y))return;it.remove();
         }
         for(var it=s.captures.entrySet().iterator();it.hasNext()&&System.nanoTime()<deadline;){
             var entry=it.next();long p=entry.getKey();
             var chunk=s.level.getChunkSource().getChunk(ChunkPos.getX(p),ChunkPos.getZ(p),ChunkStatus.FULL,false);
             if(chunk==null){it.remove();s.loadedFull.remove(p);s.unloaded.add(p);continue;}
-            if(!lightReady.contains(p))continue;
-            if(s.versions.getOrDefault(p,0L)==0){it.remove();continue;}
+            if(!lightReady.contains(p)){DebugLog.count(CLIENT_SNAPSHOT_WAIT_LIGHT);continue;}
+            if(s.versions.getOrDefault(p,0L)==0){s.fullRetry.add(p);DebugLog.count(CLIENT_SNAPSHOT_WAIT_VERSION);it.remove();continue;}
             int section=entry.getValue();
             if(s.latestSnapshots.containsKey(SectionPos.asLong(chunk.getPos().x,chunk.getMinSection()+section,chunk.getPos().z)))continue;
             while(section<chunk.getSectionsCount()&&System.nanoTime()<deadline){if(!capture(s,chunk,chunk.getMinSection()+section))return;entry.setValue(++section);}
@@ -723,7 +757,7 @@ public final class RemoteClient {
     }
     private static boolean capture(Session s,LevelChunk chunk,int y){
         int x=chunk.getPos().x,z=chunk.getPos().z;long p=chunk.getPos().toLong(),key=SectionPos.asLong(x,y,z),version=s.versions.getOrDefault(p,0L);
-        if(version==0)return true;
+        if(version==0){s.fullRetry.add(p);DebugLog.count(CLIENT_SNAPSHOT_WAIT_VERSION);return true;}
         if(s.worker.getQueue().size()>=256||s.latestSnapshots.containsKey(key))return false;
         long bytes=ChunkSnapshot.RESERVED_BYTES;
         if(s.snapshotMemory.addAndGet(bytes)>s.snapshotLimit){s.snapshotMemory.addAndGet(-bytes);return false;}s.memory.addAndGet(bytes);

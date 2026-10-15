@@ -44,7 +44,7 @@ final class RespawnCheck {
             // Use the same connection for the old and replacement players, as vanilla does.
             var connection=new Peer();
             try{
-                append.invoke(null,connection,Map.of(),Map.of(new ResourceLocation("voxy_distant","lod"),"18"));
+                append.invoke(null,connection,Map.of(),Map.of(new ResourceLocation("voxy_distant","lod"),"19"));
                 var old=new ServerPlayer(server,server.getLevel(dimension),new GameProfile(UUID.randomUUID(),"RespawnCheck"));
                 old.setPos(8192,100,8192);old.connection=new ServerGamePacketListenerImpl(server,connection,old);
                 add.invoke(service,old);Object previous=sessions.get(old.getUUID());

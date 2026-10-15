@@ -15,8 +15,10 @@ import shlex
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
-parser.add_argument('--case', choices=['respawn','recovery','local-cache','server-identity','identity-startup','worker-allocation'], required=True)
+parser.add_argument('--case', choices=['respawn','recovery','request','missing-version','dimension-return','local-cache','server-identity','identity-startup','worker-allocation'], required=True)
 parser.add_argument('--launch-build',type=Path,default=root/'build')
+parser.add_argument('--expect-missing-version-stall',action='store_true',help='Verify the frozen baseline reproduces the missing-version stall')
+parser.add_argument('--dimension-rounds',type=int,default=3)
 args = parser.parse_args()
 run = root / ('build/server-identity' if args.case in ('server-identity','identity-startup') else 'build/gameplay-lifecycle')
 server_home, client_home = run / 'server', run / 'client'
@@ -70,6 +72,8 @@ def launch(kind,home,label=None,without_vd=False):
         for index in range(len(command)-2,-1,-1):
             if command[index]=='--mixin.config' and command[index+1]=='voxy_distant.mixins.json':del command[index:index+2]
     command[1:1]=['-Xmx3G','-Dfile.encoding=UTF-8','-Dstdout.encoding=UTF-8','-Dstderr.encoding=UTF-8','-Dfml.modFolders='+folders,'-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(output)]
+    if args.case=='dimension-return':command[1:1]=['-DvoxyDistant.dimensionOrder=true']
+    command+=['--mixin.config','distant_benchmark.mixins.json']
     if kind=='client':command+=['--username','LodGuest' if label=='guest' else 'LodBench','--width','960','--height','540']
     log=(output/'console.log').open('w',encoding='utf-8');logs.append(log)
     env=os.environ.copy();env['MOD_CLASSES']=folders
@@ -311,6 +315,50 @@ try:
         before=epoch();server('kill LodBench');wait(lambda:state().get('dead'));client('respawn')
         wait(lambda:state().get('dimension')=='minecraft:overworld' and state().get('hello_dimension')=='minecraft:overworld' and epoch()>before)
         print('LIVE_CROSS_DIMENSION_RESPAWN_PASS',json.dumps(state(),ensure_ascii=False),flush=True)
+    elif args.case=='request':
+        server('gamemode spectator LodBench\ntp LodBench 0 100 0\ngamerule randomTickSpeed 0')
+        time.sleep(5);measurements['request_check']=client('request-check')
+    elif args.case=='dimension-return':
+        server('gamemode spectator LodBench\ntp LodBench 0 100 0\ngamerule randomTickSpeed 0\ngamerule doDaylightCycle false\ngamerule doWeatherCycle false')
+        client('receive');wait(lambda:epoch()>0);time.sleep(8)
+        measurements['rounds']=[]
+        for dimension in ['minecraft:the_end','minecraft:overworld']*args.dimension_rounds:
+            server(f'execute in {dimension} run tp LodBench 0 100 0')
+            wait(lambda:state().get('dimension')==dimension and state().get('hello_dimension')==dimension)
+            time.sleep(3);measurements['rounds'].append(state())
+        time.sleep(5)
+        server('tp LodBench 0 20 0 0 35');time.sleep(2)
+        measurements['screenshot']=client('screenshot')
+        client('audit');wait(lambda:(out/'client/coverage.json').exists());measurements['coverage']=json.loads((out/'client/coverage.json').read_text(encoding='utf-8'))
+        measurements['loaded_audit']=client('loaded-audit')
+        assert measurements['loaded_audit']['actual_loaded']>0 and measurements['loaded_audit']['loaded_insufficient']==0,measurements['loaded_audit']
+        lines=(out/'server/console.log').read_text(encoding='utf-8').splitlines()
+        measurements['wire_order']=[line for line in lines if 'DISTANT_WIRE_ORDER' in line]
+        active=None;started=False;hellos=0
+        for line in measurements['wire_order']:
+            actual=line.split('actual=')[1].split()[0];message=line.split('message=')[1].split()[0];kind=line.split('kind=')[1].split()[0]
+            assert actual==message,line
+            if active!=actual:
+                assert kind=='Hello',line
+                started=active is not None;active=actual;hellos=0
+            if kind=='Hello':hellos+=1
+            if started:assert hellos==1,line
+        print('LIVE_DIMENSION_RETURN_RECORDED',json.dumps(measurements,ensure_ascii=False),flush=True)
+    elif args.case=='missing-version':
+        server('gamemode spectator LodBench\ntp LodBench 0 100 0\ngamerule randomTickSpeed 0\ngamerule doDaylightCycle false\ngamerule doWeatherCycle false')
+        client('receive');wait(lambda:epoch()>0);time.sleep(8)
+        measurements['missing_version']=client('missing-version-check')
+        assert measurements['missing_version']['recovered'] != args.expect_missing_version_stall, measurements
+        for result in [measurements['missing_version']]:
+            assert result['actual_loaded'] and result['light_ready'] and result['loaded_hint'] and not result['pending'],result
+            if not args.expect_missing_version_stall:assert result['coverage_level']==0 and result['can_split'] and result['render_children']!=0,result
+        if not args.expect_missing_version_stall:
+            server('distant-smoke-forget-vanilla');time.sleep(.5)
+            measurements['without_server_record']=client('missing-version-check')
+            assert measurements['without_server_record']['recovered'], measurements
+            result=measurements['without_server_record']
+            assert result['actual_loaded'] and result['light_ready'] and result['loaded_hint'] and not result['pending'] and result['coverage_level']==0 and result['can_split'] and result['render_children']!=0,result
+        print('LIVE_MISSING_VERSION_'+('BASELINE_REPRODUCED' if args.expect_missing_version_stall else 'PASS'),json.dumps(measurements,ensure_ascii=False),flush=True)
     elif args.case=='recovery':
         server('tp LodBench 0 100 0\ngamemode spectator LodBench')
         client('receive');wait(lambda:epoch()>0);time.sleep(5)

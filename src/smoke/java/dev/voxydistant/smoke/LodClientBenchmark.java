@@ -349,6 +349,21 @@ public final class LodClientBenchmark {
                                 ((me.cortex.voxy.client.core.rendering.hierachical.AsyncNodeManager)LodMetrics.field(renderer,"nodeManager")).submitRequestBatch(batch);
                             }
                         }
+                        else if(command.equals("loaded-audit")){
+                            var activeField=RemoteClient.class.getDeclaredField("session");activeField.setAccessible(true);Object active=activeField.get(null);
+                            var engine=(me.cortex.voxy.common.world.WorldEngine)LodMetrics.field(active,"engine");var coverage=dev.voxydistant.compat.VoxyBridge.coverage(engine);
+                            var details=state();int loaded=0,insufficient=0;var gaps=new com.google.gson.JsonArray();
+                            for(int z=mc.player.chunkPosition().z-10;z<=mc.player.chunkPosition().z+10;z++)for(int x=mc.player.chunkPosition().x-10;x<=mc.player.chunkPosition().x+10;x++)if(mc.level.getChunkSource().getChunk(x,z,net.minecraft.world.level.chunk.ChunkStatus.FULL,false)!=null){
+                                loaded++;var stamp=coverage.column(x,z,mc.level.getMinSection(),mc.level.getMaxSection());if(stamp.level()!=0){insufficient++;gaps.add(x+","+z+":"+stamp);}
+                            }
+                            details.addProperty("actual_loaded",loaded);details.addProperty("loaded_insufficient",insufficient);details.add("loaded_gaps",gaps);ack(id,"ok",details);
+                        }
+                        else if(command.equals("missing-version-check")){
+                            MissingVersionCheck.run().whenComplete((details,error)->{
+                                try{if(error!=null){details=state();details.addProperty("error",error.toString());}ack(id,error==null?"ok":"error",details);}
+                                catch(IOException ex){throw new UncheckedIOException(ex);}
+                            });
+                        }
                         else if(command.equals("request-check")){
                             RequestCompletionCheck.run().whenComplete((unused,error)->{
                                 try{var details=state();if(error!=null)details.addProperty("error",error.toString());ack(id,error==null?"ok":"error",details);}
@@ -358,7 +373,7 @@ public final class LodClientBenchmark {
                         else if(command.equals("screenshot")){capture=request;}
                         else if(command.startsWith("settings-")){try{SettingsClientCheck.command(request);}catch(ReflectiveOperationException ex){throw new IllegalStateException(ex);}}
                         else throw new IllegalArgumentException("Unknown acceptance command "+command);
-                        if(!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance")&&!command.equals("worker-allocation-check"))ack(id,"ok",state());
+                        if(!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("missing-version-check")&&!command.equals("loaded-audit")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance")&&!command.equals("worker-allocation-check"))ack(id,"ok",state());
                     }catch(RuntimeException ex){com.mojang.logging.LogUtils.getLogger().error("Client acceptance command failed: "+id,ex);var details=state();details.addProperty("error",ex.toString());ack(id,"error",details);}
                 }
             }

@@ -227,7 +227,7 @@ public final class RemoteServer {
         final LinkedHashMap<Long,Ready> ready=new LinkedHashMap<>();
         boolean batching;List<Protocol.Member> encodingMembers;Set<Protocol.Member> encodingCancelled;long batchCredit,encodingBytes;int lastReadyAgedTick,lastSendAgedTick;
         final ByteBudget budget = new ByteBudget();
-        final Set<Long> vanilla=new HashSet<>();
+        final Map<Long,Long> vanilla=new HashMap<>();
         ResourceKey<Level> dimension; int epoch, radius, view, bandwidth, capacity, advertisedCapacity, active, cacheActive, generating;
         long bytes, cacheReadBytes, reserved, sent, requestTick=-1; int requestsThisTick,requestCredit;
         long payload,debugPayload,debugSent,debugAt;
@@ -283,10 +283,10 @@ public final class RemoteServer {
     private static void join(PlayerEvent.PlayerLoggedInEvent e) { if (instance!=null && e.getEntity() instanceof ServerPlayer p) instance.addPlayer(p); }
     private static void leave(PlayerEvent.PlayerLoggedOutEvent e) { if (instance!=null) instance.removePlayer(e.getEntity().getUUID()); }
     private static void dimension(PlayerEvent.PlayerChangedDimensionEvent e) {
-        if (instance!=null && e.getEntity() instanceof ServerPlayer p) { instance.removePlayer(p.getUUID()); instance.addPlayer(p); }
+        if (instance!=null && e.getEntity() instanceof ServerPlayer p) instance.addPlayer(p);
     }
     private static void respawn(PlayerEvent.PlayerRespawnEvent e) {
-        if (instance!=null && e.getEntity() instanceof ServerPlayer p) { instance.removePlayer(p.getUUID()); instance.addPlayer(p); }
+        if (instance!=null && e.getEntity() instanceof ServerPlayer p) instance.addPlayer(p);
     }
     private static void chunkLoaded(ChunkEvent.Load e) {
         if (instance!=null && e.getLevel() instanceof ServerLevel l && e.getChunk() instanceof LevelChunk c)
@@ -297,7 +297,12 @@ public final class RemoteServer {
         if(channels==null||!channels.getChannels().containsKey(Protocol.CHANNEL_ID))return;
         // Integrated owner's existing direct ingestion remains full precision, with no loopback transport.
         if (!server.isDedicatedServer() && server.isSingleplayerOwner(p.getGameProfile())) return;
-        players.computeIfAbsent(p.getUUID(),id->new Session(p)); if (world!=null) hello(p);
+        var previous=players.get(p.getUUID());
+        if(previous!=null){
+            if(previous.player==p&&previous.dimension==p.level().dimension())return;
+            removePlayer(p.getUUID());
+        }
+        players.put(p.getUUID(),new Session(p)); if (world!=null) hello(p);
     }
     private void hello(ServerPlayer p) {
         if(DebugLog.enabled())DebugLog.log("SERVER hello player={} world={} dimension={} bands={}",p.getUUID(),world,p.level().dimension().location(),DistantConfig.BANDS.get());
@@ -339,7 +344,7 @@ public final class RemoteServer {
         if(DebugLog.enabled()&&(newEpoch||DebugLog.verbose()))DebugLog.log("SERVER request player={} epoch={} radius={} view={} wants={} advertised_credit={} effective_credit={} bandwidth_kib={}",player.getUUID(),s.epoch,s.radius,s.view,r.wants().size(),r.capacity(),s.capacity,s.bandwidth);
         // A client may enable reception after vanilla chunks arrived, or rebuild its world on Hello.
         // Replay their revisions so it can ingest the already loaded chunks into the new LOD world.
-        if(newEpoch)for(long pos:s.vanilla)if(ChunkMap.isChunkInRange(ChunkPos.getX(pos),ChunkPos.getZ(pos),player.chunkPosition().x,player.chunkPosition().z,s.view))vanillaSent(player,ChunkPos.getX(pos),ChunkPos.getZ(pos));
+        if(newEpoch)for(var entry:s.vanilla.entrySet())if(ChunkMap.isChunkInRange(ChunkPos.getX(entry.getKey()),ChunkPos.getZ(entry.getKey()),player.chunkPosition().x,player.chunkPosition().z,s.view))Protocol.send(player,new Protocol.Dirty(s.dimension.location().toString(),ChunkPos.getX(entry.getKey()),ChunkPos.getZ(entry.getKey()),entry.getValue(),true));
         int pending=-1;
         for (var want:r.wants()) {
             ColumnCodec.bounded(want.level(),0,5);
@@ -352,7 +357,7 @@ public final class RemoteServer {
             if(want.requestId()!=0&&want.requestId()<=s.latestRequestId)continue;
             s.latestRequestId=Math.max(s.latestRequestId,want.requestId());
             if(!DistantConfig.SERVER_ENABLED.get()){s.blocked("disabled");reply(s,want,1,"disabled");continue;}
-            if(s.vanilla.contains(ChunkPos.asLong(want.x(),want.z()))&&ChunkMap.isChunkInRange(want.x(),want.z(),player.chunkPosition().x,player.chunkPosition().z,s.view)){reply(s,want,2,"vanilla");continue;}
+            if(s.vanilla.containsKey(ChunkPos.asLong(want.x(),want.z()))&&ChunkMap.isChunkInRange(want.x(),want.z(),player.chunkPosition().x,player.chunkPosition().z,s.view)){reply(s,want,2,"vanilla");continue;}
             if(pending<0){pending=0;for(Work active:work.values())if(active.backgroundKind==0||!active.demands.isEmpty())pending++;
                 for(Session other:players.values())pending+=other.pending.size();}
             boolean queued=s.pending.containsKey(pos);
@@ -396,16 +401,36 @@ public final class RemoteServer {
     }
     public static void vanillaSent(ServerPlayer player,int x,int z) {
         RemoteServer self=instance; if (self==null) return;
-        // Initial chunk packets can precede Forge's PlayerLoggedInEvent.
-        if(!self.players.containsKey(player.getUUID()))self.addPlayer(player);
+        // Initial packets can precede login, dimension and respawn events.
+        // Establish the matching Hello before publishing their revisions.
+        var current=self.players.get(player.getUUID());
+        if(current==null||current.player!=player||current.dimension!=player.level().dimension())self.addPlayer(player);
         if(!self.players.containsKey(player.getUUID()))return;
         Key key=new Key(player.level().dimension(),x,z);
         // A vanilla revision must outlive the loaded chunk; otherwise pruning revives an older cache.
         long version=self.versions.computeIfAbsent(key,k -> {long revision=self.sequence.incrementAndGet();self.dirty.put(k,revision);return revision;});
-        self.players.get(player.getUUID()).vanilla.add(key.pos());
+        self.players.get(player.getUUID()).vanilla.put(key.pos(),version);
         if(!self.exclusiveImport()&&!self.importStorageFailed)Protocol.send(player,new Protocol.Dirty(key.dimension.location().toString(),x,z,version,true));
     }
     public static void lightDirty(ServerLevel level,int x,int z){var s=instance;if(s!=null&&!s.stopping)s.lightChanges.add(new Key(level.dimension(),x,z));}
+    public static void revision(ServerPlayer player,Protocol.RevisionRequest request){
+        var self=instance;if(self==null||self.stopping||self.exclusiveImport()||self.importStorageFailed)return;
+        var s=self.players.get(player.getUUID());
+        if(s==null||s.player!=player||s.dimension!=player.level().dimension()||s.epoch!=request.epoch())return;
+        long position=ChunkPos.asLong(request.x(),request.z());
+        var source=player.serverLevel().getChunkSource();
+        long version=s.vanilla.getOrDefault(position,0L);
+        if(version==0&&source.chunkMap.getPlayers(new ChunkPos(request.x(),request.z()),false).contains(player)){
+            var chunk=source.getChunkNow(request.x(),request.z());
+            if(chunk!=null&&chunk.isLightCorrect()){
+                // Only a real vanilla transmission can certify the client's snapshot.
+                player.connection.send(new net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket(chunk,source.getLightEngine(),null,null));
+                version=s.vanilla.getOrDefault(position,0L);
+            }
+        }
+        if(DebugLog.verbose())DebugLog.log("SERVER revision player={} epoch={} x={} z={} request_id={} version={}",player.getUUID(),s.epoch,request.x(),request.z(),request.requestId(),version);
+        Protocol.send(player,new Protocol.RevisionReply(request.epoch(),request.x(),request.z(),request.requestId(),version));
+    }
     public static void chunkSaved(ServerLevel level,int x,int z){var s=instance;if(s!=null&&!s.stopping)s.savedUnloads.add(new Key(level.dimension(),x,z));}
     private void tick() {
         ticks++;
@@ -424,7 +449,7 @@ public final class RemoteServer {
             if(importStorageFailed&&exclusiveImport())processImport(maintenance);
             return;
         }
-        if(ticks%40==0)for(Session s:players.values())s.vanilla.removeIf(p->!ChunkMap.isChunkInRange(ChunkPos.getX(p),ChunkPos.getZ(p),s.player.chunkPosition().x,s.player.chunkPosition().z,server.getPlayerList().getViewDistance()));
+        if(ticks%40==0)for(Session s:players.values())s.vanilla.keySet().removeIf(p->!ChunkMap.isChunkInRange(ChunkPos.getX(p),ChunkPos.getZ(p),s.player.chunkPosition().x,s.player.chunkPosition().z,server.getPlayerList().getViewDistance()));
         if(ticks==1 || ticks%40==0) for(Session s:players.values()) if(s.radius==0) hello(s.player);
         var limits=DistantConfig.serverLimits();
         if(workers.getCorePoolSize()!=limits.threads()) {

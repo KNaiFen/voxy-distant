@@ -60,6 +60,35 @@ public final class RequestCompletionCheck {
         mc.player.setPos(0,180,0);
         long version=1_000_000;
         var chain=CompletableFuture.completedFuture(null).thenRun(()->packet(epoch,1,column(mc,4,0,version,2),false));
+        chain=chain.thenRunAsync(()->{
+            try{
+                var validate=RemoteClient.class.getDeclaredMethod("validateColumn",type,LodColumn.class,int.class,int.class,long.class,int.class,long.class,long.class);validate.setAccessible(true);
+                try{validate.invoke(null,session,column(mc,4,0,version,2),5,0,version,2,999L,998L);throw new AssertionError("current metadata mismatch must fail");}
+                catch(InvocationTargetException expected){String message=expected.getCause().getMessage();check(expected.getCause() instanceof IllegalArgumentException&&message.contains("expected=[x=5")&&message.contains("actual=[x=4")&&message.contains("transfer=999")&&message.contains("request_id=998")&&message.contains("dimension="+hello.dimension()),"metadata error must carry actual and expected identity");}
+                System.out.println("DISTANT_METADATA_DIAGNOSTIC_PASS: current mismatch fails with dimension, epoch, request, transfer and expected/actual fields");
+            }catch(ReflectiveOperationException e){throw new CompletionException(e);}
+        },worker);
+        chain=chain.thenRunAsync(()->{
+            try{
+                Object revision=pendingConstructor.newInstance(System.nanoTime(),0,2,990L);field(pendingType,"revision").setBoolean(revision,true);
+                long unloaded=ChunkPos.asLong(55,0);pending.put(0L,revision);versions.remove(0L);
+                RemoteClient.revision(new Protocol.RevisionReply(epoch-1,0,0,989L,version));
+                RemoteClient.revision(new Protocol.RevisionReply(epoch,0,0,989L,version));
+                check(!versions.containsKey(0L)&&pending.get(0L)==revision,"stale epoch and request ID cannot confirm a revision");
+                pending.remove(0L);pending.put(unloaded,revision);versions.remove(unloaded);
+                RemoteClient.revision(new Protocol.RevisionReply(epoch,55,0,990L,version));
+                check(!versions.containsKey(unloaded),"revision received after vanilla unload cannot certify a snapshot");
+            }catch(ReflectiveOperationException e){throw new CompletionException(e);}
+        },mc).thenRunAsync(()->{},worker).thenRunAsync(()->{
+            try{
+                long unloaded=ChunkPos.asLong(55,0);
+                Object timeout=pendingConstructor.newInstance(System.nanoTime()-TimeUnit.SECONDS.toNanos(31),0,2,991L);field(pendingType,"revision").setBoolean(timeout,true);field(pendingType,"sent").setBoolean(timeout,true);pending.put(unloaded,timeout);
+                var expire=RemoteClient.class.getDeclaredMethod("expireRequests",type,long.class);expire.setAccessible(true);var cancels=(List<?>)expire.invoke(null,session,System.nanoTime());
+                check(!pending.containsKey(unloaded)&&retries.scheduled(unloaded)&&!cancels.isEmpty(),"revision timeout releases its shared request window and schedules delayed retry");
+                retries.remove(unloaded);
+                System.out.println("DISTANT_REVISION_LIFECYCLE_PASS: stale epoch/request and unloaded vanilla replies never assign revisions");
+            }catch(ReflectiveOperationException e){throw new CompletionException(e);}
+        },worker);
         chain=chain.thenRunAsync(()->{},worker).thenRunAsync(()->{
             check(invalid.contains(p)&&checked.get(p)==2,"delayed single coarse response refines while stationary");invalid.clear();pending.put(p,original);
             packet(epoch,2,column(mc,4,0,version,2),true);

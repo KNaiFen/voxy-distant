@@ -26,7 +26,7 @@ public final class Protocol {
     }
     public static final ResourceLocation CHANNEL_ID = new ResourceLocation("voxy_distant", "lod");
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(CHANNEL_ID,
-            () -> "18", NetworkRegistry.acceptMissingOr("18"), NetworkRegistry.acceptMissingOr("18"));
+            () -> "19", NetworkRegistry.acceptMissingOr("19"), NetworkRegistry.acceptMissingOr("19"));
     public record Hello(String world,String dimension, int radius, int minY, int maxY, List<String> bands) {}
     public record Maintenance(boolean paused) {}
     public record Want(int x, int z, long version, int level, long requestId,int desired) {
@@ -54,6 +54,8 @@ public final class Protocol {
     public record Receipt(int epoch, long transfer) {}
     public record Abort(int epoch,long transfer) {}
     public record Dirty(String dimension,int x, int z, long version, boolean vanilla) {}
+    public record RevisionRequest(int epoch,int x,int z,long requestId) {}
+    public record RevisionReply(int epoch,int x,int z,long requestId,long version) {}
     public record ConfigRequest(long id,boolean save,long revision,List<String> values) {}
     public record ConfigResult(long id,long revision,boolean success,String message,List<String> values) {}
     public record CacheStatsRequest() {}
@@ -63,6 +65,8 @@ public final class Protocol {
     public record RegionCancel(int epoch,List<Long> ids) {}
 
     public static void register() {
+        CHANNEL.registerMessage(16,RevisionRequest.class,(m,b)->{b.writeInt(m.epoch);b.writeInt(m.x);b.writeInt(m.z);b.writeLong(m.requestId);},b->new RevisionRequest(b.readInt(),b.readInt(),b.readInt(),b.readLong()),(m,c)->{var ctx=c.get();ctx.enqueueWork(()->RemoteServer.revision(ctx.getSender(),m));ctx.setPacketHandled(true);},Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(17,RevisionReply.class,(m,b)->{b.writeInt(m.epoch);b.writeInt(m.x);b.writeInt(m.z);b.writeLong(m.requestId);b.writeLong(m.version);},b->new RevisionReply(b.readInt(),b.readInt(),b.readInt(),b.readLong(),b.readLong()),(m,c)->client(c,()->RemoteClient.revision(m)),Optional.of(NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(15,RegionCancel.class,(m,b)->{b.writeInt(m.epoch);b.writeVarInt(m.ids.size());m.ids.forEach(b::writeLong);},b->{int epoch=b.readInt(),count=ColumnCodec.bounded(b.readVarInt(),0,MAX_REGION_QUERIES);var ids=new ArrayList<Long>();for(int i=0;i<count;i++)ids.add(b.readLong());return new RegionCancel(epoch,List.copyOf(ids));},(m,c)->{var ctx=c.get();ctx.enqueueWork(()->RemoteServer.regionCancel(ctx.getSender(),m));ctx.setPacketHandled(true);},Optional.of(NetworkDirection.PLAY_TO_SERVER));
         CHANNEL.registerMessage(13,RegionQuery.class,(m,b)->{b.writeInt(m.epoch);b.writeLong(m.id);b.writeInt(m.x);b.writeInt(m.z);},
                 b->new RegionQuery(b.readInt(),b.readLong(),b.readInt(),b.readInt()),(m,c)->{var ctx=c.get();ctx.enqueueWork(()->RemoteServer.regionQuery(ctx.getSender(),m));ctx.setPacketHandled(true);},Optional.of(NetworkDirection.PLAY_TO_SERVER));

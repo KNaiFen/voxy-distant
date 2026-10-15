@@ -25,6 +25,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class LodBenchmark {
     public static final Path OUTPUT=Path.of(System.getProperty("voxyDistant.benchmarkOutput"));
     public LodBenchmark() {
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-smoke-forget-vanilla").executes(context->{
+            var player=context.getSource().getServer().getPlayerList().getPlayerByName("LodBench");
+            if(player==null)throw new IllegalStateException("missing smoke player");
+            try{
+                var instance=dev.voxydistant.server.RemoteServer.class.getDeclaredField("instance");instance.setAccessible(true);Object service=instance.get(null);
+                var sessions=service.getClass().getDeclaredField("players");sessions.setAccessible(true);Object session=((Map<?,?>)sessions.get(service)).get(player.getUUID());
+                var vanilla=session.getClass().getDeclaredField("vanilla");vanilla.setAccessible(true);((Map<?,?>)vanilla.get(session)).remove(player.chunkPosition().toLong());
+                System.out.println("DISTANT_FORGOT_VANILLA "+player.chunkPosition());return 1;
+            }catch(ReflectiveOperationException ex){throw new IllegalStateException(ex);}
+        })));
         if(System.getProperty("voxyDistant.importCodecCheck")!=null){new ImportCodecCheck();return;}
         if(System.getProperty("voxyDistant.verifyCache")!=null){new CorpusVerify();return;}
         if(System.getProperty("voxyDistant.benchmarkRegion")!=null) {
