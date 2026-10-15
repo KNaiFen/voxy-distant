@@ -49,14 +49,18 @@ public final class LodClientBenchmark {
     private final int snapshotColumnsPerTick=Integer.getInteger("voxyDistant.snapshotColumnsPerTick",0);
     private int snapshotColumn;
     private me.cortex.voxy.common.world.service.SectionSavingService voxySaving;
+    private final java.lang.reflect.Field savingField,storageSaveCount;
     private final PrintWriter importSamples;
-    public LodClientBenchmark()throws IOException {
+    public LodClientBenchmark()throws IOException,ReflectiveOperationException {
+        savingField=me.cortex.voxy.commonImpl.VoxyInstance.class.getDeclaredField("savingService");
+        storageSaveCount=me.cortex.voxy.common.world.remote.RemoteLodDiagnostics.Metric.class.getDeclaredField("count");
+        savingField.setAccessible(true);storageSaveCount.setAccessible(true);
         importSamples=new PrintWriter(Files.newBufferedWriter(LodBenchmark.OUTPUT.resolve("voxy-import.csv")));
         importSamples.println("epoch_ms,time_ns,running,completed,total,estimated,backlog,service_jobs,saving_jobs,native_buffer_bytes");
         frames=new PrintWriter(Files.newBufferedWriter(LodBenchmark.OUTPUT.resolve("frames.csv")));
         frames.println("time_ns,frame_ns,in_world,render_ns");
         samples=new PrintWriter(Files.newBufferedWriter(LodBenchmark.OUTPUT.resolve("client-samples.csv")));
-        samples.println("time_ns,incoming_tcp_payload,outgoing_tcp_payload,heap_bytes,process_cpu_ns,applied,received,memory,pending,queue,active,scanning,invalid,mesh_queue,geometry_bytes,geometry_sections,receive_limit,snapshot_limit,advertised_credit,full_retry,retries,status,request_state");
+        samples.println("time_ns,incoming_tcp_payload,outgoing_tcp_payload,heap_bytes,process_cpu_ns,applied,received,memory,pending,queue,active,scanning,invalid,mesh_queue,geometry_bytes,geometry_sections,receive_limit,snapshot_limit,advertised_credit,full_retry,retries,status,request_state,saving_jobs,storage_saves");
         threads=new PrintWriter(Files.newBufferedWriter(LodBenchmark.OUTPUT.resolve("threads.csv")));
         threads.println("time_ns,id,name,cpu_ns");
         MinecraftForge.EVENT_BUS.addListener(this::frame);
@@ -420,7 +424,9 @@ public final class LodClientBenchmark {
                         voxySaving.getTaskCount(),me.cortex.voxy.common.util.MemoryBuffer.getTotalSize());
                 importSamples.flush();
             }
-            samples.printf(Locale.ROOT,"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s%n",now,incoming.get(),outgoing.get(),ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed(),os.getProcessCpuTime(),applied,received,memory,pending,queue,active,scanning,invalid,meshQueue,geometryBytes,geometrySections,receiveLimit,snapshotLimit,credit,fullRetry,retries,RemoteClient.status(),session==null?"":LodMetrics.field(session,"requestState"));
+            var instance=me.cortex.voxy.commonImpl.VoxyCommon.getInstance();int savingJobs=instance==null?0:((me.cortex.voxy.common.world.service.SectionSavingService)savingField.get(instance)).getTaskCount();
+            long storageSaves=((java.util.concurrent.atomic.LongAdder)storageSaveCount.get(me.cortex.voxy.common.world.remote.RemoteLodDiagnostics.Metric.CLIENT_STORAGE_SAVE)).sum();
+            samples.printf(Locale.ROOT,"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s,%s,%d,%d%n",now,incoming.get(),outgoing.get(),ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed(),os.getProcessCpuTime(),applied,received,memory,pending,queue,active,scanning,invalid,meshQueue,geometryBytes,geometrySections,receiveLimit,snapshotLimit,credit,fullRetry,retries,RemoteClient.status(),session==null?"":LodMetrics.field(session,"requestState"),savingJobs,storageSaves);
             var bean=ManagementFactory.getThreadMXBean();for(var info:bean.dumpAllThreads(false,false))threads.printf(Locale.ROOT,"%d,%d,%s,%d%n",now,info.getThreadId(),info.getThreadName(),bean.getThreadCpuTime(info.getThreadId()));
             frames.flush();samples.flush();threads.flush();LodMetrics.flush();
         }catch(IOException|ReflectiveOperationException ex){throw new IllegalStateException(ex);}

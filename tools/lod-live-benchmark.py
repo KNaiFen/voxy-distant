@@ -47,6 +47,7 @@ parser.add_argument('--retain-run-games', action='store_true', help='Keep this r
 parser.add_argument('--receive-memory', type=int, default=128, choices=[32, 64, 128, 256], help='Client receive budget in MiB')
 parser.add_argument('--receive-duty', type=float, default=1.0, help='Client ordered processing duty cycle, 0.05..1')
 parser.add_argument('--snapshot-columns-per-tick', type=int, default=0, help='Repeat vanilla column capture notifications until 70000 applied columns to reproduce snapshot contention')
+parser.add_argument('--fixed-world', action='store_true', help='Disable random ticks and mob spawning in the isolated server copy for a fixed-input acceptance run')
 parser.add_argument('--player-send-memory', type=int, default=32, help='Server per-player send queue in MiB; also caps advertised credit at four times this value')
 parser.add_argument('--player-concurrency', type=int, help='Override server per-player cache/generation concurrency, 1..64')
 parser.add_argument('--server-requests-per-tick', type=int, default=256, help='Server per-player request admission limit, 1..4096')
@@ -696,6 +697,8 @@ meshDetails = {str(options.verbose).lower()}
                 if not debug_ack['debug_overlay']:
                     raise AssertionError(f'{name}: F3 overlay was not enabled')
             command(server, 'gamemode spectator LodBench\ntp LodBench 0 180 0 0 15\ntime set noon\ngamerule doDaylightCycle false\nweather clear\ngamerule doWeatherCycle false')
+            if options.fixed_world:
+                command(server, 'gamerule randomTickSpeed 0\ngamerule doMobSpawning false')
             time.sleep(2 if options.capture_check else 20)
             captures.append(client_command(client, run / 'client', 'screenshot'))
             if options.reconnect_check:
@@ -854,6 +857,7 @@ meshDetails = {str(options.verbose).lower()}
             last_progress = 0
             settled = None
             previous_applied = 0
+            previous_saves = None
             last_capture = time.monotonic()
             memory_samples = (run / 'process-memory.csv').open('w', newline='', encoding='utf-8')
             memory_writer = csv.writer(memory_samples)
@@ -885,7 +889,12 @@ meshDetails = {str(options.verbose).lower()}
                         print(name, 'applied', applied, 'pending', pending, 'queue', queued, flush=True)
                         last_progress = time.monotonic()
                     idle = (pending == queued == active == int(row['full_retry']) == int(row['memory']) == int(row['retries']) == 0
+                            and int(row['saving_jobs']) == int(row['mesh_queue']) == 0
                             and row['scanning'] == 'false' and int(row['invalid']) == 0 and (applied > 0 or options.client_cache or (client_dir/'.voxy').is_dir()))
+                    storage_saves = int(row['storage_saves'])
+                    if storage_saves != previous_saves:
+                        settled = None
+                    previous_saves = storage_saves
                     if idle:
                         settled = settled or time.monotonic()
                         if time.monotonic() - settled >= 5:

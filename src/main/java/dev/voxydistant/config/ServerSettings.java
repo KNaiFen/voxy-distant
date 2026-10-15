@@ -36,7 +36,7 @@ public final class ServerSettings {
             if (value == IMPORT_THREADS) return "0 自动：逻辑处理器数减 2，限制 1～32；显式 1～256，独占导入线程";
             if (value == IMPORT_MEMORY) return "0 自动：最大堆的 1/8，限制 64～1024 MiB；显式 64～4096 MiB，仅 NBT/快照预算";
             if (value == PLAYER_KBPS) return "0 自动：不加每人固定上限；仍受全服上传及客户端下载上限约束";
-            if (value == PLAYER_REQUESTS_PER_TICK) return "每玩家每 tick 最多接收的列请求；调高会增加请求处理和后续缓存读取/生成负载，超额请求会重试";
+            if (value == PLAYER_REQUESTS_PER_TICK) return "每玩家每 tick 补充的请求额度；可结转一个 tick 的未用额度，超额重试；调高会增加请求处理和缓存读取/生成负载";
             if (value == LIGHT_CHANGES_PER_TICK) return "每 tick 最多处理的光照变化列；调高可更快标记远景缓存失效，但增加服务端主线程开销";
             if (value == DIRTY_COLUMNS_PER_FLUSH) return "每次失效通知最多处理的脏列；调高可更快通知客户端，但增加服务端主线程和数据库写入负载";
             if (value == MISSING_CHECKS_PER_FLUSH) return "每次最多检查的缺失列；调高可更快发现后台工作，但增加服务端主线程和数据库工作量";

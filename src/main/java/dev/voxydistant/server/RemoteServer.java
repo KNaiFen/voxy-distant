@@ -229,7 +229,7 @@ public final class RemoteServer {
         final ByteBudget budget = new ByteBudget();
         final Set<Long> vanilla=new HashSet<>();
         ResourceKey<Level> dimension; int epoch, radius, view, bandwidth, capacity, advertisedCapacity, active, cacheActive, generating;
-        long bytes, cacheReadBytes, reserved, sent, requestTick; int requestsThisTick;
+        long bytes, cacheReadBytes, reserved, sent, requestTick=-1; int requestsThisTick,requestCredit;
         long payload,debugPayload,debugSent,debugAt;
         final long[] replies=new long[4];
         final Map<String,Integer> replyReasons=new LinkedHashMap<>();
@@ -328,8 +328,14 @@ public final class RemoteServer {
         s.shape=r.shape();
         s.bandwidth=r.bandwidth();s.advertisedCapacity=r.capacity();s.capacity=creditLimit(s);
         cancel(s,r.cancels());
-        if (s.requestTick!=ticks) { s.requestTick=ticks; s.requestsThisTick=0; }
         int requestLimit=DistantConfig.PLAYER_REQUESTS_PER_TICK.get();
+        // Client and server tick boundaries need not align. Carry at most one
+        // unused tick forward, keeping the configured sustained admission rate.
+        if(s.requestTick!=ticks){
+            s.requestCredit=s.requestTick<0?requestLimit:(int)Math.min(2L*requestLimit,s.requestCredit+(ticks-s.requestTick)*requestLimit);
+            s.requestTick=ticks;s.requestsThisTick=0;
+        }
+        s.requestCredit=Math.min(s.requestCredit,2*requestLimit);
         if(DebugLog.enabled()&&(newEpoch||DebugLog.verbose()))DebugLog.log("SERVER request player={} epoch={} radius={} view={} wants={} advertised_credit={} effective_credit={} bandwidth_kib={}",player.getUUID(),s.epoch,s.radius,s.view,r.wants().size(),r.capacity(),s.capacity,s.bandwidth);
         // A client may enable reception after vanilla chunks arrived, or rebuild its world on Hello.
         // Replay their revisions so it can ingest the already loaded chunks into the new LOD world.
@@ -339,8 +345,8 @@ public final class RemoteServer {
             ColumnCodec.bounded(want.level(),0,5);
             ColumnCodec.bounded(want.desired(),0,4);
             if(DebugLog.verbose())DebugLog.log("SERVER want player={} epoch={} x={} z={} request_id={} version={} level={}",player.getUUID(),s.epoch,want.x(),want.z(),want.requestId(),want.version(),want.level());
-            if(s.requestsThisTick>=requestLimit){s.blocked("request_rate");reply(s,want,1,"request_rate");continue;}
-            s.requestsThisTick++;
+            if(s.requestCredit==0){s.blocked("request_rate");reply(s,want,1,"request_rate");continue;}
+            s.requestCredit--;s.requestsThisTick++;
             long pos=ChunkPos.asLong(want.x(),want.z());
             // Client request IDs rise across the epoch; keep the watermark after a coordinate is released.
             if(want.requestId()!=0&&want.requestId()<=s.latestRequestId)continue;

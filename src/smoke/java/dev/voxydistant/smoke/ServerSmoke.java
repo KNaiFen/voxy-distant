@@ -362,7 +362,7 @@ public final class ServerSmoke {
     @SuppressWarnings("unchecked") private void requestWindowCheck(Object service)throws ReflectiveOperationException{
         var sessions=(Map<UUID,Object>)field(service,"players");var type=Class.forName("dev.voxydistant.server.RemoteServer$Session");var ctor=type.getDeclaredConstructor(ServerPlayer.class);ctor.setAccessible(true);
         var accept=RemoteServer.class.getDeclaredMethod("accept",ServerPlayer.class,Protocol.Requests.class);accept.setAccessible(true);
-        var requestTick=type.getDeclaredField("requestTick");requestTick.setAccessible(true);
+        var serverTicks=service.getClass().getDeclaredField("ticks");serverTicks.setAccessible(true);int savedTicks=serverTicks.getInt(service);
         for(int i=0;i<8;i++){
             Peer p=new Peer(10+i);Object session=ctor.newInstance(p.player);sessions.put(p.player.getUUID(),session);
             var scan=new dev.voxydistant.generation.NearbyChunks(64,2);var wants=new ArrayList<Protocol.Want>();
@@ -373,10 +373,10 @@ public final class ServerSmoke {
             var pending=(Map<?,?>)field(session,"pending");pending.clear();
             accept.invoke(service,p.player,new Protocol.Requests(1,96,2,0,120<<20,List.of(wants.get(256))));
             check(p.retries==1&&pending.isEmpty(),"257th request returns retry even when the pending queue is empty");
-            requestTick.setLong(session,-1);
+            serverTicks.setInt(service,serverTicks.getInt(service)+1);
             for(int batch=0;batch<4;batch++)accept.invoke(service,p.player,new Protocol.Requests(1,96,2,0,120<<20,List.copyOf(wants.subList(batch*64,(batch+1)*64))));
             check(p.retries==1&&pending.size()==256,"next tick restores request allowance");
-            requestTick.setLong(session,-1);
+            serverTicks.setInt(service,serverTicks.getInt(service)+1);
             accept.invoke(service,p.player,new Protocol.Requests(1,96,2,0,120<<20,List.of(wants.get(256))));
             check(p.retries==2&&pending.size()==256,"per-player queue rejects overflow on a fresh tick");
             if(i==4)check(sessions.size()==7,"five 256-column pending windows coexist");
@@ -389,7 +389,23 @@ public final class ServerSmoke {
         accept.invoke(service,overflow.player,request);
         check(overflow.retries==1&&((Map<?,?>)field(extra,"pending")).size()==1,"global queue accepts a request after one slot is released");
         for(int i=0;i<9;i++)sessions.remove(new UUID(0,11+i));
-        System.out.println("DISTANT_REQUEST_WINDOW_PASS: five sessions queue 1280 columns; eight fill global 2048; 120 MiB credit each; 64-column messages; 256 per tick; tick/player/global overflow retry and capacity recovery");
+        Peer burst=new Peer(29);Object burstSession=ctor.newInstance(burst.player);sessions.put(burst.player.getUUID(),burstSession);
+        var credit=type.getDeclaredField("requestCredit");credit.setAccessible(true);
+        int now=serverTicks.getInt(service);
+        accept.invoke(service,burst.player,new Protocol.Requests(1,96,2,0,120<<20,List.of()));
+        check(credit.getInt(burstSession)==256,"new session starts with one tick of request credit");
+        serverTicks.setInt(service,now+100);accept.invoke(service,burst.player,new Protocol.Requests(1,96,2,0,120<<20,List.of()));
+        check(credit.getInt(burstSession)==512,"idle request credit is capped at two ticks");
+        var scan=new dev.voxydistant.generation.NearbyChunks(64,2);var wants=new ArrayList<Protocol.Want>();for(int i=0;i<513;i++){var pos=scan.next();wants.add(new Protocol.Want(pos.x(),pos.z(),0,5));}
+        var burstPending=(Map<?,?>)field(burstSession,"pending");
+        for(int batch=0;batch<8;batch++){burstPending.clear();accept.invoke(service,burst.player,new Protocol.Requests(1,96,2,0,120<<20,List.copyOf(wants.subList(batch*64,(batch+1)*64))));}
+        burstPending.clear();accept.invoke(service,burst.player,new Protocol.Requests(1,96,2,0,120<<20,List.of(wants.get(512))));
+        check(burst.retries==1&&burstPending.isEmpty()&&credit.getInt(burstSession)==0,"burst consumes at most two ticks of credit");
+        accept.invoke(service,burst.player,new Protocol.Requests(2,96,2,0,120<<20,List.of(wants.get(512))));
+        check(burst.retries==2&&credit.getInt(burstSession)==0,"epoch switch cannot refill request credit");
+        serverTicks.setInt(service,now+101);accept.invoke(service,burst.player,new Protocol.Requests(2,96,2,0,120<<20,List.copyOf(wants.subList(0,64))));
+        check(credit.getInt(burstSession)==192,"one real tick restores only one tick of credit");sessions.remove(burst.player.getUUID());serverTicks.setInt(service,savedTicks);
+        System.out.println("DISTANT_REQUEST_WINDOW_PASS: five sessions queue 1280 columns; eight fill global 2048; 120 MiB credit each; 64-column messages; 256 refill/tick and 512 burst; tick/player/global overflow retry and capacity recovery");
     }
     @SuppressWarnings("unchecked") private boolean batchCheck(Object service)throws ReflectiveOperationException{
         var sessions=(Map<UUID,Object>)field(service,"players");

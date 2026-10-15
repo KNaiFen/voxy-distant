@@ -17,6 +17,7 @@ public final class CoarseLodReceiver {
     public static final class Batch {
         private final me.cortex.voxy.common.world.remote.RemoteLodWorld.Batch nativeBatch;
         public Batch(WorldEngine world){nativeBatch=new me.cortex.voxy.common.world.remote.RemoteLodWorld.Batch(world);}
+        public void publish(){nativeBatch.publish();nativeBatch.flushIfFull();}
         public void finish(){nativeBatch.finish();}
     }
     public static void receive(WorldEngine world,LodColumn column,RegistryAccess registries) {

@@ -279,7 +279,16 @@ public final class RequestCompletionCheck {
         },mc);
         chain=chain.thenCompose(unused->{
             var locked=new CompletableFuture<Void>();var release=new java.util.concurrent.CountDownLatch(1);
+            var retained=new java.util.concurrent.atomic.AtomicReference<Map<?,?>>();
+            var owned=new java.util.concurrent.atomic.AtomicReference<me.cortex.voxy.common.world.WorldSection>();
             worker.execute(()->{synchronized(VoxyBridge.coverage(engine)){
+                try{
+                    var wrapper=field(type,"saves").get(session);var nativeBatch=(me.cortex.voxy.common.world.remote.RemoteLodWorld.Batch)field(wrapper.getClass(),"nativeBatch").get(wrapper);
+                    var source=me.cortex.voxy.common.voxelization.VoxelizedSection.createEmpty();source.setPosition(512,0,512);Arrays.fill(source.section,me.cortex.voxy.common.world.other.Mapper.composeMappingId((byte)15,1,0));
+                    var coverage=VoxyBridge.coverage(engine);coverage.restrict(512,512,0,1,version+100);coverage.meshBegin(512,512,0,1);me.cortex.voxy.common.world.remote.RemoteLodWorld.insertSparse(engine,source,2,version+100,false,nativeBatch);nativeBatch.publish();coverage.meshEnd(engine,512,512,0,1);
+                    retained.set((Map<?,?>)field(nativeBatch.getClass(),"pending").get(nativeBatch));check(!retained.get().isEmpty(),"close fixture must retain unsaved nodes");
+                    owned.set(engine.acquire(2,64,0,64));
+                }catch(ReflectiveOperationException e){throw new CompletionException(e);}
                 locked.complete(null);
                 try{check(release.await(5,java.util.concurrent.TimeUnit.SECONDS),"main-thread hooks must not wait for coverage worker");}
                 catch(InterruptedException e){Thread.currentThread().interrupt();throw new CompletionException(e);}
@@ -293,7 +302,12 @@ public final class RequestCompletionCheck {
                     check(elapsed<50_000_000L,"tick, status, hooks and close must not wait for background coverage lock: "+elapsed);
                     System.out.println("DISTANT_ASYNC_MAIN_PASS: background coverage locked, main hooks elapsed_us="+(elapsed/1000));
                 }catch(IllegalAccessException e){throw new CompletionException(e);}finally{release.countDown();}
-            },mc);
+            },mc).thenRunAsync(()->{
+                try{check(worker.awaitTermination(10,TimeUnit.SECONDS),"closed receive worker did not terminate");check(retained.get().isEmpty(),"close dropped retained writeback instead of flushing");long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);while(owned.get().getRefCount()>1&&System.nanoTime()<deadline)Thread.sleep(1);check(owned.get().getRefCount()==1&&owned.get().isStored(),"close did not persist/release retained section");}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new CompletionException(e);}
+                finally{owned.get().release();}
+                System.out.println("DISTANT_CLOSE_WRITEBACK_PASS: close flushes a nonempty batch after an active coverage-locked write and releases references");
+            });
         });
         return chain.whenCompleteAsync((unused,error)->{
             try{sessionField.set(null,null);paused.setBoolean(null,oldPaused);field(type,"closed").setBoolean(session,true);}

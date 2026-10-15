@@ -89,6 +89,7 @@ public final class RemoteClient {
     }
     private static final class Session {
         final WorldEngine engine;final net.minecraft.client.multiplayer.ClientLevel level;final Protocol.Hello hello;final net.minecraft.core.RegistryAccess registries;
+        final CoarseLodReceiver.Batch saves;
         final ThreadPoolExecutor worker=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(512),r->{var t=new Thread(r,"Voxy Distant receive");t.setDaemon(true);t.setPriority(Thread.MIN_PRIORITY);return t;},(task,executor)->{
             if(executor.isShutdown())throw new RejectedExecutionException("LOD receive worker is shut down");
             // Preserve the single apply lane and its ordering when a burst fills the bounded queue.
@@ -141,7 +142,7 @@ public final class RemoteClient {
         long debugReceived,debugApplied,debugTicks;
         final Map<String,Integer> requestStates=new LinkedHashMap<>();
         final Map<String,Integer> requestBlocks=new LinkedHashMap<>(),retryReasons=new LinkedHashMap<>();
-        Session(WorldEngine engine,net.minecraft.client.multiplayer.ClientLevel level,Protocol.Hello hello){this.engine=engine;this.level=level;this.hello=hello;registries=level.registryAccess();bands=DistanceBands.parse(hello.bands());discovery=new RegionDiscovery(bands);}
+        Session(WorldEngine engine,net.minecraft.client.multiplayer.ClientLevel level,Protocol.Hello hello){this.engine=engine;this.level=level;this.hello=hello;saves=new CoarseLodReceiver.Batch(engine);registries=level.registryAccess();bands=DistanceBands.parse(hello.bands());discovery=new RegionDiscovery(bands);}
         // Start the single ordered lane before offering, without waiting for queue space.
         boolean offer(Runnable task){worker.prestartCoreThread();return !worker.isShutdown()&&worker.getQueue().offer(task);}
         void receive(Runnable task){
@@ -201,6 +202,7 @@ public final class RemoteClient {
         }))s.tickQueued.set(false);
     }
     private static void tick(Session s,Frame input){
+        s.saves.finish();
         s.input=input;s.ticks++;
         for(long p:s.vanillaDirty)if(s.vanillaDirty.remove(p))dirty(s,new Protocol.Dirty(s.hello.dimension(),ChunkPos.getX(p),ChunkPos.getZ(p),s.versions.getOrDefault(p,0L),true),p,0);
         for(long p:s.unloaded)if(s.unloaded.remove(p)){s.checked.remove(p);s.retries.remove(p);if(inRange(s,ChunkPos.getX(p),ChunkPos.getZ(p)))s.invalid.add(p);}
@@ -531,7 +533,7 @@ public final class RemoteClient {
                     long lock=System.nanoTime();
                     synchronized(coverage){
                         lockWait=System.nanoTime()-lock;DebugLog.end(CLIENT_COVERAGE_LOCK,DebugLog.enabled()?lock:0);
-                        if(session==s&&s.epoch==f.epoch()&&currentRequest(s,position,f.requestId())&&!s.loadedFull.contains(position)&&column.version()>=latest){long apply=DebugLog.start();int conflicts=coverage.conflicts(column.x(),column.z(),s.hello.minY(),s.hello.maxY(),column.version());if(conflicts>0){DebugLog.count(CLIENT_OLD_VERSION_REPLACED);if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);}CoarseLodReceiver.receive(s.engine,column,s.registries,true);complete.trace.apply+=DebugLog.end(CLIENT_APPLY,apply);s.applied++;complete.trace.applied++;}
+                        if(session==s&&s.epoch==f.epoch()&&currentRequest(s,position,f.requestId())&&!s.loadedFull.contains(position)&&column.version()>=latest){long apply=DebugLog.start();int conflicts=coverage.conflicts(column.x(),column.z(),s.hello.minY(),s.hello.maxY(),column.version());if(conflicts>0){DebugLog.count(CLIENT_OLD_VERSION_REPLACED);if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);}try{CoarseLodReceiver.receive(s.engine,column,s.registries,true,s.saves);}finally{s.saves.publish();}complete.trace.apply+=DebugLog.end(CLIENT_APPLY,apply);s.applied++;complete.trace.applied++;}
                     }
                     result="ok";
                     if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} payload_bytes={} raw_bytes={} reservation={} applied={}",s.epoch,f.transfer(),f.x(),f.z(),f.requestId(),f.level(),f.version(),latest,complete.bytes.length,f.rawLength(),complete.reservation,currentRequest(s,ChunkPos.asLong(f.x(),f.z()),f.requestId())&&column.version()>=latest);
@@ -616,7 +618,7 @@ public final class RemoteClient {
                     for(var m:members){if(buffer.remaining()<4||buffer.getInt()!=m.rawLength()||buffer.remaining()<m.rawLength())throw new IllegalArgumentException("Invalid batch column length");buffer.position(buffer.position()+m.rawLength());}
                     if(buffer.hasRemaining())throw new IllegalArgumentException("Trailing batch bytes");
                     buffer.position(4);complete.trace.decode+=DebugLog.end(CLIENT_DECODE,decode);
-                    var batch=new CoarseLodReceiver.Batch(s.engine);
+                    var batch=s.saves;
                     var coverage=VoxyBridge.coverage(s.engine);
                     long lock=System.nanoTime();
                     // Save workers snapshot the completed batch, so shared parent
@@ -633,7 +635,7 @@ public final class RemoteClient {
                             if(session==s&&s.epoch==f.epoch()&&currentRequest(s,p,m.requestId())&&!s.loadedFull.contains(p)&&column.version()>=latest){long apply=DebugLog.start();int conflicts=coverage.conflicts(column.x(),column.z(),s.hello.minY(),s.hello.maxY(),column.version());if(conflicts>0){DebugLog.count(CLIENT_OLD_VERSION_REPLACED);if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);}CoarseLodReceiver.receive(s.engine,column,s.registries,true,batch);complete.trace.apply+=DebugLog.end(CLIENT_APPLY,apply);s.applied++;complete.trace.applied++;}
                             if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} raw_bytes={} applied={}",f.epoch(),f.transfer(),m.x(),m.z(),m.requestId(),m.level(),m.version(),latest,m.rawLength(),currentRequest(s,p,m.requestId())&&column.version()>=latest);
                             completed(s,f.epoch(),p,m.requestId(),m.version(),"batch");
-                        }}finally{batch.finish();}
+                        }}finally{batch.publish();}
                     }
                     result="ok";
                 }catch(RuntimeException e){result="failed";if(DebugLog.enabled())DebugLog.log("CLIENT failed epoch={} transfer={} error={}",f.epoch(),f.transfer(),e.toString());failed(s,e);}
@@ -779,7 +781,7 @@ public final class RemoteClient {
         }
         s.releaseOnTermination=true;
         // Cleanup stays behind the current write; the game thread never waits for its monitor.
-        s.worker.getQueue().clear();s.offer(()->{for(var a:s.assemblies.values())s.memory.addAndGet(-a.reservation);s.assemblies.clear();for(var a:s.batchAssemblies.values())s.memory.addAndGet(-a.reservation);s.batchAssemblies.clear();s.discardedBatches.clear();});
+        s.worker.getQueue().clear();s.offer(()->{try{s.saves.finish();}finally{for(var a:s.assemblies.values())s.memory.addAndGet(-a.reservation);s.assemblies.clear();for(var a:s.batchAssemblies.values())s.memory.addAndGet(-a.reservation);s.batchAssemblies.clear();s.discardedBatches.clear();}});
         s.worker.shutdown();retired.add(s);
     }
     public static void shutdown(){close();try{for(Session s:retired)while(!s.worker.awaitTermination(1,TimeUnit.SECONDS)){}retired.clear();}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException(e);}}
