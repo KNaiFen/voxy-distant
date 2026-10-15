@@ -162,8 +162,8 @@ public final class RemoteClient {
         if(changed&&Minecraft.getInstance().level!=null){
             var renderer=(me.cortex.voxy.client.core.IGetVoxyRenderSystem)Minecraft.getInstance().levelRenderer;
             renderer.voxy$shutdownRenderer();
-            if(me.cortex.voxy.commonImpl.VoxyCommon.getInstance()!=null){
-                me.cortex.voxy.commonImpl.VoxyCommon.shutdownInstance();
+            me.cortex.voxy.commonImpl.VoxyCommon.shutdownInstance();
+            if(me.cortex.voxy.client.ClientSessionEvents.inSession&&me.cortex.voxy.client.config.VoxyConfig.CONFIG.enabled){
                 me.cortex.voxy.commonImpl.VoxyCommon.createInstance();
             }
             renderer.voxy$createRenderer();

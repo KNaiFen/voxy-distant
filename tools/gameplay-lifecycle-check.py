@@ -11,18 +11,19 @@ import csv
 import math
 import tomllib
 import re
+import shlex
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
-parser.add_argument('--case', choices=['respawn','recovery','local-cache','server-identity'], required=True)
+parser.add_argument('--case', choices=['respawn','recovery','local-cache','server-identity','identity-startup'], required=True)
 parser.add_argument('--launch-build',type=Path,default=root/'build')
 args = parser.parse_args()
-run = root / ('build/server-identity' if args.case=='server-identity' else 'build/gameplay-lifecycle')
+run = root / ('build/server-identity' if args.case in ('server-identity','identity-startup') else 'build/gameplay-lifecycle')
 server_home, client_home = run / 'server', run / 'client'
 guest_out=None
 server_home.mkdir(parents=True, exist_ok=True)
 if not client_home.exists():
-    if args.case=='server-identity':
+    if args.case in ('server-identity','identity-startup'):
         (client_home/'config').mkdir(parents=True)
         shutil.copyfile(root/'build/benchmarks/lod-square256-cache128/client/config/voxy-config.json',client_home/'config/voxy-config.json')
     else:
@@ -57,12 +58,17 @@ def measure_local(label,start):
         'frame_p99_ms':frames[math.ceil(len(frames)*.99)-1],'frame_max_ms':frames[-1],
         'thread_cpu_seconds':{name:(values[-1]-values[0])/1e9 for (_,name),values in threads.items()},'state':state()}
 
-def launch(kind,home,label=None):
+def launch(kind,home,label=None,without_vd=False):
     build=args.launch_build.resolve()
     spec=json.loads((build/('smoke-launch.json' if kind=='server' else 'client-launch.json')).read_text(encoding='utf-8'))
     folders=spec['mod_classes'].split(';distant_smoke')[0]+f';distant_smoke%%{build / "classes/java/smoke"};distant_smoke%%{build / "resources/smoke"}'
+    if without_vd:folders=''
     output=out/(label or kind);output.mkdir(exist_ok=True)
     command=[a for a in spec['args'] if not a.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
+    if without_vd:
+        command=[part for arg in command for part in (shlex.split(Path(arg[1:]).read_text(encoding='utf-8'),comments=True) if arg.startswith('@') else [arg])]
+        for index in range(len(command)-2,-1,-1):
+            if command[index]=='--mixin.config' and command[index+1]=='voxy_distant.mixins.json':del command[index:index+2]
     command[1:1]=['-Xmx3G','-Dfile.encoding=UTF-8','-Dstdout.encoding=UTF-8','-Dstderr.encoding=UTF-8','-Dfml.modFolders='+folders,'-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(output)]
     if kind=='client':command+=['--username','LodGuest' if label=='guest' else 'LodBench','--width','960','--height','540']
     log=(output/'console.log').open('w',encoding='utf-8');logs.append(log)
@@ -142,7 +148,44 @@ try:
         game=launch('client',client_home);wait(lambda:state().get('ready'));client('connect')
         wait(lambda:state().get('in_world') and state().get('lod_hello'))
         server('gamerule doMobSpawning false\ngamerule keepInventory true\nspawnpoint LodBench 0 80 0\ngamemode creative LodBench')
-    if args.case=='server-identity':
+    if args.case=='identity-startup':
+        saves=client_home/'.voxy/saves';identity=state()['hello_world']
+        roots={p.name for p in saves.iterdir() if p.is_dir()}
+        assert roots=={identity}, ('address cache created before identity',roots,identity)
+        client('receive');wait(lambda:epoch()>0);time.sleep(5)
+        cached=client('identity-cache');assert cached['cache_version']>0 and cached['cache_level']<5
+        client('disconnect');wait(lambda:state().get('ready'))
+        client('quit');game.wait(timeout=45);processes.remove(game)
+        restarted=out/'client-restart'
+        game=launch('client',client_home,'client-restart');wait(lambda:state(restarted).get('ready'))
+        client('connect',output=restarted)
+        wait(lambda:state(restarted).get('in_world') and state(restarted).get('lod_hello'))
+        reopened=client('identity-cache',output=restarted)
+        assert reopened['hello_world']==identity and reopened['cache_version']>=cached['cache_version'] and reopened['cache_level']<=cached['cache_level']
+        client('disconnect',output=restarted);wait(lambda:state(restarted).get('ready'))
+        client('connect',output=restarted,address='localhost:25576')
+        wait(lambda:state(restarted).get('in_world') and state(restarted).get('lod_hello'))
+        assert state(restarted)['hello_world']==identity
+        roots={p.name for p in saves.iterdir() if p.is_dir()};assert roots=={identity},roots
+        client('disconnect',output=restarted);wait(lambda:state(restarted).get('ready'))
+        server('stop');service.wait(timeout=45);processes.remove(service)
+        service=launch('server',server_home,'plain-server',without_vd=True)
+        wait(lambda:'Done (' in (out/'plain-server/console.log').read_text(encoding='utf-8'))
+        client('connect',output=restarted)
+        wait(lambda:state(restarted).get('in_world') and bool(state(restarted).get('storage_base')))
+        plain=state(restarted);assert not plain['lod_hello'] and Path(plain['storage_base']).name=='127.0.0.1_25576',plain
+        measurements={'identity':identity,'roots_after_restart_and_alias':sorted(roots),'cache_version':reopened['cache_version'],'plain_server_storage':plain['storage_base'],'client_restart':True}
+        client('disconnect',output=restarted);wait(lambda:state(restarted).get('ready'))
+        server('stop');service.wait(timeout=45);processes.remove(service)
+        local=client_home/'saves/Startup'
+        if not local.exists():shutil.copytree(server_home/'world',local,ignore=shutil.ignore_patterns('session.lock','data','playerdata','stats','advancements'))
+        client('open-world',output=restarted,world='Startup')
+        wait(lambda:state(restarted).get('in_world') and bool(state(restarted).get('storage_base')))
+        assert Path(state(restarted)['storage_base'])==local/'voxy',state(restarted)
+        measurements['singleplayer_storage']=state(restarted)['storage_base']
+        client('disconnect',output=restarted);wait(lambda:state(restarted).get('ready'))
+        print('LIVE_IDENTITY_STARTUP_PASS',json.dumps(measurements,ensure_ascii=False),flush=True)
+    elif args.case=='server-identity':
         server('execute in minecraft:overworld run tp LodBench 0 100 0')
         wait(lambda:state().get('dimension')=='minecraft:overworld' and state().get('hello_dimension')=='minecraft:overworld')
         config=server_home/'config/voxy_distant.toml'

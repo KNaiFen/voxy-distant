@@ -15,6 +15,7 @@
     "ConnectionReadMixin"
   ],
   "client": [
+    "GameModeAccessor",
     "ClientLightMixin"
   ],
   "injectors": {
