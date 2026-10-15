@@ -364,6 +364,13 @@ public final class LodClientBenchmark {
                                 catch(IOException ex){throw new UncheckedIOException(ex);}
                             });
                         }
+                        else if(command.equals("perf-probe")){ack(id,"ok",PerformanceProbe.sample());}
+                        else if(command.equals("perf-recapture")){
+                            var f=RemoteClient.class.getDeclaredField("session");f.setAccessible(true);Object active=f.get(null);
+                            if(request.has("missing")&&request.get("missing").getAsBoolean())((Map<?,?>)LodMetrics.field(active,"versions")).remove(mc.player.chunkPosition().toLong());
+                            RemoteClient.lightApplied(mc.level,mc.player.chunkPosition().x,mc.player.chunkPosition().z);
+                        }
+                        else if(command.equals("perf-gc")){System.gc();}
                         else if(command.equals("request-check")){
                             RequestCompletionCheck.run().whenComplete((unused,error)->{
                                 try{var details=state();if(error!=null)details.addProperty("error",error.toString());ack(id,error==null?"ok":"error",details);}
@@ -373,7 +380,7 @@ public final class LodClientBenchmark {
                         else if(command.equals("screenshot")){capture=request;}
                         else if(command.startsWith("settings-")){try{SettingsClientCheck.command(request);}catch(ReflectiveOperationException ex){throw new IllegalStateException(ex);}}
                         else throw new IllegalArgumentException("Unknown acceptance command "+command);
-                        if(!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("missing-version-check")&&!command.equals("loaded-audit")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance")&&!command.equals("worker-allocation-check"))ack(id,"ok",state());
+                        if(!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("perf-probe")&&!command.equals("missing-version-check")&&!command.equals("loaded-audit")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance")&&!command.equals("worker-allocation-check"))ack(id,"ok",state());
                     }catch(RuntimeException ex){com.mojang.logging.LogUtils.getLogger().error("Client acceptance command failed: "+id,ex);var details=state();details.addProperty("error",ex.toString());ack(id,"error",details);}
                 }
             }
