@@ -15,7 +15,7 @@ import shlex
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
-parser.add_argument('--case', choices=['respawn','recovery','local-cache','server-identity','identity-startup'], required=True)
+parser.add_argument('--case', choices=['respawn','recovery','local-cache','server-identity','identity-startup','worker-allocation'], required=True)
 parser.add_argument('--launch-build',type=Path,default=root/'build')
 args = parser.parse_args()
 run = root / ('build/server-identity' if args.case in ('server-identity','identity-startup') else 'build/gameplay-lifecycle')
@@ -282,6 +282,24 @@ try:
         config.write_text(text,encoding='utf-8')
         measurements['invalid_uuid_rejected']=True
         print('LIVE_SERVER_IDENTITY_PASS',json.dumps(measurements,ensure_ascii=False),flush=True)
+    elif args.case=='worker-allocation':
+        measurements['initial']=client('worker-allocation-check')
+        client('identity-performance')
+        measurements['after_identity_switch']=client('worker-allocation-check')
+        assert measurements['after_identity_switch']['dedicated_workers']==6
+        assert measurements['after_identity_switch']['borrowed_workers']==0
+        client('disconnect');wait(lambda:state().get('ready'))
+        client('connect');wait(lambda:state().get('in_world') and state().get('lod_hello'))
+        measurements['reconnected']=client('worker-allocation-check')
+        client('disconnect');wait(lambda:state().get('ready'))
+        server('stop');service.wait(timeout=45);processes.remove(service)
+        local=client_home/'saves/WorkerAllocation'
+        if not local.exists():shutil.copytree(server_home/'world',local,ignore=shutil.ignore_patterns('session.lock','data','playerdata','stats','advancements'))
+        client('open-world',world='WorkerAllocation');wait(lambda:state().get('in_world') and bool(state().get('storage_base')))
+        measurements['singleplayer']=client('worker-allocation-check')
+        assert measurements['singleplayer']['borrowed_workers']>0
+        client('disconnect');wait(lambda:state().get('ready'))
+        print('LIVE_WORKER_ALLOCATION_PASS',json.dumps(measurements,ensure_ascii=False),flush=True)
     elif args.case=='respawn':
         server('tp LodBench 1024 100 0')
         client('receive');wait(lambda:epoch()>0);before=epoch()

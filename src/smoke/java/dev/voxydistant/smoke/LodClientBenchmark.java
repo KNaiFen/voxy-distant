@@ -277,6 +277,25 @@ public final class LodClientBenchmark {
                         else if(command.equals("quit")){mc.stop();}
                         else if(command.equals("reload")){DistantConfig.reload();}
                         else if(command.equals("renderer")){dev.voxydistant.compat.VoxyBridge.resetRenderer();}
+                        else if(command.equals("worker-allocation-check")){
+                            var config=me.cortex.voxy.client.config.VoxyConfig.CONFIG;
+                            int previous=config.serviceThreads;
+                            try{
+                                config.serviceThreads=6;
+                                var instance=me.cortex.voxy.commonImpl.VoxyCommon.getInstance();instance.updateDedicatedThreads();
+                                var pool=instance.getThreadPool();
+                                int dedicated=((List<?>)LodMetrics.field(pool,"threads")).size();
+                                int borrowed=0;
+                                if(!config.dontUseSodiumBuilderThreads){
+                                    var renderer=(me.cortex.voxy.client.mixin.sodium.AccessorSodiumWorldRenderer)me.jellysquid.mods.sodium.client.render.SodiumWorldRenderer.instanceNullable();
+                                    var builder=renderer.getRenderSectionManager().getBuilder();
+                                    Object block=LodMetrics.field(LodMetrics.field(builder,"queue"),"voxy$semaphoreBlock");
+                                    if(block!=null&&LodMetrics.field(block,"man")==pool.groupSemaphore)borrowed=builder.getTotalThreadCount();
+                                }
+                                if(dedicated!=Math.max(1,6-borrowed))throw new AssertionError("Worker allocation: dedicated="+dedicated+", borrowed="+borrowed);
+                                var details=state();details.addProperty("dedicated_workers",dedicated);details.addProperty("borrowed_workers",borrowed);ack(id,"ok",details);
+                            }finally{config.serviceThreads=previous;me.cortex.voxy.commonImpl.VoxyCommon.getInstance().updateDedicatedThreads();}
+                        }
                         else if(command.equals("identity-performance")){
                             var hello=RemoteClient.greeting();var measurements=new com.google.gson.JsonArray();
                             for(int sample=0;sample<3;sample++){
@@ -335,7 +354,7 @@ public final class LodClientBenchmark {
                         else if(command.equals("screenshot")){capture=request;}
                         else if(command.startsWith("settings-")){try{SettingsClientCheck.command(request);}catch(ReflectiveOperationException ex){throw new IllegalStateException(ex);}}
                         else throw new IllegalArgumentException("Unknown acceptance command "+command);
-                        if(!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance"))ack(id,"ok",state());
+                        if(!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance")&&!command.equals("worker-allocation-check"))ack(id,"ok",state());
                     }catch(RuntimeException ex){com.mojang.logging.LogUtils.getLogger().error("Client acceptance command failed: "+id,ex);var details=state();details.addProperty("error",ex.toString());ack(id,"error",details);}
                 }
             }
