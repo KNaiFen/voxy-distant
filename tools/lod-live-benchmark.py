@@ -32,6 +32,7 @@ parser.add_argument('--radius', type=int, default=72)
 parser.add_argument('--server-radius', type=int, help='Server permission radius; defaults to --radius')
 parser.add_argument('--hold', action='store_true', help='Leave the final measured scene open until hold.txt is changed to stop')
 parser.add_argument('--tag', default='', help='Suffix for a fresh run directory')
+parser.add_argument('--output-root', type=Path, default=base/'live', help='Parent of the isolated run directory; use a short path for Windows RocksDB')
 parser.add_argument('--cold-client', action='store_true', help='Exclude any source Voxy cache and verify a fresh client cache before launch')
 parser.add_argument('--profile-pipeline', action='store_true', help='Record both JVMs with JFR only during reception; report profiling separately')
 parser.add_argument('--acceptance', action='store_true', help='Functional diagnosis only; never writes benchmark complete.json')
@@ -601,7 +602,7 @@ for round_index in range(options.rounds):
         # Refuse to share the scene with an existing server.
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 25576))
-        run = base / 'live' / name
+        run = options.output_root.resolve() / name
         run.mkdir(parents=True)
         server_home = run / 'server-game'
         shutil.copytree(server_source, server_home, ignore=shutil.ignore_patterns('session.lock', 'logs', 'crash-reports'))

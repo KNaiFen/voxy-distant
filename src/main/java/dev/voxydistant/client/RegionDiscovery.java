@@ -236,6 +236,10 @@ final class RegionDiscovery {
             }
             if(queue.isEmpty())continue;
             int candidate=queue.firstInt(),px=region.x*32+(candidate&31),pz=region.z*32+(candidate>>5);
+            // Cold distant columns share L2-L4 nodes within this 32x32 region.
+            // Finish its available work before opening another region; near repairs
+            // still use exact distance order, and movement reorders the regions.
+            if(far){chosen=region;slot=candidate;break;}
             double score=queue.scores[candidate>>5];
             if(chosen==null||score<best||score==best&&shape.compare(px,pz,chosen.x*32+(slot&31),chosen.z*32+(slot>>5))<0){chosen=region;slot=candidate;best=score;}
         }

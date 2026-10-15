@@ -75,12 +75,34 @@ class RegionDiscoveryTest {
                     }
                 }
                 java.util.Comparator<Long> comparator=(a,b)->shape.compare(RegionDiscovery.x(a),RegionDiscovery.z(a),RegionDiscovery.x(b),RegionDiscovery.z(b));
-                var near=new java.util.TreeSet<Long>(comparator);var far=new java.util.TreeSet<Long>(comparator);
+                var regionOrder=new java.util.ArrayList<>(scan.regions.values());
+                regionOrder.sort(java.util.Comparator.comparingDouble(r->shape.minimumScore(r.x*32,r.z*32,r.x*32+31,r.z*32+31)));
+                var ranks=new java.util.HashMap<Long,Integer>();for(int i=0;i<regionOrder.size();i++){var r=regionOrder.get(i);ranks.put(RegionDiscovery.key(r.x,r.z),i);}
+                java.util.Comparator<Long> farComparator=(a,b)->{int rank=Integer.compare(ranks.get(RegionDiscovery.key(RegionDiscovery.x(a)>>5,RegionDiscovery.z(a)>>5)),ranks.get(RegionDiscovery.key(RegionDiscovery.x(b)>>5,RegionDiscovery.z(b)>>5)));return rank!=0?rank:comparator.compare(a,b);};
+                var near=new java.util.TreeSet<Long>(comparator);var far=new java.util.TreeSet<Long>(farComparator);
                 if(updates){for(var r:scan.regions.values())for(int word=0;word<16;word++)for(long bits=r.needs[word];bits!=0;bits&=bits-1){int slot=word*64+Long.numberOfTrailingZeros(bits);long p=RegionDiscovery.key(r.x*32+(slot&31),r.z*32+(slot>>5));((r.urgent[word]&(1L<<slot))!=0?near:far).add(p);}}
                 else for(int z=shape.minZ();z<=shape.maxZ();z++)for(int x=shape.minX();x<=shape.maxX();x++)if(shape.contains(x,z))(shape.desired(bands,x,z)==0?near:far).add(RegionDiscovery.key(x,z));
                 for(int i=0;i<(updates?64:512);i++){var queue=(i&3)==3?far:near;if(queue.isEmpty())queue=(i&3)==3?near:far;assertEquals(queue.pollFirst(),scan.poll(),"updates="+updates+" step="+step+" request="+i);}
             }
         }
+    }
+    @Test void radius1024VisitsEveryColumnOnceAndFinishesEachFarRegion()throws Exception{
+        var bands=DistanceBands.parse(List.of("32:0","64:1","96:2"));var scan=new RegionDiscovery(bands);
+        var shape=dev.voxydistant.movement.RequestShape.circle(0,0,1024);scan.move(shape);
+        var constructor=CoverageStore.Directory.class.getDeclaredConstructor(int.class,int.class);constructor.setAccessible(true);
+        for(var r:scan.regions.values()){if(r.maskPending)scan.applyMasks(r,shape,scan.buildMasks(r,shape));scan.local(r,constructor.newInstance(-4,32));}
+        var seen=new java.util.BitSet(2049*2049);var completed=new java.util.HashSet<Long>();Long previous=null;int count=0;
+        for(Long p;(p=scan.poll())!=null;count++){
+            int x=RegionDiscovery.x(p),z=RegionDiscovery.z(p);assertTrue(shape.contains(x,z));
+            int index=(z+1024)*2049+x+1024;assertFalse(seen.get(index),"duplicate column");seen.set(index);
+            if(shape.desired(bands,x,z)!=0){
+                long region=RegionDiscovery.key(x>>5,z>>5);
+                if(previous!=null&&previous!=region){completed.add(previous);assertFalse(completed.contains(region),"far work returned to a completed region");}
+                previous=region;
+            }
+        }
+        int expected=0;for(int z=-1024;z<=1024;z++)for(int x=-1024;x<=1024;x++)if(shape.contains(x,z))expected++;
+        assertEquals(3294097,expected);assertEquals(expected,count);assertEquals(expected,seen.cardinality());
     }
     @TempDir Path path;
     @Test void movementDoesNotRecheckInteriorOrIdle(){
