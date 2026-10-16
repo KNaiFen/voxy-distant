@@ -29,6 +29,8 @@ public final class VoxyDistant {
         dev.voxydistant.objects.ObjectProtocol.register();
         dev.voxydistant.server.RemoteServer.register();
         dev.voxydistant.server.objects.ObjectServer.register();
+        if (net.minecraftforge.fml.ModList.get().isLoaded("create"))
+            dev.voxydistant.compat.create.CreateSources.register();
         DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientEvents.register());
     }
 }

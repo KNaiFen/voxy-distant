@@ -4,6 +4,7 @@
   "package": "dev.voxydistant.compat.mixin",
   "compatibilityLevel": "JAVA_17",
   "refmap": "voxy_distant.refmap.json",
+  "plugin": "dev.voxydistant.compat.mixin.CreateMixinPlugin",
   "mixins": [
     "ChunkPriorityMixin",
     "SorterAccessor",
@@ -14,7 +15,11 @@
     "SectionPacketAccessor",
     "ConnectionReadMixin",
     "PlayerTeleportMixin",
-    "VehicleTeleportMixin"
+    "VehicleTeleportMixin",
+    "create.CarriageAccessor",
+    "create.ContraptionShapeMixin",
+    "create.CarriageBlockMixin",
+    "create.ThreadedTrainsMixin"
   ],
   "client": [
     "ObjectRenderMixin",
