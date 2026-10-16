@@ -13,6 +13,7 @@ import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.resources.DefaultPlayerSkin;
 import net.minecraft.network.Connection;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 import org.joml.Vector4f;
 import java.util.*;
 
@@ -50,6 +51,7 @@ public final class ObjectClient {
     private static int textureUploads;
     private static long nextHistoryKey;
     private static long poseResets;
+    private static long clockResets;
 
     private static final class Player {
         final UUID uuid;
@@ -177,7 +179,15 @@ public final class ObjectClient {
         if (!clockReady) { clockOffset = sampleTick - localTick; clockReady = true; }
         else if (sampleTick > newestServerTick) {
             double error = sampleTick - localTick - clockOffset;
-            clockOffset += Math.max(-.5, Math.min(.5, error * .1));
+            // Joining/loading can stall the client for seconds after Reset. Do not spend dozens
+            // of one-Hz keepalives catching up an obsolete clock; preserve only small jitter smoothing.
+            if (Math.abs(error) > 8) {
+                clockOffset = sampleTick - localTick; clockResets++;
+                for (var player : players.values()) {
+                    player.historyBase = reserveHistory(); player.previousDraw = null;
+                    player.previousDisplayTick = Double.NaN; player.stride = 0;
+                }
+            } else clockOffset += Math.max(-.5, Math.min(.5, error * .1));
         }
         newestServerTick = Math.max(newestServerTick, sampleTick); lastArrival = localTick;
     }
@@ -240,31 +250,33 @@ public final class ObjectClient {
             if ((pose.flags() & 12) != 0) root.rotateX((float)Math.toRadians(-90 - pose.pitch()));
             if ((pose.flags() & 4) != 0) root.translate(0, -1, .3f);
             root.scale(-.9375f, -.9375f, .9375f).translate(0, crouch ? -1.35f : -1.5f, 0);
+            var parts = new Matrix4fc[PARTS.length];
             for (var part : PARTS) {
-                var transform = new Matrix4f(root).translate(part.pivotX / 16, part.pivotY(slim) / 16, 0);
+                var transform = new Matrix4f().translation(part.pivotX / 16, part.pivotY(slim) / 16, 0);
                 if (part == PlayerMeshes.Part.HEAD) transform.rotateY((float)Math.toRadians(pose.headYaw() - pose.bodyYaw())).rotateX((float)Math.toRadians(pose.pitch()));
                 else if (crouch && part == PlayerMeshes.Part.BODY) transform.rotateX(.5f);
                 else if (part == PlayerMeshes.Part.LEFT_ARM || part == PlayerMeshes.Part.RIGHT_LEG) transform.rotateX(swing);
                 else if (part == PlayerMeshes.Part.RIGHT_ARM || part == PlayerMeshes.Part.LEFT_LEG) transform.rotateX(-swing);
-                instances.add(new DistantObjectRenderer.Instance(meshes.mesh(slim, part), pose.x(), pose.y(), pose.z(), transform, WHITE, texture, 0, 1, 10000, player.historyBase + part.ordinal()));
-                // Small distant equipment contributes little; retain only the silhouette below eight pixels.
-                if (player.armorDetail) {
-                    for (var slot : ARMOR_SLOTS) {
-                        var piece = player.armor.piece(slot);
-                        if (piece.material() == PlayerArmor.Material.NONE || !ArmorMeshes.visible(slot, part)) continue;
-                        if (armorMeshes == null) armorMeshes = new ArmorMeshes();
-                        int layer = slot == PlayerArmor.Slot.LEGS ? 1 : 0;
-                        var tint = piece.material() == PlayerArmor.Material.LEATHER
-                                ? new Vector4f((piece.rgb24() >> 16 & 255)/255f, (piece.rgb24() >> 8 & 255)/255f, (piece.rgb24() & 255)/255f, 1) : WHITE;
-                        var mesh = armorMeshes.mesh(slot, part);
-                        int armourTexture = boundedTexture(ARMOR_TEXTURES[piece.material().id - 1][layer]);
-                        if (armourTexture == 0) continue;
-                        long armorHistory = player.historyBase + 6 + slot.ordinal() * 12L + part.ordinal() * 2L;
-                        instances.add(new DistantObjectRenderer.Instance(mesh, pose.x(), pose.y(), pose.z(), transform, tint, armourTexture, 0, 1, 10000, armorHistory));
-                        if (piece.material() == PlayerArmor.Material.LEATHER) {
-                            int overlay = boundedTexture(LEATHER_OVERLAYS[layer]);
-                            if (overlay != 0) instances.add(new DistantObjectRenderer.Instance(mesh, pose.x(), pose.y(), pose.z(), transform, WHITE, overlay, 0, 1, 10000, armorHistory + 1));
-                        }
+                parts[part.ordinal()] = transform;
+            }
+            instances.add(new DistantObjectRenderer.Instance(meshes.mesh(slim), pose.x(), pose.y(), pose.z(), root, WHITE, texture, 0, 1, 10000, player.historyBase, parts));
+            // One draw per equipped slot, sharing the body's part palette.
+            if (player.armorDetail) {
+                for (var slot : ARMOR_SLOTS) {
+                    var piece = player.armor.piece(slot);
+                    if (piece.material() == PlayerArmor.Material.NONE) continue;
+                    if (armorMeshes == null) armorMeshes = new ArmorMeshes();
+                    int layer = slot == PlayerArmor.Slot.LEGS ? 1 : 0;
+                    var tint = piece.material() == PlayerArmor.Material.LEATHER
+                            ? new Vector4f((piece.rgb24() >> 16 & 255)/255f, (piece.rgb24() >> 8 & 255)/255f, (piece.rgb24() & 255)/255f, 1) : WHITE;
+                    var mesh = armorMeshes.mesh(slot);
+                    int armourTexture = boundedTexture(ARMOR_TEXTURES[piece.material().id - 1][layer]);
+                    if (armourTexture == 0) continue;
+                    long armorHistory = player.historyBase + 1 + slot.ordinal() * 2L;
+                    instances.add(new DistantObjectRenderer.Instance(mesh, pose.x(), pose.y(), pose.z(), root, tint, armourTexture, 0, 1, 10000, armorHistory, parts));
+                    if (piece.material() == PlayerArmor.Material.LEATHER) {
+                        int overlay = boundedTexture(LEATHER_OVERLAYS[layer]);
+                        if (overlay != 0) instances.add(new DistantObjectRenderer.Instance(mesh, pose.x(), pose.y(), pose.z(), root, WHITE, overlay, 0, 1, 10000, armorHistory + 1, parts));
                     }
                 }
             }
@@ -291,7 +303,7 @@ public final class ObjectClient {
     public static Map<String, Object> diagnostics() {
         var result = new LinkedHashMap<String, Object>();
         result.put("epoch", epoch); result.put("wireEpoch", wireEpoch);
-        result.put("poseResets", poseResets); result.put("localTick", localTick);
+        result.put("poseResets", poseResets); result.put("clockResets", clockResets); result.put("localTick", localTick);
         result.put("displayTick", Double.isFinite(lastDisplayTick) ? lastDisplayTick : null);
         var mc = Minecraft.getInstance();
         if (!players.isEmpty() && mc.level != null) {

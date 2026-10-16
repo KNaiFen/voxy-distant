@@ -8,8 +8,7 @@ import java.nio.FloatBuffer;
  * Render-thread owned 64x64 player skin meshes, including cutout outer layers.
  * Positions are blocks in vanilla model coordinates: +Y down, front at -Z.
  * Each mesh is local to its vanilla part pivot; pivots below are in pixels.
- * A standing root can translate(0, 1.5f, 0), rotateY(radians(180-bodyYaw)),
- * scale(-1,-1,1), then translate(pivotX/16,pivotY/16,0) and apply part rotations.
+ * One mesh contains six part-local regions; its transform palette supplies the pivots and rotations.
  * Left/right refer to the player's own limbs. Modern 64x64 limbs are not mirrored.
  */
 public final class PlayerMeshes implements AutoCloseable {
@@ -25,50 +24,51 @@ public final class PlayerMeshes implements AutoCloseable {
         }
     }
 
-    private final ObjectMesh[][] meshes = new ObjectMesh[2][Part.values().length];
+    private static final Part[] PARTS = Part.values();
+    private final ObjectMesh[] meshes = new ObjectMesh[2];
 
-    /** Creates each of the at most twelve meshes once; call and close on the render thread. */
-    public ObjectMesh mesh(boolean slim, Part part) {
-        int model = slim ? 1 : 0, index = part.ordinal();
-        if (this.meshes[model][index] != null) return this.meshes[model][index];
-        FloatBuffer data = MemoryUtil.memAllocFloat(2 * 36 * 8);
+    /** At most two meshes, each drawn once per player; call and close on the render thread. */
+    public ObjectMesh mesh(boolean slim) {
+        int model = slim ? 1 : 0;
+        if (this.meshes[model] != null) return this.meshes[model];
+        FloatBuffer data = MemoryUtil.memAllocFloat(6 * 2 * 36 * 9);
         try {
-            switch (part) {
+            for (var part : PARTS) switch (part) {
                 case HEAD -> {
-                    box(data, 0, 0, -4, -8, -4, 8, 8, 8, 0);
-                    box(data, 32, 0, -4, -8, -4, 8, 8, 8, .5f);
+                    box(data, 0, 0, -4, -8, -4, 8, 8, 8, 0, part);
+                    box(data, 32, 0, -4, -8, -4, 8, 8, 8, .5f, part);
                 }
                 case BODY -> {
-                    box(data, 16, 16, -4, 0, -2, 8, 12, 4, 0);
-                    box(data, 16, 32, -4, 0, -2, 8, 12, 4, .25f);
+                    box(data, 16, 16, -4, 0, -2, 8, 12, 4, 0, part);
+                    box(data, 16, 32, -4, 0, -2, 8, 12, 4, .25f, part);
                 }
                 case RIGHT_ARM -> {
                     int width = slim ? 3 : 4, x = slim ? -2 : -3;
-                    box(data, 40, 16, x, -2, -2, width, 12, 4, 0);
-                    box(data, 40, 32, x, -2, -2, width, 12, 4, .25f);
+                    box(data, 40, 16, x, -2, -2, width, 12, 4, 0, part);
+                    box(data, 40, 32, x, -2, -2, width, 12, 4, .25f, part);
                 }
                 case LEFT_ARM -> {
                     int width = slim ? 3 : 4;
-                    box(data, 32, 48, -1, -2, -2, width, 12, 4, 0);
-                    box(data, 48, 48, -1, -2, -2, width, 12, 4, .25f);
+                    box(data, 32, 48, -1, -2, -2, width, 12, 4, 0, part);
+                    box(data, 48, 48, -1, -2, -2, width, 12, 4, .25f, part);
                 }
                 case RIGHT_LEG -> {
-                    box(data, 0, 16, -2, 0, -2, 4, 12, 4, 0);
-                    box(data, 0, 32, -2, 0, -2, 4, 12, 4, .25f);
+                    box(data, 0, 16, -2, 0, -2, 4, 12, 4, 0, part);
+                    box(data, 0, 32, -2, 0, -2, 4, 12, 4, .25f, part);
                 }
                 case LEFT_LEG -> {
-                    box(data, 16, 48, -2, 0, -2, 4, 12, 4, 0);
-                    box(data, 0, 48, -2, 0, -2, 4, 12, 4, .25f);
+                    box(data, 16, 48, -2, 0, -2, 4, 12, 4, 0, part);
+                    box(data, 0, 48, -2, 0, -2, 4, 12, 4, .25f, part);
                 }
             }
             data.flip();
-            return this.meshes[model][index] = new ObjectMesh(data);
+            return this.meshes[model] = new ObjectMesh(data, PARTS.length, 2);
         } finally { MemoryUtil.memFree(data); }
     }
 
     /** Vanilla ModelPart.Cube face orientation and unfolded UV rectangles. */
     private static void box(FloatBuffer data, int u, int v, float x, float y, float z,
-                            int width, int height, int depth, float outer) {
+                            int width, int height, int depth, float outer, Part part) {
         float x0 = (x - outer) / 16, x1 = (x + width + outer) / 16;
         float y0 = (y - outer) / 16, y1 = (y + height + outer) / 16;
         float z0 = (z - outer) / 16, z1 = (z + depth + outer) / 16;
@@ -87,13 +87,14 @@ public final class PlayerMeshes implements AutoCloseable {
                 data.put(point).put(normals[face][0]).put(normals[face][1]).put(normals[face][2]);
                 data.put((vertex == 0 || vertex == 3 ? r[2] : r[0]) / 64f);
                 data.put((vertex < 2 ? r[1] : r[3]) / 64f);
+                data.put(part.ordinal());
             }
         }
     }
 
     @Override public void close() {
-        for (ObjectMesh[] model : this.meshes) for (int i = 0; i < model.length; i++) {
-            if (model[i] != null) { model[i].free(); model[i] = null; }
+        for (int i = 0; i < this.meshes.length; i++) {
+            if (this.meshes[i] != null) { this.meshes[i].free(); this.meshes[i] = null; }
         }
     }
 }
