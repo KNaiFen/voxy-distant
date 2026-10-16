@@ -49,6 +49,7 @@ public final class ObjectClient {
     private static int visible, vanilla;
     private static int textureUploads;
     private static long nextHistoryKey;
+    private static long poseResets;
 
     private static final class Player {
         final UUID uuid;
@@ -154,7 +155,7 @@ public final class ObjectClient {
                 var previous = player.timeline.latest();
                 double dx = pose.sample().x() - previous.x(), dy = pose.sample().y() - previous.y(), dz = pose.sample().z() - previous.z();
                 if (player.timeline.add(pose.sample())) {
-                    if ((pose.sample().flags() & 32) != 0 || dx*dx + dy*dy + dz*dz > 256) player.historyBase = reserveHistory();
+                    if ((pose.sample().flags() & 32) != 0 || dx*dx + dy*dy + dz*dz > 256) { player.historyBase = reserveHistory(); poseResets++; }
                     player.lastArrivalTick = localTick; advanceClock(pose.sample().tick());
                 }
             }
@@ -209,7 +210,8 @@ public final class ObjectClient {
                         || entity instanceof net.minecraft.world.entity.LivingEntity living && living.isSleeping());
             if (vanillaReady) { player.ownedByVanilla = true; vanilla++; continue; }
             var pose = player.timeline.sample(displayTick);
-            if (pose == null || (pose.flags() & 16) != 0) continue;
+            // Invisibility and bed-aligned sleeping need rendering paths outside the opaque player proxy.
+            if (pose == null || (pose.flags() & (16 | 64)) != 0) continue;
             // Once the real entity drops out, seed from its final authority sample rather than old interpolation history.
             if (player.ownedByVanilla) { var last = player.timeline.latest(); player.timeline.reset(); player.timeline.add(last); pose = last; player.ownedByVanilla = false; player.historyBase = reserveHistory(); }
             float x = (float)(pose.x() - view.cameraX), y = (float)(pose.y() + .9 - view.cameraY), z = (float)(pose.z() - view.cameraZ);
@@ -234,9 +236,10 @@ public final class ObjectClient {
             }
             player.previousDraw = pose; player.previousDisplayTick = displayTick;
             float swing = (float)Math.cos(player.walkPhase) * player.stride;
-            var root = new Matrix4f().translation(0, (crouch ? 1.35f : 1.5f) * .9375f, 0)
-                    .rotateY((float)Math.toRadians(180 - pose.bodyYaw())).scale(-.9375f, -.9375f, .9375f);
-            if ((pose.flags() & 12) != 0) root.rotateX((float)Math.toRadians(-90));
+            var root = new Matrix4f().rotateY((float)Math.toRadians(180 - pose.bodyYaw()));
+            if ((pose.flags() & 12) != 0) root.rotateX((float)Math.toRadians(-90 - pose.pitch()));
+            if ((pose.flags() & 4) != 0) root.translate(0, -1, .3f);
+            root.scale(-.9375f, -.9375f, .9375f).translate(0, crouch ? -1.35f : -1.5f, 0);
             for (var part : PARTS) {
                 var transform = new Matrix4f(root).translate(part.pivotX / 16, part.pivotY(slim) / 16, 0);
                 if (part == PlayerMeshes.Part.HEAD) transform.rotateY((float)Math.toRadians(pose.headYaw() - pose.bodyYaw())).rotateX((float)Math.toRadians(pose.pitch()));
@@ -288,10 +291,14 @@ public final class ObjectClient {
     public static Map<String, Object> diagnostics() {
         var result = new LinkedHashMap<String, Object>();
         result.put("epoch", epoch); result.put("wireEpoch", wireEpoch);
+        result.put("poseResets", poseResets); result.put("localTick", localTick);
+        result.put("displayTick", Double.isFinite(lastDisplayTick) ? lastDisplayTick : null);
         var mc = Minecraft.getInstance();
         if (!players.isEmpty() && mc.level != null) {
             var player = players.values().iterator().next(); var pose = player.timeline.latest();
             result.put("pose", pose); result.put("age", localTick - player.lastArrivalTick);
+            result.put("entityId", player.entityId); result.put("uuid", player.uuid);
+            result.put("handle", players.keySet().iterator().next());
             result.put("appearanceVersion", player.appearanceVersion); result.put("armor", player.armor);
             var entity = mc.level.getEntity(player.entityId);
             result.put("entity", entity == null ? "absent" : entity.position().toString());
