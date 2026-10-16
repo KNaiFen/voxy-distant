@@ -131,6 +131,23 @@ public final class LodClientBenchmark {
         var rebuildRenderer=me.cortex.voxy.client.core.IGetVoxyRenderSystem.getNullable();
         state.addProperty("renderer_identity",rebuildRenderer==null?0:System.identityHashCode(rebuildRenderer));
         state.addProperty("sub_division_size",me.cortex.voxy.client.config.VoxyConfig.CONFIG.subDivisionSize);
+        if(rebuildRenderer!=null&&Boolean.getBoolean("voxyDistant.rebuildBench")){
+            var meshes=(me.cortex.voxy.client.core.rendering.building.RenderGenerationService)LodMetrics.field(rebuildRenderer,"renderGen");
+            var lock=(java.util.concurrent.locks.StampedLock)LodMetrics.field(meshes,"taskMapLock");long stamp=lock.readLock();
+            try{var tasks=(it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<?>)LodMetrics.field(meshes,"taskMap");state.addProperty("rebuild_tasks",tasks.size());int running=0,maxAttempts=0;long totalAttempts=0;for(var task:tasks.values()){if((boolean)LodMetrics.field(task,"running"))running++;int attempts=(int)LodMetrics.field(task,"attempts");maxAttempts=Math.max(maxAttempts,attempts);totalAttempts+=attempts;}state.addProperty("rebuild_running",running);state.addProperty("rebuild_max_attempts",maxAttempts);state.addProperty("rebuild_total_attempts",totalAttempts);}finally{lock.unlockRead(stamp);}
+            var parked=(java.util.Collection<?>)LodMetrics.field(meshes,"parkedTasks");synchronized(parked){state.addProperty("rebuild_parked",parked.size());}
+            state.addProperty("rebuild_queue",meshes.getTaskCount());
+            var nodes=(me.cortex.voxy.client.core.rendering.hierachical.AsyncNodeManager)LodMetrics.field(rebuildRenderer,"nodeManager");state.addProperty("rebuild_node_work",nodes.hasWork());
+            state.addProperty("rebuild_upload_bytes",((java.util.concurrent.atomic.AtomicLong)LodMetrics.field(nodes,"pendingGeometryBytes")).get());
+            state.addProperty("rebuild_geometry_results",((java.util.Collection<?>)LodMetrics.field(nodes,"geometryUpdateQueue")).size());
+            var models=(me.cortex.voxy.client.core.model.ModelBakerySubsystem)LodMetrics.field(rebuildRenderer,"modelService");state.addProperty("rebuild_model_processing",models.getProcessingCount());state.addProperty("rebuild_appearance",models.factory.appearance().generation());
+            for(String queue:new String[]{"bakeQueue","uploadResults","uploadedBatches","biomeQueue"})state.addProperty("rebuild_"+queue,((java.util.Collection<?>)LodMetrics.field(models.factory,queue)).size());
+            var modelLock=(java.util.concurrent.locks.ReentrantLock)LodMetrics.field(models.factory,"blockStatesInFlightLock");modelLock.lock();try{state.addProperty("rebuild_model_inflight",((it.unimi.dsi.fastutil.ints.IntOpenHashSet)LodMetrics.field(models.factory,"blockStatesInFlight")).size());}finally{modelLock.unlock();}
+            var seenLock=(java.util.concurrent.locks.ReentrantLock)LodMetrics.field(models,"seenIdsLock");seenLock.lock();try{
+                var seen=(it.unimi.dsi.fastutil.ints.IntOpenHashSet)LodMetrics.field(models,"seenIds");var missing=new java.util.ArrayList<Integer>();int[] ids=models.factory._unsafeRawAccess();for(int id:seen)if(ids[id]==-1&&missing.size()<32)missing.add(id);state.add("rebuild_missing_seen",json.toJsonTree(missing));
+            }finally{seenLock.unlock();}
+            for(var metric:me.cortex.voxy.common.world.remote.RemoteLodDiagnostics.Metric.values())if(metric.name().startsWith("CLIENT_MESH"))state.addProperty(metric.name(),((java.util.concurrent.atomic.LongAdder)LodMetrics.field(metric,"count")).sum());
+        }
         if(rebuildRenderer!=null){var debugLines=new java.util.ArrayList<String>();rebuildRenderer.addDebugInfo(debugLines);state.add("renderer_debug",json.toJsonTree(debugLines));}
         var motion=dev.voxydistant.movement.MovementPrediction.CLIENT.snapshot();state.addProperty("prediction_speed",motion.speed());state.addProperty("prediction_amount",motion.amount());state.addProperty("prediction_center_x",motion.centerX());state.addProperty("prediction_center_z",motion.centerZ());
         state.addProperty("cruise_segment",cruiseSegment);state.addProperty("cruise_done",cruiseRoute!=null&&cruiseSegment>=cruiseRoute.size());
@@ -265,9 +282,13 @@ public final class LodClientBenchmark {
                         else if(command.equals("rebuild-options")){
                             var config=me.cortex.voxy.common.config.NoxyRenderConfig.CONFIG;
                             config.incrementalSeasonUpdates=request.get("incremental").getAsBoolean();
+                            if(config.waitForModels!=request.get("models").getAsBoolean()||config.budgetModelUploads!=request.get("models").getAsBoolean())throw new IllegalStateException("Change model options through rebuild-ui-change so renderer reloads");
                             config.waitForModels=request.get("models").getAsBoolean();config.budgetModelUploads=config.waitForModels;
-                            config.rebuildDiagnostics=true;
+                            config.rebuildDiagnostics=false;
                             mc.options.framerateLimit().set(60);mc.getWindow().setFramerateLimit(60);
+                        }
+                        else if(command.equals("rebuild-season")){
+                            mc.player.connection.sendCommand("season set "+request.get("season").getAsString());
                         }
                         else if(command.equals("rebuild-ui")){
                             var screen=new me.jellysquid.mods.sodium.client.gui.SodiumOptionsGUI(mc.screen);mc.setScreen(screen);
