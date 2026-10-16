@@ -26,6 +26,10 @@ public final class LodBenchmark {
     public static final Path OUTPUT=Path.of(System.getProperty("voxyDistant.benchmarkOutput"));
     public LodBenchmark() {
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->{
+            event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-object-state").requires(source -> source.hasPermission(4)).executes(context->{
+                System.out.println("DISTANT_OBJECT_STATE observers="+dev.voxydistant.server.objects.ObjectServer.observers()
+                        +" controls="+dev.voxydistant.server.objects.ObjectServer.sentControls()+" poses="+dev.voxydistant.server.objects.ObjectServer.sentPoses());return 1;
+            }));
             event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-perf-probe").then(net.minecraft.commands.Commands.argument("id",com.mojang.brigadier.arguments.StringArgumentType.word()).executes(context->{PerformanceProbe.write(com.mojang.brigadier.arguments.StringArgumentType.getString(context,"id"));return 1;})));
             event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-perf-resend").executes(context->{var player=context.getSource().getServer().getPlayerList().getPlayerByName("LodBench");var source=player.serverLevel().getChunkSource();var chunk=source.getChunkNow(player.chunkPosition().x,player.chunkPosition().z);player.connection.send(new net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket(chunk,source.getLightEngine(),null,null));return 1;}));
         });

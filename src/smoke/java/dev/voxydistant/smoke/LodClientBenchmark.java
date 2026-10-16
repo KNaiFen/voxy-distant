@@ -105,6 +105,11 @@ public final class LodClientBenchmark {
         state.addProperty("overlay",mc.getOverlay()==null?"":mc.getOverlay().getClass().getSimpleName());
         state.addProperty("ready",mc.screen instanceof TitleScreen&&mc.getOverlay()==null);
         state.addProperty("in_world",mc.level!=null&&mc.player!=null);
+        state.addProperty("object_subscribed", dev.voxydistant.client.objects.ObjectClient.subscribed());
+        state.addProperty("object_visible", dev.voxydistant.client.objects.ObjectClient.visible());
+        state.addProperty("object_vanilla", dev.voxydistant.client.objects.ObjectClient.vanilla());
+        state.add("object_diagnostics", json.toJsonTree(dev.voxydistant.client.objects.ObjectClient.diagnostics()));
+        if(mc.player!=null){state.addProperty("flying",mc.player.getAbilities().flying);state.addProperty("mayfly",mc.player.getAbilities().mayfly);state.addProperty("player_mode",mc.gameMode.getPlayerMode().getName());}
         var viewCamera=mc.gameRenderer.getMainCamera();
         state.addProperty("camera_x",viewCamera.getPosition().x);state.addProperty("camera_y",viewCamera.getPosition().y);state.addProperty("camera_z",viewCamera.getPosition().z);
         state.addProperty("camera_pitch",viewCamera.getXRot());state.addProperty("camera_yaw",viewCamera.getYRot());
@@ -337,6 +342,8 @@ public final class LodClientBenchmark {
                         else if(command.equals("fullscreen")){mc.getWindow().toggleFullScreen();}
                         else if(command.equals("shadow-mask-check")){ShadowMaskCheck.run();}
                         else if(command.equals("resource-reload")){mc.reloadResourcePacks();}
+                        else if(command.equals("actor-flight")){mc.player.getAbilities().flying=request.get("enabled").getAsBoolean();mc.player.onUpdateAbilities();}
+                        else if(command.equals("player-mode")){var details=new JsonObject();details.addProperty("mode",mc.gameMode.getPlayerMode().getName());ack(id,"ok",details);}
                         else if(command.equals("disconnect")){if(mc.level==null)throw new IllegalStateException("Not in a world");mc.level.disconnect();mc.clearLevel();mc.setScreen(new TitleScreen());}
                         else if(command.equals("quit")){mc.stop();}
                         else if(command.equals("reload")){DistantConfig.reload();}
@@ -440,7 +447,7 @@ public final class LodClientBenchmark {
                         else if(command.equals("screenshot")){capture=request;}
                         else if(command.startsWith("settings-")){try{SettingsClientCheck.command(request);}catch(ReflectiveOperationException ex){throw new IllegalStateException(ex);}}
                         else throw new IllegalArgumentException("Unknown acceptance command "+command);
-                        if(!command.equals("objects")&&!command.equals("rebuild-ui")&&!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("perf-probe")&&!command.equals("missing-version-check")&&!command.equals("loaded-audit")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance")&&!command.equals("worker-allocation-check"))ack(id,"ok",state());
+                        if(!command.equals("objects")&&!command.equals("player-mode")&&!command.equals("rebuild-ui")&&!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("perf-probe")&&!command.equals("missing-version-check")&&!command.equals("loaded-audit")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance")&&!command.equals("worker-allocation-check"))ack(id,"ok",state());
                     }catch(RuntimeException ex){com.mojang.logging.LogUtils.getLogger().error("Client acceptance command failed: "+id,ex);var details=state();details.addProperty("error",ex.toString());ack(id,"error",details);}
                 }
             }
