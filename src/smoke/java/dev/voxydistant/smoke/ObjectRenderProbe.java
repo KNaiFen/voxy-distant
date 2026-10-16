@@ -76,6 +76,14 @@ final class ObjectRenderProbe {
                 var full = Class.forName("me.cortex.voxy.client.compat.sr.FullDepth");
                 result.addProperty("sr_full_depth_available", (Boolean)full.getMethod("available").invoke(null));
                 result.addProperty("sr_full_depth_active", (Boolean)full.getMethod("active").invoke(null));
+                result.addProperty("sr_full_depth_near", (Float)full.getMethod("near").invoke(null));
+                result.addProperty("sr_dispatch_near", (Float)Class.forName("io.homo.superresolution.common.minecraft.MinecraftUtils")
+                        .getMethod("getCameraNear").invoke(null));
+                var init = Class.forName("io.homo.superresolution.api.AbstractAlgorithm").getDeclaredField("initDesc");
+                init.setAccessible(true);
+                var actual = init.get(sr.getMethod("getCurrentAlgorithm").invoke(null));
+                result.addProperty("sr_actual_init_depth_inverted", (Boolean)Class.forName("io.homo.superresolution.api.InitializationDescription")
+                        .getMethod("isDepthInverted").invoke(actual));
                 result.addProperty("noxy_view_width", renderer.getViewport().width);
                 result.addProperty("noxy_view_height", renderer.getViewport().height);
             } catch (ReflectiveOperationException exception) {
