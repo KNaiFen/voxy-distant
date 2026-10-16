@@ -31,7 +31,8 @@ public final class CreateAssemblySmoke {
     private boolean attempted;
     private int assembledTick;
     private static double rootMaxError;
-    private static int rootSamples,nonAxialSamples;
+    private static double riderTransformMaxError;
+    private static int rootSamples,nonAxialSamples,pitchedSamples;
     public static void registerCommands(){
         MinecraftForge.EVENT_BUS.addListener((TickEvent.ServerTickEvent event)->{
             if(event.phase!=TickEvent.Phase.END)return;
@@ -39,9 +40,10 @@ public final class CreateAssemblySmoke {
                 for(var seat:entity.getContraption().getSeats()){
                     var local=net.minecraft.world.phys.Vec3.atCenterOf(seat);var expected=entity.toGlobalVector(local,1);
                     var root=new org.joml.Matrix4f().translation(0,.5f,0).rotateY((float)Math.toRadians(entity.getViewYRot(1))).rotateZ((float)Math.toRadians(entity.getViewXRot(1))).rotateY((float)Math.toRadians(entity.getInitialYaw())).translate(-.5f,-.5f,-.5f);
-                    var transformed=root.transformPosition(new org.joml.Vector3f((float)local.x,(float)local.y,(float)local.z));var actual=entity.position().add(transformed.x,transformed.y,transformed.z);double error=expected.distanceTo(actual);rootMaxError=Math.max(rootMaxError,error);rootSamples++;if(Math.abs(entity.getViewYRot(1)%90)>1)nonAxialSamples++;
+                    var transformed=root.transformPosition(new org.joml.Vector3f((float)local.x,(float)local.y,(float)local.z));var actual=entity.position().add(transformed.x,transformed.y,transformed.z);double error=expected.distanceTo(actual);rootMaxError=Math.max(rootMaxError,error);rootSamples++;if(Math.abs(entity.getViewYRot(1)%90)>1)nonAxialSamples++;if(Math.abs(entity.getViewXRot(1))>1)pitchedSamples++;
                     if(error>.01)throw new AssertionError("Create root differs from toGlobalVector: "+error+" yaw="+entity.getViewYRot(1)+" local="+local);
                 }
+                for(var passenger:entity.getPassengers())if(passenger instanceof net.minecraft.server.level.ServerPlayer player){var rider=dev.voxydistant.compat.create.CreateSources.rider(player);if(rider==null)throw new AssertionError("Mounted player lacks Create rider source");var expected=entity.toGlobalVector(new net.minecraft.world.phys.Vec3(rider.x(),rider.y(),rider.z()),1).add(0,rider.worldYOffset(),0);var root=new org.joml.Matrix4f().translation(0,.5f,0).rotateY((float)Math.toRadians(entity.getViewYRot(1))).rotateZ((float)Math.toRadians(entity.getViewXRot(1))).rotateY((float)Math.toRadians(entity.getInitialYaw())).translate(-.5f,-.5f,-.5f);var p=root.transformPosition(new org.joml.Vector3f((float)rider.x(),(float)rider.y(),(float)rider.z()));var actual=entity.position().add(p.x,p.y+rider.worldYOffset(),p.z);double error=expected.distanceTo(actual);riderTransformMaxError=Math.max(riderTransformMaxError,error);if(error>.01)throw new AssertionError("Rider worldYOffset transformed incorrectly: "+error);}
             }
         });
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-rider").then(net.minecraft.commands.Commands.argument("player",com.mojang.brigadier.arguments.StringArgumentType.word()).then(net.minecraft.commands.Commands.argument("seat",com.mojang.brigadier.arguments.IntegerArgumentType.integer(-1,1)).executes(context->{
@@ -61,7 +63,7 @@ public final class CreateAssemblySmoke {
             var level=context.getSource().getLevel();var report=new LinkedHashMap<String,Object>();int entities=0,active=0,readyBlocks=0;
             for(var train:Create.RAILWAYS.trains.values())for(var carriage:train.carriages){var entity=carriage.anyAvailableEntity();if(entity!=null){entities++;if(com.simibubi.create.content.trains.entity.CarriageEntityHandler.isActiveChunk(level,entity.blockPosition()))active++;}}
             var poses=dev.voxydistant.compat.create.CreateSources.samples();for(var pose:poses){var shape=dev.voxydistant.compat.create.CreateSources.readyShape(pose.key().carriage(),pose.shapeVersion());if(shape!=null)readyBlocks+=shape.blocks().size();}
-            report.put("trains",Create.RAILWAYS.trains.size());report.put("entities",entities);report.put("activeEntities",active);report.put("poses",poses);report.put("readyBlocks",readyBlocks);report.put("rootSamples",rootSamples);report.put("nonAxialSamples",nonAxialSamples);report.put("rootMaxError",rootMaxError);report.put("source",dev.voxydistant.compat.create.CreateSources.diagnostics());System.out.println("CREATE_SOURCE_STATE "+new com.google.gson.Gson().toJson(report));return 1;
+            report.put("trains",Create.RAILWAYS.trains.size());report.put("entities",entities);report.put("activeEntities",active);report.put("poses",poses);report.put("readyBlocks",readyBlocks);report.put("rootSamples",rootSamples);report.put("nonAxialSamples",nonAxialSamples);report.put("pitchedSamples",pitchedSamples);report.put("rootMaxError",rootMaxError);report.put("riderTransformMaxError",riderTransformMaxError);report.put("sampleThread",Thread.currentThread().getName());report.put("source",dev.voxydistant.compat.create.CreateSources.diagnostics());System.out.println("CREATE_SOURCE_STATE "+new com.google.gson.Gson().toJson(report));return 1;
         })));
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-shape").then(net.minecraft.commands.Commands.argument("scene",com.mojang.brigadier.arguments.StringArgumentType.word()).executes(context->{
             var level=context.getSource().getLevel();String scene=com.mojang.brigadier.arguments.StringArgumentType.getString(context,"scene");var carriage=Create.RAILWAYS.trains.values().iterator().next().carriages.getFirst();
@@ -85,9 +87,9 @@ public final class CreateAssemblySmoke {
         var track=AllBlocks.TRACK.getDefaultState().setValue(TrackBlock.SHAPE,TrackShape.XO);
         for(int x=-16;x<=64;x++){level.setBlock(new BlockPos(x,-1,0),Blocks.STONE.defaultBlockState(),3);level.setBlock(new BlockPos(x,0,0),track,3);}
         if(Boolean.getBoolean("voxyDistant.curvedTrack")){
-            var start=new BlockPos(-16,0,0);var end=new BlockPos(-32,0,16);
+            int rise=Integer.getInteger("voxyDistant.trackRise",0);var start=new BlockPos(-16,0,0);var end=new BlockPos(-32,rise,16);
             for(int x=-3;x<=-1;x++)for(int z=0;z<=4;z++)level.setChunkForced(x,z,true);
-            for(int z=16;z<=64;z++){level.removeBlock(new BlockPos(-32,0,z),false);level.setBlock(new BlockPos(-32,-1,z),Blocks.STONE.defaultBlockState(),3);level.setBlock(new BlockPos(-32,0,z),track.setValue(TrackBlock.SHAPE,TrackShape.ZO),3);}
+            for(int z=16;z<=64;z++){for(int y=0;y<=8;y++)level.removeBlock(new BlockPos(-32,y,z),false);level.setBlock(new BlockPos(-32,rise-1,z),Blocks.STONE.defaultBlockState(),3);level.setBlock(new BlockPos(-32,rise,z),track.setValue(TrackBlock.SHAPE,TrackShape.ZO),3);}
             level.setBlock(start,track.setValue(TrackBlock.HAS_BE,true),3);level.setBlock(end,track.setValue(TrackBlock.SHAPE,TrackShape.ZO).setValue(TrackBlock.HAS_BE,true),3);
             var a=((com.simibubi.create.content.trains.track.ITrackBlock)track.getBlock()).getCurveStart(level,start,level.getBlockState(start),new net.minecraft.world.phys.Vec3(-1,0,0));var b=((com.simibubi.create.content.trains.track.ITrackBlock)track.getBlock()).getCurveStart(level,end,level.getBlockState(end),new net.minecraft.world.phys.Vec3(0,0,-1));
             var curve=new com.simibubi.create.content.trains.track.BezierConnection(net.createmod.catnip.data.Couple.create(start,end),net.createmod.catnip.data.Couple.create(a,b),net.createmod.catnip.data.Couple.create(new net.minecraft.world.phys.Vec3(-1,0,0),new net.minecraft.world.phys.Vec3(0,0,-1)),net.createmod.catnip.data.Couple.create(new net.minecraft.world.phys.Vec3(0,1,0),new net.minecraft.world.phys.Vec3(0,1,0)),true,false,com.simibubi.create.content.trains.track.TrackMaterial.ANDESITE);
