@@ -59,6 +59,29 @@ final class ObjectRenderProbe {
         this.pipeline.getObjectRenderer().setInstances(List.copyOf(instances));
         result.addProperty("objects", instances.size());
         result.addProperty("pipeline", this.pipeline.getClass().getSimpleName());
+        if (net.minecraftforge.fml.ModList.get().isLoaded("super_resolution")) {
+            try {
+                var sr = Class.forName("io.homo.superresolution.common.SuperResolution");
+                var config = Class.forName("io.homo.superresolution.common.config.SuperResolutionConfig");
+                var sizes = Class.forName("io.homo.superresolution.common.minecraft.handler.RenderHandlerManager");
+                var description = sr.getMethod("getAlgorithmDescription").invoke(null);
+                result.addProperty("sr_algorithm", (String)description.getClass().getMethod("getCodeName").invoke(description));
+                result.addProperty("sr_algorithm_class", sr.getMethod("getCurrentAlgorithm").invoke(null).getClass().getName());
+                result.addProperty("sr_initialized", (Boolean)sr.getField("isRenderingInitialized").get(null));
+                result.addProperty("sr_enabled", (Boolean)config.getMethod("isEnableUpscale").invoke(null));
+                result.addProperty("sr_ratio", (Float)config.getMethod("getUpscaleRatio").invoke(null));
+                result.addProperty("sr_render_scale", (Float)config.getMethod("getRenderScaleFactor").invoke(null));
+                for (String dimension : List.of("RenderWidth", "RenderHeight", "ScreenWidth", "ScreenHeight"))
+                    result.addProperty("sr_" + dimension, (Integer)sizes.getMethod("get" + dimension).invoke(null));
+                var full = Class.forName("me.cortex.voxy.client.compat.sr.FullDepth");
+                result.addProperty("sr_full_depth_available", (Boolean)full.getMethod("available").invoke(null));
+                result.addProperty("sr_full_depth_active", (Boolean)full.getMethod("active").invoke(null));
+                result.addProperty("noxy_view_width", renderer.getViewport().width);
+                result.addProperty("noxy_view_height", renderer.getViewport().height);
+            } catch (ReflectiveOperationException exception) {
+                throw new IllegalStateException("Cannot inspect Super Resolution acceptance state", exception);
+            }
+        }
         return result;
     }
 
