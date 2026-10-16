@@ -11,10 +11,26 @@ public final class ObjectPackets {
     public record Reset(int epoch, String dimension, long tick, int capacity) {}
     public record Subscription(int epoch, boolean enabled, int radius, int capacity, int bandwidthKiB) {}
     public record PlayerAdded(int epoch, int handle, UUID uuid, int entityId, int appearanceVersion,
-                              PlayerArmor armor, PoseTimeline.Sample pose) {}
+                              PlayerArmor armor, PoseTimeline.Sample pose, int relationVersion, int parentHandle) {
+        public PlayerAdded(int epoch, int handle, UUID uuid, int entityId, int appearanceVersion,
+                           PlayerArmor armor, PoseTimeline.Sample pose) {
+            this(epoch, handle, uuid, entityId, appearanceVersion, armor, pose, 1, 0);
+        }
+    }
+    public enum VehicleKind { BOAT, CHEST_BOAT, MINECART }
+    /** Position delta from logical anchor; yaw and pitch are absolute visual body angles. */
+    public record VehicleVisual(float dx, float dy, float dz, float yaw, float pitch) {}
+    public record VehicleAdded(int epoch, int handle, UUID uuid, int entityId, VehicleKind kind, int variant,
+                               PoseTimeline.Sample pose, VehicleVisual visual) {}
+    public record Relation(int epoch, int handle, int relationVersion, int parentHandle,
+                           PoseTimeline.Sample boundaryPose, boolean reset) {}
     public record Appearance(int epoch, int handle, int appearanceVersion, PlayerArmor armor) {}
-    public record Removed(int epoch, int handle) {}
-    public record Pose(int handle, PoseTimeline.Sample sample) {}
+    public record Removed(int epoch, int handle, long effectiveTick) {
+        public Removed(int epoch, int handle) { this(epoch, handle, 0); }
+    }
+    public record Pose(int handle, PoseTimeline.Sample sample, int relationVersion, VehicleVisual visual) {
+        public Pose(int handle, PoseTimeline.Sample sample) { this(handle, sample, 1, null); }
+    }
     public record Poses(int epoch, List<Pose> values) {}
 
     public static void writeReset(Reset m, FriendlyByteBuf b) {
@@ -39,10 +55,44 @@ public final class ObjectPackets {
     public static void writePlayerAdded(PlayerAdded m, FriendlyByteBuf b) {
         b.writeInt(m.epoch); b.writeInt(m.handle); b.writeUUID(m.uuid);
         b.writeInt(m.entityId); b.writeInt(m.appearanceVersion); writeArmor(m.armor, b); writeSample(m.pose, b);
+        b.writeInt(m.relationVersion); b.writeInt(m.parentHandle);
     }
     public static PlayerAdded readPlayerAdded(FriendlyByteBuf b) {
         return new PlayerAdded(bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE),
-                b.readUUID(), bounded(b.readInt(), 0, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE), readArmor(b), readSample(b));
+                b.readUUID(), bounded(b.readInt(), 0, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE), readArmor(b), readSample(b),
+                bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 0, Integer.MAX_VALUE));
+    }
+
+    public static void writeVehicleAdded(VehicleAdded m, FriendlyByteBuf b) {
+        b.writeInt(m.epoch); b.writeInt(m.handle); b.writeUUID(m.uuid); b.writeInt(m.entityId);
+        b.writeByte(m.kind.ordinal()); b.writeByte(m.variant); writeSample(m.pose, b); writeVisual(m.visual, b);
+    }
+    public static VehicleAdded readVehicleAdded(FriendlyByteBuf b) {
+        int epoch = bounded(b.readInt(), 1, Integer.MAX_VALUE), handle = bounded(b.readInt(), 1, Integer.MAX_VALUE);
+        UUID uuid = b.readUUID(); int entity = bounded(b.readInt(), 0, Integer.MAX_VALUE);
+        VehicleKind kind = VEHICLE_KINDS[bounded(b.readUnsignedByte(), 0, 2)];
+        int variant = bounded(b.readUnsignedByte(), 0, kind == VehicleKind.MINECART ? 0 : 8);
+        var pose = readSample(b); var visual = readVisual(b);
+        if ((kind == VehicleKind.MINECART) != (visual != null)) throw new IllegalArgumentException("Vehicle visual does not match its kind");
+        return new VehicleAdded(epoch, handle, uuid, entity, kind, variant, pose, visual);
+    }
+    public static void writeRelation(Relation m, FriendlyByteBuf b) {
+        b.writeInt(m.epoch); b.writeInt(m.handle); b.writeInt(m.relationVersion); b.writeInt(m.parentHandle);
+        writeSample(m.boundaryPose, b); b.writeBoolean(m.reset);
+    }
+    public static Relation readRelation(FriendlyByteBuf b) {
+        return new Relation(bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE),
+                bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 0, Integer.MAX_VALUE), readSample(b), b.readBoolean());
+    }
+    private static final VehicleKind[] VEHICLE_KINDS = VehicleKind.values();
+    private static void writeVisual(VehicleVisual m, FriendlyByteBuf b) {
+        b.writeBoolean(m != null);
+        if (m != null) { b.writeFloat(m.dx); b.writeFloat(m.dy); b.writeFloat(m.dz); b.writeFloat(m.yaw); b.writeFloat(m.pitch); }
+    }
+    private static VehicleVisual readVisual(FriendlyByteBuf b) {
+        if (!b.readBoolean()) return null;
+        return new VehicleVisual((float)coordinate(b.readFloat(), 4), (float)coordinate(b.readFloat(), 4),
+                (float)coordinate(b.readFloat(), 4), (float)coordinate(b.readFloat(), 360), (float)coordinate(b.readFloat(), 180));
     }
 
     public static void writeAppearance(Appearance m, FriendlyByteBuf b) {
@@ -71,15 +121,15 @@ public final class ObjectPackets {
         return new PlayerArmor.Piece(material, material == PlayerArmor.Material.LEATHER ? b.readUnsignedMedium() : 0xFFFFFF);
     }
 
-    public static void writeRemoved(Removed m, FriendlyByteBuf b) { b.writeInt(m.epoch); b.writeInt(m.handle); }
+    public static void writeRemoved(Removed m, FriendlyByteBuf b) { b.writeInt(m.epoch); b.writeInt(m.handle); b.writeLong(m.effectiveTick); }
     public static Removed readRemoved(FriendlyByteBuf b) {
-        return new Removed(bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE));
+        return new Removed(bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE), nonnegative(b.readLong()));
     }
 
-    /** Pose is 51 bytes: handle 4, sequence/tick 16, position 24, angles 6, flags 1. */
-    public static void writePose(Pose m, FriendlyByteBuf b) { b.writeInt(m.handle); writeSample(m.sample, b); }
+    /** Pose is 56 bytes for players/boats, 76 with minecart visual correction. */
+    public static void writePose(Pose m, FriendlyByteBuf b) { b.writeInt(m.handle); writeSample(m.sample, b); b.writeInt(m.relationVersion); writeVisual(m.visual, b); }
     public static Pose readPose(FriendlyByteBuf b) {
-        return new Pose(bounded(b.readInt(), 1, Integer.MAX_VALUE), readSample(b));
+        return new Pose(bounded(b.readInt(), 1, Integer.MAX_VALUE), readSample(b), bounded(b.readInt(), 0, Integer.MAX_VALUE), readVisual(b));
     }
 
     public static void writePoses(Poses m, FriendlyByteBuf b) {

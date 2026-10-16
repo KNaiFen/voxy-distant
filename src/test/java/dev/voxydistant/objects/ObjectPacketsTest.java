@@ -34,11 +34,11 @@ class ObjectPacketsTest {
         var subscription = new ObjectPackets.Subscription(3, true, 8192, 256, 131072);
         assertEquals(subscription, roundtrip(subscription, ObjectPackets::writeSubscription, ObjectPackets::readSubscription, 17));
         var removed = new ObjectPackets.Removed(5, 42);
-        assertEquals(removed, roundtrip(removed, ObjectPackets::writeRemoved, ObjectPackets::readRemoved, 8));
+        assertEquals(removed, roundtrip(removed, ObjectPackets::writeRemoved, ObjectPackets::readRemoved, 16));
         var added = new ObjectPackets.PlayerAdded(1, 42, UUID.randomUUID(), 0, 1, EMPTY_ARMOR, SAMPLE);
-        assertEquals(added, roundtrip(added, ObjectPackets::writePlayerAdded, ObjectPackets::readPlayerAdded, 83));
+        assertEquals(added, roundtrip(added, ObjectPackets::writePlayerAdded, ObjectPackets::readPlayerAdded, 91));
         var pose = new ObjectPackets.Pose(42, SAMPLE);
-        assertEquals(pose, roundtrip(pose, ObjectPackets::writePose, ObjectPackets::readPose, 51));
+        assertEquals(pose, roundtrip(pose, ObjectPackets::writePose, ObjectPackets::readPose, 56));
     }
 
     @Test void armorAppearancesRoundtripAllMaterialsAndLeatherRgb() {
@@ -49,13 +49,49 @@ class ObjectPacketsTest {
             var appearance = new ObjectPackets.Appearance(2, 42, 17, armor);
             assertEquals(appearance, roundtrip(appearance, ObjectPackets::writeAppearance, ObjectPackets::readAppearance, 12 + armorBytes));
             var added = new ObjectPackets.PlayerAdded(2, 42, UUID.randomUUID(), 1, 17, armor, SAMPLE);
-            assertEquals(added, roundtrip(added, ObjectPackets::writePlayerAdded, ObjectPackets::readPlayerAdded, 79 + armorBytes));
+            assertEquals(added, roundtrip(added, ObjectPackets::writePlayerAdded, ObjectPackets::readPlayerAdded, 87 + armorBytes));
         }
         var mixed = new PlayerArmor(new PlayerArmor.Piece(PlayerArmor.Material.LEATHER, 0),
                 new PlayerArmor.Piece(PlayerArmor.Material.DIAMOND, 0xFFFFFF), EMPTY,
                 new PlayerArmor.Piece(PlayerArmor.Material.LEATHER, 0xFFFFFF));
         var appearance = new ObjectPackets.Appearance(1, 1, Integer.MAX_VALUE, mixed);
         assertEquals(appearance, roundtrip(appearance, ObjectPackets::writeAppearance, ObjectPackets::readAppearance, 22));
+    }
+
+    @Test void vehicleAndRelationRoundtripWithExactPayloadBounds() {
+        var visual = new ObjectPackets.VehicleVisual(.125f, -.25f, .5f, -179.5f, 35);
+        for (var kind : ObjectPackets.VehicleKind.values()) {
+            var added = new ObjectPackets.VehicleAdded(1, 2, UUID.randomUUID(), 3, kind,
+                    kind == ObjectPackets.VehicleKind.MINECART ? 0 : 8, SAMPLE,
+                    kind == ObjectPackets.VehicleKind.MINECART ? visual : null);
+            assertEquals(added, roundtrip(added, ObjectPackets::writeVehicleAdded, ObjectPackets::readVehicleAdded,
+                    kind == ObjectPackets.VehicleKind.MINECART ? 98 : 78));
+        }
+        var relation = new ObjectPackets.Relation(1, 2, 3, 4, SAMPLE, false);
+        assertEquals(relation, roundtrip(relation, ObjectPackets::writeRelation, ObjectPackets::readRelation, 64));
+        var removed = new ObjectPackets.Removed(1, 2, 999);
+        assertEquals(removed, roundtrip(removed, ObjectPackets::writeRemoved, ObjectPackets::readRemoved, 16));
+        var pose = new ObjectPackets.Pose(1, SAMPLE, 0, visual);
+        assertEquals(pose, roundtrip(pose, ObjectPackets::writePose, ObjectPackets::readPose, 76));
+        var batch = new ObjectPackets.Poses(1, java.util.Collections.nCopies(64, pose));
+        assertEquals(batch, roundtrip(batch, ObjectPackets::writePoses, ObjectPackets::readPoses, 4869));
+    }
+
+    @Test void rejectsInvalidVehicleAndRelationWireFields() {
+        for (int version : new int[]{0, -1}) rejects(b -> ObjectPackets.writeRelation(
+                new ObjectPackets.Relation(1, 2, version, 0, SAMPLE, false), b), ObjectPackets::readRelation);
+        rejects(b -> ObjectPackets.writeRelation(new ObjectPackets.Relation(1, 2, 1, -1, SAMPLE, false), b), ObjectPackets::readRelation);
+        rejects(b -> ObjectPackets.writeRemoved(new ObjectPackets.Removed(1, 2, -1), b), ObjectPackets::readRemoved);
+        rejects(b -> ObjectPackets.writePose(new ObjectPackets.Pose(1, SAMPLE, -1, null), b), ObjectPackets::readPose);
+        for (float value : new float[]{Float.NaN, Float.POSITIVE_INFINITY, 4.01f}) rejects(b -> ObjectPackets.writePose(
+                new ObjectPackets.Pose(1, SAMPLE, 0, new ObjectPackets.VehicleVisual(value, 0, 0, 0, 0)), b), ObjectPackets::readPose);
+        for (int variant : new int[]{1, 255}) rejects(b -> ObjectPackets.writeVehicleAdded(
+                new ObjectPackets.VehicleAdded(1, 2, UUID.randomUUID(), 3, ObjectPackets.VehicleKind.MINECART, variant, SAMPLE, null), b), ObjectPackets::readVehicleAdded);
+        rejects(b -> ObjectPackets.writeVehicleAdded(new ObjectPackets.VehicleAdded(1, 2, UUID.randomUUID(), 3,
+                ObjectPackets.VehicleKind.MINECART, 0, SAMPLE, null), b), ObjectPackets::readVehicleAdded);
+        rejects(b -> ObjectPackets.writeVehicleAdded(new ObjectPackets.VehicleAdded(1, 2, UUID.randomUUID(), 3,
+                ObjectPackets.VehicleKind.BOAT, 0, SAMPLE, new ObjectPackets.VehicleVisual(0, 0, 0, 0, 0)), b), ObjectPackets::readVehicleAdded);
+        rejects(b -> { b.writeInt(1); b.writeInt(2); b.writeUUID(UUID.randomUUID()); b.writeInt(3); b.writeByte(3); }, ObjectPackets::readVehicleAdded);
     }
 
     @Test void rejectsInvalidAppearanceBoundsAndMaterialIds() {
@@ -78,7 +114,7 @@ class ObjectPacketsTest {
     @Test void angularQuantizationStaysWithinHalfAUnit() {
         for (float angle : new float[]{-1080, -540, -180, -179.999f, -.001f, 0, .001f, 179.999f, 180, 540, 1079.9f}) {
             var sample = new PoseTimeline.Sample(0, 0, 0, 0, 0, angle, angle, angle, 0);
-            var decoded = roundtrip(new ObjectPackets.Pose(1, sample), ObjectPackets::writePose, ObjectPackets::readPose, 51).sample();
+            var decoded = roundtrip(new ObjectPackets.Pose(1, sample), ObjectPackets::writePose, ObjectPackets::readPose, 56).sample();
             double error = Math.IEEEremainder(angle - decoded.bodyYaw(), 360);
             assertTrue(Math.abs(error) <= 180.0 / 65536 + .00002, "angle=" + angle);
             assertEquals(decoded.bodyYaw(), decoded.headYaw()); assertEquals(decoded.bodyYaw(), decoded.pitch());
@@ -88,9 +124,9 @@ class ObjectPacketsTest {
     @Test void batchesRespectTheLimitAndRetainOrder() {
         var pose = new ObjectPackets.Pose(1, SAMPLE);
         var batch = new ObjectPackets.Poses(1, java.util.Collections.nCopies(64, pose));
-        assertEquals(batch, roundtrip(batch, ObjectPackets::writePoses, ObjectPackets::readPoses, 3269));
+        assertEquals(batch, roundtrip(batch, ObjectPackets::writePoses, ObjectPackets::readPoses, 3589));
         var pair = new ObjectPackets.Poses(1, List.of(pose, new ObjectPackets.Pose(2, SAMPLE)));
-        assertEquals(pair, roundtrip(pair, ObjectPackets::writePoses, ObjectPackets::readPoses, 107));
+        assertEquals(pair, roundtrip(pair, ObjectPackets::writePoses, ObjectPackets::readPoses, 117));
         for (int size : new int[]{0, 65}) rejects(b -> { b.writeInt(1); b.writeVarInt(size); }, ObjectPackets::readPoses);
         rejects(b -> { b.writeInt(0); b.writeVarInt(1); ObjectPackets.writePose(pose, b); }, ObjectPackets::readPoses);
     }

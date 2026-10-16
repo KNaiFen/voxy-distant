@@ -18,8 +18,8 @@ import java.util.function.Supplier;
 /** Optional object stream; independent of terrain protocol and receive sessions. */
 public final class ObjectProtocol {
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
-            new ResourceLocation("voxy_distant", "objects"), () -> "2",
-            NetworkRegistry.acceptMissingOr("2"), NetworkRegistry.acceptMissingOr("2"));
+            new ResourceLocation("voxy_distant", "objects"), () -> "3",
+            NetworkRegistry.acceptMissingOr("3"), NetworkRegistry.acceptMissingOr("3"));
 
     public static void register() {
         CHANNEL.registerMessage(0, ObjectPackets.Reset.class, ObjectPackets::writeReset, ObjectPackets::readReset,
@@ -37,6 +37,10 @@ public final class ObjectProtocol {
         CHANNEL.registerMessage(4, ObjectPackets.Poses.class, ObjectPackets::writePoses, ObjectPackets::readPoses,
                 ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(5, ObjectPackets.Appearance.class, ObjectPackets::writeAppearance, ObjectPackets::readAppearance,
+                ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(6, ObjectPackets.VehicleAdded.class, ObjectPackets::writeVehicleAdded, ObjectPackets::readVehicleAdded,
+                ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(7, ObjectPackets.Relation.class, ObjectPackets::writeRelation, ObjectPackets::readRelation,
                 ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
     }
 

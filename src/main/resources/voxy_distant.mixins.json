@@ -13,7 +13,8 @@
     "VanillaSendMixin",
     "SectionPacketAccessor",
     "ConnectionReadMixin",
-    "PlayerTeleportMixin"
+    "PlayerTeleportMixin",
+    "VehicleTeleportMixin"
   ],
   "client": [
     "ObjectRenderMixin",
