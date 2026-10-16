@@ -31,6 +31,14 @@ public final class CreateAssemblySmoke {
     private boolean attempted;
     private int assembledTick;
     public static void registerCommands(){
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-drive").then(net.minecraft.commands.Commands.argument("ticks",com.mojang.brigadier.arguments.IntegerArgumentType.integer(1,200)).executes(context->{
+            var player=context.getSource().getServer().getPlayerList().getPlayerByName("ObjectActor");var carriage=Create.RAILWAYS.trains.values().iterator().next().carriages.getFirst();var entity=carriage.anyAvailableEntity();
+            var controls=entity.getContraption().getBlocks().entrySet().stream().filter(entry->entry.getValue().state().is(AllBlocks.TRAIN_CONTROLS.get())).findFirst().orElseThrow().getKey();
+            entity.addSittingPassenger(player,0);if(!entity.startControlling(controls,player))throw new AssertionError("Normal Create driving rejected");entity.setControllingPlayer(player.getUUID());
+            final int[] remaining={com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(context,"ticks")};
+            var listener=new java.util.function.Consumer<TickEvent.ServerTickEvent>(){boolean done;public void accept(TickEvent.ServerTickEvent tick){if(done||tick.phase!=TickEvent.Phase.END)return;boolean braking=remaining[0]--<=0;if(!entity.control(controls,braking?Set.of(4):Set.of(0),player))throw new AssertionError("Create driving lost controls");if(braking&&Math.abs(carriage.train.speed)<.001){entity.stopControlling(controls);done=true;System.out.println("CREATE_DRIVE_STOPPED position="+entity.position());}}};
+            MinecraftForge.EVENT_BUS.addListener(listener);System.out.println("CREATE_DRIVE_STARTED ticks="+remaining[0]+" position="+entity.position());return 1;
+        }))));
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-source").executes(context->{
             var level=context.getSource().getLevel();var report=new LinkedHashMap<String,Object>();int entities=0,active=0,readyBlocks=0;
             for(var train:Create.RAILWAYS.trains.values())for(var carriage:train.carriages){var entity=carriage.anyAvailableEntity();if(entity!=null){entities++;if(com.simibubi.create.content.trains.entity.CarriageEntityHandler.isActiveChunk(level,entity.blockPosition()))active++;}}
@@ -60,10 +68,11 @@ public final class CreateAssemblySmoke {
         for(int x=-16;x<=64;x++){level.setBlock(new BlockPos(x,-1,0),Blocks.STONE.defaultBlockState(),3);level.setBlock(new BlockPos(x,0,0),track,3);}
         level.setBlock(STATION,AllBlocks.TRACK_STATION.getDefaultState(),3);station=(StationBlockEntity)level.getBlockEntity(STATION);
         var target=new CompoundTag();target.put("TargetTrack",NbtUtils.writeBlockPos(TARGET.subtract(STATION)));target.putBoolean("TargetDirection",true);target.putBoolean("Ortho",true);station.edgePoint.read(target,false);
-        var bogey=AllBlocks.SMALL_BOGEY.getDefaultState().setValue(AbstractBogeyBlock.AXIS,Direction.Axis.X);
+        var bogey=(Boolean.getBoolean("voxyDistant.largeBogey")?AllBlocks.LARGE_BOGEY:AllBlocks.SMALL_BOGEY).getDefaultState().setValue(AbstractBogeyBlock.AXIS,Direction.Axis.X);
         level.setBlock(new BlockPos(0,1,0),bogey,3);level.setBlock(new BlockPos(8,1,0),bogey,3);
         for(int x=0;x<=8;x++)level.setBlock(new BlockPos(x,2,0),Blocks.STONE.defaultBlockState(),3);
         level.setBlock(new BlockPos(1,3,0),AllBlocks.TRAIN_CONTROLS.getDefaultState().setValue(ControlsBlock.FACING,Direction.EAST),3);
+        if(Boolean.getBoolean("voxyDistant.driverSeat"))level.setBlock(new BlockPos(2,3,0),AllBlocks.SEATS.get(net.minecraft.world.item.DyeColor.WHITE).getDefaultState(),3);
         level.addFreshEntity(new SuperGlueEntity(level,new AABB(0,1,0,9,4,1)));
         System.out.println("CREATE_ASSEMBLY_PLACED station="+STATION+" target="+station.edgePoint.getGlobalPosition());
     }
