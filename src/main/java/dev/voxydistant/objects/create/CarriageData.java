@@ -12,7 +12,9 @@ public final class CarriageData {
     /** shapeVersion zero means that no live or supported serialized shape source is available yet. */
     public record Pose(Key key, long tick, double x, double y, double z, float yaw, float pitch,
                        float initialYaw, int cutoffMin, int cutoffMax, int entityId, UUID entityUuid, int shapeVersion) {}
-    public record Block(long pos, BlockState state) {}
+    public record Block(long pos, BlockState state, boolean requiresData) {
+        public Block(long pos,BlockState state){this(pos,state,false);}
+    }
     /** The producer transfers an immutable view and never writes its owned backing list again.
      * Data-dependent models are counted, never advertised as fully captured appearances. */
     public record Shape(CarriageKey key, int version, List<Block> blocks, int unsupportedDataBlocks) {}

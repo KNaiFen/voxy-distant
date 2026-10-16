@@ -57,6 +57,7 @@ public final class RemoteServer {
     private final ThreadPoolExecutor workers;
     private final ByteBudget totalBudget = new ByteBudget();
     private final ByteBudget objectBudget = new ByteBudget();
+    private final ByteBudget objectShapeBudget = new ByteBudget();
     private final Map<UUID, ByteBudget> localObjectBudgets = new HashMap<>();
     private final LoadGovernor governor = new LoadGovernor();
     private final AtomicLong sequence = new AtomicLong(System.currentTimeMillis() << 16);
@@ -322,12 +323,20 @@ public final class RemoteServer {
     }
     /** Server-thread admission shared with terrain; objects can use at most 10% of the total rate. */
     public static boolean tryObjectSend(ServerPlayer player, int bytes, int bandwidthKiB) {
+        return tryObjectSend(player,bytes,bandwidthKiB,false);
+    }
+    /** Shape fragments share terrain's total/personal buckets and a bounded 25% aggregate share. */
+    public static boolean tryObjectShapeSend(ServerPlayer player, int bytes, int bandwidthKiB) {
+        return tryObjectSend(player,bytes,bandwidthKiB,true);
+    }
+    private static boolean tryObjectSend(ServerPlayer player, int bytes, int bandwidthKiB, boolean shape) {
         var self = instance;
         if (self == null || self.stopping || !player.connection.connection.channel().isWritable()) return false;
         long now = System.nanoTime();
         double total = DistantConfig.TOTAL_MBPS.get() * 1_000_000 / 8;
         self.totalBudget.update(now, total);
-        self.objectBudget.update(now, Math.min(65536, total * .1));
+        ByteBudget share = shape ? self.objectShapeBudget : self.objectBudget;
+        share.update(now, shape ? Math.min(1_048_576,total*.25) : Math.min(65536,total*.1));
         Session terrain = self.players.get(player.getUUID());
         ByteBudget personal = terrain == null
                 ? self.localObjectBudgets.computeIfAbsent(player.getUUID(), ignored -> new ByteBudget()) : terrain.budget;
@@ -336,8 +345,8 @@ public final class RemoteServer {
         if (terrain != null && terrain.bandwidth > 0) cap = Math.min(cap, terrain.bandwidth * 1024.0);
         if (DistantConfig.PLAYER_KBPS.get() > 0) cap = Math.min(cap, DistantConfig.PLAYER_KBPS.get() * 1024.0);
         personal.update(now, cap);
-        if (bytes > Math.min(personal.available(), Math.min(self.objectBudget.available(), self.totalBudget.available()))) return false;
-        personal.spend(bytes); self.objectBudget.spend(bytes); self.totalBudget.spend(bytes);
+        if (bytes > Math.min(personal.available(), Math.min(share.available(), self.totalBudget.available()))) return false;
+        personal.spend(bytes); share.spend(bytes); self.totalBudget.spend(bytes);
         return true;
     }
     private void accept(ServerPlayer player, Protocol.Requests r) {

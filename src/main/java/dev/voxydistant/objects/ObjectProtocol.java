@@ -18,8 +18,8 @@ import java.util.function.Supplier;
 /** Optional object stream; independent of terrain protocol and receive sessions. */
 public final class ObjectProtocol {
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
-            new ResourceLocation("voxy_distant", "objects"), () -> "3",
-            NetworkRegistry.acceptMissingOr("3"), NetworkRegistry.acceptMissingOr("3"));
+            new ResourceLocation("voxy_distant", "objects"), () -> "4",
+            NetworkRegistry.acceptMissingOr("4"), NetworkRegistry.acceptMissingOr("4"));
 
     public static void register() {
         CHANNEL.registerMessage(0, ObjectPackets.Reset.class, ObjectPackets::writeReset, ObjectPackets::readReset,
@@ -42,6 +42,17 @@ public final class ObjectProtocol {
                 ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(7, ObjectPackets.Relation.class, ObjectPackets::writeRelation, ObjectPackets::readRelation,
                 ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(8, TrainPackets.Added.class, TrainPackets::writeAdded, TrainPackets::readAdded, ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(9, TrainPackets.Poses.class, TrainPackets::writePoses, TrainPackets::readPoses, ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(10, TrainPackets.ShapeRequest.class, TrainPackets::writeRequest, TrainPackets::readRequest, (message, context) -> {
+            var ctx=context.get(); ctx.enqueueWork(() -> ObjectServer.shapeRequest(ctx.getSender(),message)); ctx.setPacketHandled(true);
+        }, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(11, TrainPackets.ShapeOffer.class, TrainPackets::writeOffer, TrainPackets::readOffer, ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(12, TrainPackets.ShapeCredit.class, TrainPackets::writeCredit, TrainPackets::readCredit, (message, context) -> {
+            var ctx=context.get(); ctx.enqueueWork(() -> ObjectServer.shapeCredit(ctx.getSender(),message)); ctx.setPacketHandled(true);
+        }, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(13, TrainPackets.ShapeChunk.class, TrainPackets::writeChunk, TrainPackets::readChunk, ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(14, TrainPackets.ShapeUnavailable.class, TrainPackets::writeUnavailable, TrainPackets::readUnavailable, ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
     }
 
     private static void client(Object message, Supplier<NetworkEvent.Context> context) {

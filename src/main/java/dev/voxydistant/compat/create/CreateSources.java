@@ -86,6 +86,9 @@ public final class CreateSources {
         var source = sources.get(key);
         return source != null && source.version == version ? source.ready : null;
     }
+    public static boolean shapeTooLarge(CarriageKey key,int version){
+        var source=sources.get(key);return source!=null&&source.version==version&&source.tooLarge;
+    }
     public static void releaseShape(CarriageKey key) {
         var source = sources.get(key);
         if (source != null) { discard(source); source.demanded = false; }
@@ -174,9 +177,10 @@ public final class CreateSources {
                 if (capture.live != null) {
                     if (capture.live.hasNext()) {
                         var block = capture.live.next();
-                        capture.blocks.add(new Block(block.pos().asLong(), block.state()));
                         var update = ((ContraptionShapeAccess)source.live).voxyDistant$updateTags().get(block.pos());
-                        if (block.nbt() != null && !block.nbt().isEmpty() || update != null && !update.isEmpty()) capture.unsupported++;
+                        boolean requiresData=block.nbt()!=null&&!block.nbt().isEmpty()||update!=null&&!update.isEmpty();
+                        capture.blocks.add(new Block(block.pos().asLong(),block.state(),requiresData));
+                        if(requiresData)capture.unsupported++;
                     }
                 } else if (capture.index < capture.saved.size()) {
                     var block = capture.saved.getCompound(capture.index);
@@ -188,8 +192,9 @@ public final class CreateSources {
                         if (work == WORK_PER_TICK) break;
                         continue;
                     }
-                    capture.blocks.add(new Block(block.getLong("Pos"), capture.decoded.get(state))); capture.index++;
-                    if (!block.getCompound("Data").isEmpty() || !block.getCompound("UpdateTag").isEmpty()) capture.unsupported++;
+                    boolean requiresData=!block.getCompound("Data").isEmpty()||!block.getCompound("UpdateTag").isEmpty();
+                    capture.blocks.add(new Block(block.getLong("Pos"),capture.decoded.get(state),requiresData));capture.index++;
+                    if(requiresData)capture.unsupported++;
                 }
                 work++; progressed = true;
                 if (capture.live != null ? !capture.live.hasNext() : capture.index == capture.saved.size()) {
