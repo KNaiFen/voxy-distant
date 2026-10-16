@@ -31,6 +31,8 @@ public final class ObjectPerformanceProbe {
     private static boolean allocated, finishing;
     private static volatile boolean recording;
     private static int activeQuery = -1, queryDrops, visibleMin, visibleMax, drawMin, drawMax, count, epoch, currentDraws;
+    private static int visibleVehicleMin, visibleVehicleMax;
+    private static String scene = "players";
     private static long tick, startTime, stopTime;
     private static long pendingTickNanos;
     private static int commandTicks;
@@ -76,22 +78,27 @@ public final class ObjectPerformanceProbe {
                             if (finishing) throw new IllegalStateException("Previous GPU queries are still draining");
                             TICK.reset(); CLIENT.reset(); FRAME.reset(); SUBMIT.reset(); GPU.reset(); TEXTURES.clear(); pendingTickNanos = 0;
                             queryDrops = 0; visibleMin = drawMin = Integer.MAX_VALUE; visibleMax = drawMax = 0;
+                            visibleVehicleMin = Integer.MAX_VALUE; visibleVehicleMax = 0;
                             startTime = System.nanoTime(); recording = true;
                         }
                         case "stop" -> { recording = false; stopTime = System.nanoTime(); reportId = id; finishing = true; }
                         default -> throw new IllegalArgumentException("Unknown object performance command");
                     }
                     var ack = new JsonObject(); ack.addProperty("id", id); ack.addProperty("action", request.get("action").getAsString());
-                    ack.addProperty("synthetic_count", count); write("object-perf-ack.json", ack);
+                    ack.addProperty("synthetic_count", count); ack.addProperty("scene", scene); write("object-perf-ack.json", ack);
                 }
             } catch (IOException e) { throw new UncheckedIOException(e); }
         }
         if (source == null || source != (mc.getConnection() == null ? null : mc.getConnection().getConnection())) return;
         if (mc.isPaused()) return;
         tick++;
-        for (int first = 0; first < count; first += 64) {
+        int handles = scene.equals("vehicles") ? count * 2 : count;
+        for (int first = 0; first < handles; first += 64) {
             var poses = new ArrayList<ObjectPackets.Pose>(64);
-            for (int i = first; i < Math.min(count, first + 64); i++) poses.add(new ObjectPackets.Pose(i + 1, pose(i)));
+            for (int i = first; i < Math.min(handles, first + 64); i++) {
+                boolean vehicle = scene.equals("vehicles") && i < count;
+                poses.add(new ObjectPackets.Pose(i + 1, scene.equals("vehicles") && !vehicle ? riderPose() : pose(i), vehicle ? 0 : 1, null));
+            }
             ObjectClient.receive(source, new ObjectPackets.Poses(epoch, List.copyOf(poses)));
         }
     }
@@ -101,7 +108,10 @@ public final class ObjectPerformanceProbe {
         if (recording || finishing) throw new IllegalStateException("Seed outside the measured window");
         if (mc.level == null || mc.getConnection() == null) throw new IllegalStateException("Synthetic benchmark requires an active world");
         count = request.get("count").getAsInt();
-        if (count != 0 && count != 100) throw new IllegalArgumentException("Only 0 or 100 synthetic players are supported");
+        scene = request.has("scene") ? request.get("scene").getAsString() : "players";
+        if (!(scene.equals("players") && (count == 0 || count == 100)
+                || scene.equals("vehicles") && (count == 0 || count == 50)))
+            throw new IllegalArgumentException("Synthetic scenes support 0/100 players or 0/50 boats with riders");
         x = request.get("x").getAsDouble(); y = request.get("y").getAsDouble(); z = request.get("z").getAsDouble();
         spacing = request.has("spacing") ? request.get("spacing").getAsDouble() : 3;
         speed = request.has("speed") ? request.get("speed").getAsDouble() : 0;
@@ -110,16 +120,25 @@ public final class ObjectPerformanceProbe {
         var empty = new PlayerArmor.Piece(PlayerArmor.Material.NONE, 0xFFFFFF);
         var armor = new PlayerArmor(empty, empty, empty, empty);
         ObjectClient.receive(source, new ObjectPackets.Reset(epoch, mc.level.dimension().location().toString(), tick, 100));
+        if (scene.equals("vehicles")) for (int i = 0; i < count; i++) {
+            var uuid = new UUID(0x4F424A5645480000L, i + 1);
+            ObjectClient.receive(source, new ObjectPackets.VehicleAdded(epoch, i + 1, uuid, Integer.MAX_VALUE - i,
+                    ObjectPackets.VehicleKind.BOAT, 0, pose(i), null));
+        }
         for (int i = 0; i < count; i++) {
             var uuid = new UUID(0x4F424A5045524600L, i + 1);
-            ObjectClient.receive(source, new ObjectPackets.PlayerAdded(epoch, i + 1, uuid, Integer.MAX_VALUE - i, 1, armor, pose(i)));
+            boolean riding = scene.equals("vehicles");
+            ObjectClient.receive(source, new ObjectPackets.PlayerAdded(epoch, riding ? count + i + 1 : i + 1, uuid,
+                    Integer.MAX_VALUE - count - i, 1, armor, riding ? riderPose() : pose(i), 1, riding ? i + 1 : 0));
         }
     }
 
     private static PoseTimeline.Sample pose(int i) {
+        float heading = scene.equals("vehicles") ? yaw + (float)Math.sin(tick / 150.0) * 20 : yaw;
         return new PoseTimeline.Sample(tick, tick, x + (i % 10 - 4.5) * spacing + Math.sin(tick / 100.0) * speed * 5,
-                y, z + (i / 10) * spacing, yaw, yaw, 0, 0);
+                y, z + (i / 10) * spacing, heading, heading, 0, 0);
     }
+    private static PoseTimeline.Sample riderPose() { return new PoseTimeline.Sample(tick, tick, 0, -.45, 0, 0, 0, 0, 0); }
 
     public static long start() { return ENABLED && recording ? System.nanoTime() : 0; }
     public static void tickEnd(long start) {
@@ -131,6 +150,7 @@ public final class ObjectPerformanceProbe {
         long elapsed = System.nanoTime() - start;
         CLIENT.add(elapsed); FRAME.add(elapsed + pendingTickNanos); pendingTickNanos = 0;
         int visible = ObjectClient.visible(); visibleMin = Math.min(visibleMin, visible); visibleMax = Math.max(visibleMax, visible);
+        int vehicles = ObjectClient.visibleVehicles(); visibleVehicleMin = Math.min(visibleVehicleMin, vehicles); visibleVehicleMax = Math.max(visibleVehicleMax, vehicles);
     }
 
     public static long rendererStart(List<me.cortex.voxy.client.core.rendering.objects.DistantObjectRenderer.Instance> instances) {
@@ -168,14 +188,16 @@ public final class ObjectPerformanceProbe {
         if (!finishing) return;
         for (boolean pending : PENDING) if (pending) return;
         var out = new JsonObject(); out.addProperty("id", reportId); out.addProperty("synthetic_count", count);
+        out.addProperty("scene", scene); out.addProperty("synthetic_vehicles", scene.equals("vehicles") ? count : 0); out.addProperty("synthetic_players", count);
         out.addProperty("duration_seconds", (stopTime - startTime) / 1e9);
         out.addProperty("visible_min", visibleMin == Integer.MAX_VALUE ? 0 : visibleMin); out.addProperty("visible_max", visibleMax);
+        out.addProperty("visible_vehicles_min", visibleVehicleMin == Integer.MAX_VALUE ? 0 : visibleVehicleMin); out.addProperty("visible_vehicles_max", visibleVehicleMax);
         out.addProperty("submitted_draws_min", drawMin == Integer.MAX_VALUE ? 0 : drawMin); out.addProperty("submitted_draws_max", drawMax);
         out.addProperty("unique_texture_ids", TEXTURES.size()); out.addProperty("gpu_query_drops", queryDrops);
         out.addProperty("gpu_scope", "Nonempty submitted render HEAD through RETURN: CPU cull gaps, attachments/clear, draws, depth merge and source bridge; asynchronous timestamps");
         out.addProperty("cpu_scope", "nanoTime elapsed wall time; tick/render/submit percentiles are independent and must not be summed");
         out.addProperty("combined_cpu_scope", "Each ObjectClient.render elapsed plus all ObjectClient.tick elapsed since the preceding object render");
-        out.addProperty("skin_scope", "100 distinct UUIDs use Minecraft default skins; unique texture IDs are not 100 independent skins");
+        out.addProperty("skin_scope", "Distinct synthetic player UUIDs use Minecraft default skins; unique texture IDs include vehicles and do not imply independent custom skins");
         out.add("client_tick", TICK.json()); out.add("client_render", CLIENT.json()); out.add("client_tick_plus_render", FRAME.json()); out.add("renderer_submit", SUBMIT.json());
         out.add("renderer_gpu", GPU.json());
         write("object-perf-result.json", out); finishing = false; release();
