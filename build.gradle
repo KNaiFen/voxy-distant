@@ -25,8 +25,14 @@ def nativeFiles = [
 if (nativeFiles == null) throw new GradleException("Unknown nativePlatform '${nativePlatform}'; use windows, linux or macos-arm64")
 
 repositories {
+    maven {
+        url = uri('../.upstream/maven')
+        content { includeGroup 'com.simibubi.create'; includeGroup 'dev.engine-room.flywheel'; includeGroup 'net.createmod.ponder'; includeGroup 'com.tterrag.registrate'; includeGroup 'dev.mrjulsen' }
+    }
     mavenCentral()
     maven { url = 'https://api.modrinth.com/maven' }
+    maven { url = 'https://maven.createmod.net'; content { includeGroup 'com.simibubi.create'; includeGroup 'dev.engine-room.flywheel'; includeGroup 'net.createmod.ponder' } }
+    maven { url = 'https://maven.tterrag.com'; content { includeGroup 'com.tterrag.registrate' } }
 }
 sourceSets {
     smoke { compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath }
@@ -69,6 +75,18 @@ dependencies {
     compileOnly files(voxyJar)
     testImplementation files(voxyJar)
     modCompileOnly 'maven.modrinth:embeddium:0.3.31+mc1.20.1'
+    modCompileOnly 'com.simibubi.create:create-1.20.1:6.0.8-291:slim'
+    modCompileOnly 'dev.engine-room.flywheel:flywheel-forge-api-1.20.1:1.0.5'
+    modCompileOnly 'net.createmod.ponder:Ponder-Forge-1.20.1:1.0.91'
+    modCompileOnly 'com.tterrag.registrate:Registrate:MC1.20-1.3.3'
+    if (providers.gradleProperty('lodCreate').isPresent()) {
+        modRuntimeOnly 'com.simibubi.create:create-1.20.1:6.0.8-291:slim'
+        modRuntimeOnly 'dev.engine-room.flywheel:flywheel-forge-1.20.1:1.0.5'
+        modRuntimeOnly 'net.createmod.ponder:Ponder-Forge-1.20.1:1.0.91'
+        modRuntimeOnly 'com.tterrag.registrate:Registrate:MC1.20-1.3.3'
+        // Local test coordinate preserves the original CTT 1.0.0 JAR and lets ModDev remap it.
+        modRuntimeOnly 'dev.mrjulsen:createthreadedtrains:1.0.0-local'
+    }
     if (providers.gradleProperty('clientSmoke').isPresent() || providers.gradleProperty('lodClient').isPresent()) {
         runtimeOnly files(voxyJar)
         modRuntimeOnly 'maven.modrinth:embeddium:0.3.31+mc1.20.1'
