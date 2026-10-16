@@ -107,7 +107,10 @@ public final class CreateAssemblySmoke {
         level.setBlock(STATION,AllBlocks.TRACK_STATION.getDefaultState(),3);station=(StationBlockEntity)level.getBlockEntity(STATION);
         var target=new CompoundTag();target.put("TargetTrack",NbtUtils.writeBlockPos(TARGET.subtract(STATION)));target.putBoolean("TargetDirection",true);target.putBoolean("Ortho",true);station.edgePoint.read(target,false);
         var bogey=(Boolean.getBoolean("voxyDistant.largeBogey")?AllBlocks.LARGE_BOGEY:AllBlocks.SMALL_BOGEY).getDefaultState().setValue(AbstractBogeyBlock.AXIS,Direction.Axis.X);
+        String styleId=System.getProperty("voxyDistant.bogeyStyle");var style=styleId==null?null:com.simibubi.create.AllBogeyStyles.BOGEY_STYLES.get(new net.minecraft.resources.ResourceLocation(styleId));
+        if(styleId!=null)bogey=style.getBlockForSize(com.simibubi.create.content.trains.bogey.BogeySizes.SMALL).defaultBlockState().setValue(AbstractBogeyBlock.AXIS,Direction.Axis.X);
         level.setBlock(new BlockPos(0,1,0),bogey,3);level.setBlock(new BlockPos(8,1,0),bogey,3);
+        if(style!=null)for(int x:new int[]{0,8})((com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity)level.getBlockEntity(new BlockPos(x,1,0))).setBogeyStyle(style);
         for(int x=0;x<=8;x++)level.setBlock(new BlockPos(x,2,0),Blocks.STONE.defaultBlockState(),3);
         level.setBlock(new BlockPos(1,3,0),AllBlocks.TRAIN_CONTROLS.getDefaultState().setValue(ControlsBlock.FACING,Direction.EAST),3);
         if(Boolean.getBoolean("voxyDistant.driverSeat")){level.setBlock(new BlockPos(2,3,0),AllBlocks.SEATS.get(net.minecraft.world.item.DyeColor.WHITE).getDefaultState(),3);level.setBlock(new BlockPos(6,3,0),AllBlocks.SEATS.get(net.minecraft.world.item.DyeColor.WHITE).getDefaultState(),3);}
