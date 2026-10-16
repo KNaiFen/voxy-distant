@@ -25,10 +25,22 @@ final class TrainClient {
     private static final class Train {
         CarriageData.Pose state;
         final PoseTimeline poses = new PoseTimeline();
+        final PoseTimeline[] bogeyAngles = {new PoseTimeline(), new PoseTimeline()};
+        final double[] wheelPhase = new double[2];
+        PoseTimeline.Sample lastDraw;
+        PoseTimeline.Sample anchor;
+        Matrix4f root;
+        boolean vanillaChild, drawable, realtime;
         final long activeTick;
         long history, arrival;
         boolean vanilla;
-        Train(CarriageData.Pose pose, long tick) { this.state = pose; this.activeTick = pose.tick(); this.arrival = tick; this.poses.add(sample(pose)); this.history = reserveHistory(); }
+        Train(CarriageData.Pose pose, long tick) { this.state = pose; this.activeTick = pose.tick(); this.arrival = tick; this.poses.add(sample(pose)); this.history = reserveHistory(); this.bogeys(pose); }
+        void bogeys(CarriageData.Pose pose) {
+            for (int i = 0; i < pose.bogeys().size(); i++) {
+                var bogey = pose.bogeys().get(i);
+                this.bogeyAngles[i].add(new PoseTimeline.Sample(pose.tick(), pose.tick(), 0, 0, 0, bogey.yaw(), 0, bogey.pitch(), 0));
+            }
+        }
     }
     private static final class Resource {
         final ShapeKey key;
@@ -49,7 +61,8 @@ final class TrainClient {
     private static final Map<ShapeKey, Resource> resources = new LinkedHashMap<>();
     private static final ArrayList<Resource> retiredDecodes = new ArrayList<>(2);
     private static ThreadPoolExecutor worker;
-    private static int epoch, visible, vanilla;
+    private static final BogeyMeshes[] bogeyMeshes = new BogeyMeshes[2];
+    private static int epoch, visible, vanilla, visibleBogeys, unsupportedBogeys, fallbackBogeys;
     private static long reservation, gpuReservation, nextRequestId, historyKey = 1L << 48;
     private TrainClient() {}
     private static long reserveHistory() { historyKey += 1024; return historyKey; }
@@ -61,13 +74,20 @@ final class TrainClient {
     static void pose(TrainPackets.PoseItem update, long tick) {
         var train = trains.get(update.handle());
         if (train == null) return;
-        if (!train.state.key().equals(update.pose().key()) || train.state.entityId() != update.pose().entityId()
-                || !Objects.equals(train.state.entityUuid(), update.pose().entityUuid()))
+        if (!train.state.key().equals(update.pose().key()))
             throw new IllegalArgumentException("Train pose changed its identity");
         var previous = train.poses.latest(); var pose = sample(update.pose());
         if (!train.poses.add(pose)) return;
+        if (bogeysChanged(train.state, update.pose())) {
+            for (var angles : train.bogeyAngles) angles.reset();
+            Arrays.fill(train.wheelPhase, 0); train.lastDraw = null; train.history = reserveHistory();
+        }
+        train.bogeys(update.pose());
         double dx = pose.x() - previous.x(), dy = pose.y() - previous.y(), dz = pose.z() - previous.z();
-        if (dx*dx + dy*dy + dz*dz > 256 || train.state.shapeVersion() != update.pose().shapeVersion()) train.history = reserveHistory();
+        if (dx*dx + dy*dy + dz*dz > 256 || train.state.shapeVersion() != update.pose().shapeVersion()
+                || train.state.initialYaw() != update.pose().initialYaw()
+                || train.state.cutoffMin() != update.pose().cutoffMin() || train.state.cutoffMax() != update.pose().cutoffMax()
+                || train.state.entityId() != update.pose().entityId() || !Objects.equals(train.state.entityUuid(), update.pose().entityUuid())) { train.history = reserveHistory(); train.lastDraw = null; }
         train.state = update.pose(); train.arrival = tick;
     }
     static void remove(int handle) { trains.remove(handle); }
@@ -75,7 +95,37 @@ final class TrainClient {
     static int size() { return trains.size(); }
     static int visible() { return visible; }
     static int vanilla() { return vanilla; }
-    static void resetHistory() { for (var train : trains.values()) train.history = reserveHistory(); }
+    static List<Map<String, Object>> parents() {
+        var parents = new ArrayList<Map<String, Object>>(trains.size());
+        for (var entry : trains.entrySet()) {
+            var train = entry.getValue();
+            parents.add(Map.of("handle", entry.getKey(), "key", train.state.key().toString(), "entityId", train.state.entityId(),
+                    "realtime", train.realtime, "drawable", train.drawable, "shapeVersion", train.state.shapeVersion()));
+        }
+        return parents;
+    }
+    static void beginFrame() { for (var train : trains.values()) { train.vanillaChild = false; train.drawable = false; train.anchor = null; } }
+    static void need(int handle, boolean vanillaChild) {
+        var train = trains.get(handle);
+        if (train != null) train.vanillaChild |= vanillaChild;
+    }
+    static long parentHistory(int handle) { return trains.get(handle).history; }
+    static PoseTimeline.Sample passenger(int handle, PoseTimeline.Sample local) {
+        var train = trains.get(handle);
+        if (train == null || !train.drawable || train.anchor == null) return null;
+        var position = train.root.transformPosition((float)local.x(), (float)local.y(), (float)local.z(), new org.joml.Vector3f());
+        return new PoseTimeline.Sample(local.sequence(), local.tick(), train.anchor.x() + position.x, train.anchor.y() + position.y + local.worldYOffset(), train.anchor.z() + position.z,
+                local.bodyYaw() + train.anchor.bodyYaw(), local.headYaw() + train.anchor.bodyYaw(), local.pitch(), local.flags());
+    }
+    static void resetHistory() { for (var train : trains.values()) { train.history = reserveHistory(); train.lastDraw = null; } }
+    private static boolean bogeysChanged(CarriageData.Pose old, CarriageData.Pose next) {
+        if (old.bogeySpacing() != next.bogeySpacing() || old.bogeys().size() != next.bogeys().size()) return true;
+        for (int i = 0; i < old.bogeys().size(); i++) {
+            var a = old.bogeys().get(i); var b = next.bogeys().get(i);
+            if (!a.type().equals(b.type()) || !a.style().equals(b.style()) || !a.size().equals(b.size()) || a.upsideDown() != b.upsideDown() || a.wheelRadius() != b.wheelRadius()) return true;
+        }
+        return false;
+    }
 
     static void offer(TrainPackets.ShapeOffer offer) {
         var resource = resources.get(new ShapeKey(offer.key(), offer.version()));
@@ -109,7 +159,7 @@ final class TrainClient {
 
     static void tick(boolean enabled) {
         drainRetired();
-        if (!enabled) { clearResources(); return; }
+        if (!enabled) { clearResources(); clearBogeyMeshes(); return; }
         var used = new HashSet<ShapeKey>();
         for (var train : trains.values()) if (train.state.shapeVersion() > 0)
             used.add(new ShapeKey(train.state.key().carriage(), train.state.shapeVersion()));
@@ -151,8 +201,9 @@ final class TrainClient {
     }
 
     static void render(Viewport<?> view, double displayTick, long localTick, List<DistantObjectRenderer.Instance> output) {
-        visible = vanilla = 0;
+        visible = vanilla = visibleBogeys = unsupportedBogeys = fallbackBogeys = 0;
         if (trains.isEmpty()) return;
+        boolean captured = false;
         for (var resource : resources.values()) if (resource.shape != null && resource.failure == null) {
             if (resource.meshes == null) {
                 if (gpuReservation + TrainMeshes.MAX_BYTES > GPU_LIMIT) continue;
@@ -161,6 +212,7 @@ final class TrainClient {
             }
             if (!resource.meshes.complete()) {
                 resource.meshes.step(); resource.failure = resource.meshes.failure();
+                captured = true;
                 if (resource.meshes.complete() || resource.failure != null) {
                     long retained = resource.meshes.bytes();
                     gpuReservation -= resource.gpuReserved - retained; resource.gpuReserved = retained;
@@ -173,25 +225,69 @@ final class TrainClient {
         for (var train : trains.values()) {
             if (displayTick < train.activeTick || localTick - train.arrival > 100) continue;
             var entity = train.state.entityId() < 0 ? null : mc.level.getEntity(train.state.entityId());
-            boolean owned = entity != null && entity.getUUID().equals(train.state.entityUuid()) && CREATE
-                    && dev.voxydistant.compat.create.CreateClient.ready(entity)
-                    && mc.getEntityRenderDispatcher().shouldRender(entity, mc.levelRenderer.getFrustum(), camera.x, camera.y, camera.z)
+            boolean tracked = entity != null && entity.getUUID().equals(train.state.entityUuid()) && CREATE
+                    && dev.voxydistant.compat.create.CreateClient.ready(entity);
+            boolean owned = tracked
+                    && (mc.getEntityRenderDispatcher().shouldRender(entity, mc.levelRenderer.getFrustum(), camera.x, camera.y, camera.z) || entity.hasIndirectPassenger(mc.player))
                     && (mc.level.isOutsideBuildHeight(entity.blockPosition().getY()) || mc.levelRenderer.isChunkCompiled(entity.blockPosition()));
-            if (owned) { train.vanilla = true; vanilla++; continue; }
+            boolean realtime = tracked && (owned || train.vanillaChild);
+            if (train.realtime != realtime) { train.realtime = realtime; train.history = reserveHistory(); train.lastDraw = null; }
+            if (!tracked && train.vanillaChild) continue;
+            var pose = train.poses.sample(displayTick);
+            if (realtime) pose = dev.voxydistant.compat.create.CreateClient.pose(entity, pose, mc.getFrameTime());
+            train.anchor = pose;
+            train.root = new Matrix4f().translation(0, .5f, 0).rotateY((float)Math.toRadians(-pose.bodyYaw()))
+                    .rotateZ((float)Math.toRadians(pose.pitch())).rotateY((float)Math.toRadians(train.state.initialYaw())).translate(-.5f, -.5f, -.5f);
+            if (owned) { train.drawable = true; train.vanilla = true; train.lastDraw = null; vanilla++; continue; }
             if (train.vanilla) { train.vanilla = false; train.history = reserveHistory(); }
             var resource = resources.get(new ShapeKey(train.state.key().carriage(), train.state.shapeVersion()));
-            if (resource == null || resource.meshes == null || !resource.meshes.complete() || resource.meshes.meshes().isEmpty() || resource.failure != null) continue;
+            if (resource == null || resource.meshes == null || !resource.meshes.complete() || resource.failure != null) continue;
             // Portal clipping needs per-block geometry ranges; never draw a full duplicated carriage in both dimensions.
             if (train.state.cutoffMin() != Integer.MIN_VALUE || train.state.cutoffMax() != Integer.MAX_VALUE) continue;
-            var pose = train.poses.sample(displayTick);
+            train.drawable = true;
+            if (train.lastDraw != null) {
+                double dx = pose.x() - train.lastDraw.x(), dy = pose.y() - train.lastDraw.y(), dz = pose.z() - train.lastDraw.z();
+                double moved = Math.sqrt(dx*dx + dy*dy + dz*dz);
+                // Match Create's signed local -X travel convention; phase is a distant visual approximation.
+                double yaw = Math.toRadians(pose.bodyYaw());
+                double signed = dx * Math.cos(yaw) + dz * Math.sin(yaw) > 0 ? -moved : moved;
+                if (moved < 16) for (int i = 0; i < train.state.bogeys().size(); i++)
+                    train.wheelPhase[i] -= signed / train.state.bogeys().get(i).wheelRadius();
+            }
+            train.lastDraw = pose;
             float x = (float)(pose.x() - view.cameraX), y = (float)(pose.y() - view.cameraY), z = (float)(pose.z() - view.cameraZ);
-            float radius = resource.meshes.radius();
+            float radius = Math.max(resource.meshes.radius(), train.state.bogeys().isEmpty() ? 0 : train.state.bogeySpacing() + 3);
             if (!view.frustum.testSphere(x, y, z, radius)) continue;
-            var root = new Matrix4f().translation(0, .5f, 0).rotateY((float)Math.toRadians(pose.bodyYaw()))
-                    .rotateZ((float)Math.toRadians(pose.pitch())).rotateY((float)Math.toRadians(train.state.initialYaw())).translate(-.5f, -.5f, -.5f);
+            var root = train.root;
+            int before = output.size();
             int part = 0;
             for (var mesh : resource.meshes.meshes()) output.add(new DistantObjectRenderer.Instance(mesh, pose.x(), pose.y(), pose.z(), root, WHITE, atlas, 0, 1, 10000, train.history + part++));
-            visible++;
+            for (int i = 0; i < train.state.bogeys().size(); i++) {
+                var bogey = train.state.bogeys().get(i); int kind = BogeyMeshes.kind(bogey);
+                if (kind < 0) { unsupportedBogeys++; continue; }
+                if (bogeyMeshes[kind] == null) bogeyMeshes[kind] = new BogeyMeshes(kind == 1);
+                var asset = bogeyMeshes[kind];
+                if (!asset.complete() && asset.failure() == null && !captured) { asset.step(); captured = true; }
+                if (!asset.complete()) continue;
+                if (!bogey.orientationValid()) fallbackBogeys++;
+                var angles = train.bogeyAngles[i].sample(displayTick);
+                float bogeyYaw = angles.bodyYaw(), bogeyPitch = angles.pitch();
+                double phase = train.wheelPhase[i];
+                if (realtime) {
+                    var actual = dev.voxydistant.compat.create.CreateClient.bogey(entity, i, mc.getFrameTime());
+                    bogeyYaw = actual.yaw(); bogeyPitch = actual.pitch(); phase = actual.wheelRadians();
+                }
+                float yaw = (float)Math.toRadians(90 - pose.bodyYaw()), pitch = (float)Math.toRadians(pose.pitch());
+                var transform = new Matrix4f().rotateY(yaw).rotateX(-pitch).rotateY((float)Math.PI).translate(0, 0, i == 0 ? 0 : -train.state.bogeySpacing())
+                        .rotateY(-(float)Math.PI).rotateX(pitch).rotateY(-yaw).rotateY((float)Math.toRadians(bogeyYaw)).rotateX((float)Math.toRadians(bogeyPitch))
+                        .translate(0, .5f, 0).rotateZ(bogey.upsideDown() ? (float)Math.PI : 0).translate(0, bogey.upsideDown() != train.state.bogeys().get(0).upsideDown() ? 2 : 0, 0);
+                var palette = BogeyMeshes.parts(kind == 1, (float)(phase % (Math.PI * 2)));
+                var uvOffsets = asset.uvOffsets(phase); int chunk = 0;
+                for (var mesh : asset.meshes()) output.add(new DistantObjectRenderer.Instance(mesh, pose.x(), pose.y(), pose.z(), transform, WHITE, atlas, 0, 1, 10000,
+                        train.history + 512 + i * 16 + chunk++, palette, uvOffsets));
+                visibleBogeys++;
+            }
+            if (output.size() != before) visible++;
         }
     }
     static void reload() {
@@ -199,7 +295,7 @@ final class TrainClient {
             if (resource.meshes != null) { resource.meshes.close(); resource.meshes = null; resource.failure = null; }
             gpuReservation -= resource.gpuReserved; resource.gpuReserved = 0;
         }
-        for (var train : trains.values()) train.history = reserveHistory();
+        clearBogeyMeshes(); resetHistory();
     }
     private static void release(Resource resource) {
         var connection = Minecraft.getInstance().getConnection();
@@ -211,10 +307,20 @@ final class TrainClient {
         else reservation -= resource.reserved;
     }
     private static void clearResources() { for (var resource : resources.values()) release(resource); resources.clear(); }
-    static void close() { epoch = 0; clearResources(); trains.clear(); visible = vanilla = 0; }
+    private static void clearBogeyMeshes() { for (int i = 0; i < bogeyMeshes.length; i++) { if (bogeyMeshes[i] != null) bogeyMeshes[i].close(); bogeyMeshes[i] = null; } }
+    static void close() { epoch = 0; clearResources(); clearBogeyMeshes(); trains.clear(); visible = vanilla = visibleBogeys = 0; }
     static Map<String, Object> diagnostics() {
         var out = new LinkedHashMap<String, Object>();
         out.put("trains", trains.size()); out.put("visibleTrains", visible); out.put("vanillaTrains", vanilla);
+        out.put("trainParents", parents());
+        out.put("visibleBogeys", visibleBogeys); out.put("unsupportedBogeys", unsupportedBogeys); out.put("fallbackBogeys", fallbackBogeys);
+        int bogeyBytes = 0;
+        for (var asset : bogeyMeshes) if (asset != null) {
+            bogeyBytes += asset.bytes();
+            if (asset.failure() != null) out.put("bogeyFailure", asset.failure());
+            out.put("bogeyCaptureNanos", asset.stepNanos()); out.put("bogeyMaxItemNanos", asset.maxItemNanos());
+        }
+        out.put("bogeyMeshBytes", bogeyBytes);
         out.put("trainReservedBytes", reservation); out.put("trainResources", resources.size());
         out.put("trainGpuReservedBytes", gpuReservation);
         int meshBytes = 0, unsupported = 0, culledFaces = 0, ready = 0, lastUpload = 0;

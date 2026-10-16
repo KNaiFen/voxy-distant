@@ -126,7 +126,7 @@ public final class ObjectClient {
                 if (add.epoch() != wireEpoch) return;
                 if (!wireHandles.add(add.handle()) || wireHandles.size() > wireCapacity)
                     throw new IllegalArgumentException("Object subscription exceeds negotiated capacity");
-                if (add.parentHandle() != 0 && !wireVehicles.containsKey(add.parentHandle()))
+                if (add.parentHandle() != 0 && !wireVehicles.containsKey(add.parentHandle()) && !wireTrains.containsKey(add.parentHandle()))
                     throw new IllegalArgumentException("Player requires its declared vehicle first");
                 controls.add(add);
             } else if (message instanceof ObjectPackets.VehicleAdded add) {
@@ -137,7 +137,7 @@ public final class ObjectClient {
             } else if (message instanceof ObjectPackets.Relation relation) {
                 if (relation.epoch() != wireEpoch) return;
                 if (!wireHandles.contains(relation.handle()) || wireVehicles.containsKey(relation.handle()) || wireTrains.containsKey(relation.handle())
-                        || relation.parentHandle() != 0 && !wireVehicles.containsKey(relation.parentHandle()))
+                        || relation.parentHandle() != 0 && !wireVehicles.containsKey(relation.parentHandle()) && !wireTrains.containsKey(relation.parentHandle()))
                     throw new IllegalArgumentException("Invalid player vehicle relation");
                 controls.add(relation);
             } else if (message instanceof ObjectPackets.Removed remove) {
@@ -328,6 +328,7 @@ public final class ObjectClient {
         lastDisplayTick = displayTick;
         retireObjects(displayTick);
         for (var vehicle : vehicles.values()) { vehicle.needed = false; vehicle.vanillaChild = false; }
+        TrainClient.beginFrame();
         // Resolve relationships once, before choosing either member's rendering owner.
         for (var player : players.values()) {
             player.frame = player.timeline.sample(displayTick);
@@ -337,6 +338,7 @@ public final class ObjectClient {
             player.vanillaReady = entity instanceof AbstractClientPlayer && entity.getUUID().equals(player.uuid) && vanillaReady(entity);
             var parent = vehicles.get(player.frame.parentHandle());
             if (parent != null) { parent.needed = true; parent.vanillaChild |= player.vanillaReady; }
+            else TrainClient.need(player.frame.parentHandle(), player.vanillaReady);
         }
         if (vehicleMeshes != null) vehicleMeshes.beginFrame();
         for (var vehicle : vehicles.values()) renderVehicle(vehicle, displayTick, view);
@@ -355,11 +357,18 @@ public final class ObjectClient {
             boolean riding = frame.parentHandle() != 0;
             if (riding) {
                 var parent = vehicles.get(frame.parentHandle());
-                if (parent == null || !parent.drawable || parent.anchor == null) continue;
-                if (player.parentHistory != parent.historyBase) {
-                    player.parentHistory = parent.historyBase; player.historyBase = reserveHistory(); player.previousDraw = null;
+                long parentHistory;
+                if (parent != null) {
+                    if (!parent.drawable || parent.anchor == null) continue;
+                    parentHistory = parent.historyBase; pose = compose(parent.anchor, pose);
+                } else {
+                    pose = TrainClient.passenger(frame.parentHandle(), pose);
+                    if (pose == null) continue;
+                    parentHistory = TrainClient.parentHistory(frame.parentHandle());
                 }
-                pose = compose(parent.anchor, pose);
+                if (player.parentHistory != parentHistory) {
+                    player.parentHistory = parentHistory; player.historyBase = reserveHistory(); player.previousDraw = null;
+                }
             }
             float x = (float)(pose.x() - view.cameraX), y = (float)(pose.y() + .9 - view.cameraY), z = (float)(pose.z() - view.cameraZ);
             if (!view.frustum.testSphere(x, y, z, 1.2f)) continue;
@@ -553,6 +562,15 @@ public final class ObjectClient {
             result.put("vehicleVisual", vehicle.visual.latest()); result.put("vehicleRealtime", vehicle.realtime);
         }
         var mc = Minecraft.getInstance();
+        var relationships = new ArrayList<Map<String, Object>>(players.size());
+        for (var entry : players.entrySet()) if (entry.getValue().frame != null) {
+            var player = entry.getValue(); var frame = player.frame;
+            var relation = new LinkedHashMap<String, Object>();
+            relation.put("handle", entry.getKey()); relation.put("uuid", player.uuid); relation.put("parentHandle", frame.parentHandle());
+            relation.put("relationVersion", frame.relationVersion()); relation.put("pose", frame.pose()); relation.put("draw", player.previousDraw);
+            relationships.add(relation);
+        }
+        result.put("relationships", relationships);
         if (!players.isEmpty() && mc.level != null) {
             var player = players.values().iterator().next(); var pose = player.timeline.latest();
             result.put("pose", pose); result.put("age", localTick - player.lastArrivalTick);
