@@ -11,7 +11,8 @@ public final class ObjectPackets {
     public record Reset(int epoch, String dimension, long tick, int capacity) {}
     public record Subscription(int epoch, boolean enabled, int radius, int capacity, int bandwidthKiB) {}
     public record PlayerAdded(int epoch, int handle, UUID uuid, int entityId, int appearanceVersion,
-                              PoseTimeline.Sample pose) {}
+                              PlayerArmor armor, PoseTimeline.Sample pose) {}
+    public record Appearance(int epoch, int handle, int appearanceVersion, PlayerArmor armor) {}
     public record Removed(int epoch, int handle) {}
     public record Pose(int handle, PoseTimeline.Sample sample) {}
     public record Poses(int epoch, List<Pose> values) {}
@@ -37,11 +38,37 @@ public final class ObjectPackets {
 
     public static void writePlayerAdded(PlayerAdded m, FriendlyByteBuf b) {
         b.writeInt(m.epoch); b.writeInt(m.handle); b.writeUUID(m.uuid);
-        b.writeInt(m.entityId); b.writeInt(m.appearanceVersion); writeSample(m.pose, b);
+        b.writeInt(m.entityId); b.writeInt(m.appearanceVersion); writeArmor(m.armor, b); writeSample(m.pose, b);
     }
     public static PlayerAdded readPlayerAdded(FriendlyByteBuf b) {
         return new PlayerAdded(bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE),
-                b.readUUID(), bounded(b.readInt(), 0, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE), readSample(b));
+                b.readUUID(), bounded(b.readInt(), 0, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE), readArmor(b), readSample(b));
+    }
+
+    public static void writeAppearance(Appearance m, FriendlyByteBuf b) {
+        b.writeInt(m.epoch); b.writeInt(m.handle); b.writeInt(m.appearanceVersion); writeArmor(m.armor, b);
+    }
+    public static Appearance readAppearance(FriendlyByteBuf b) {
+        return new Appearance(bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE),
+                bounded(b.readInt(), 1, Integer.MAX_VALUE), readArmor(b));
+    }
+
+    private static final PlayerArmor.Material[] ARMOR_MATERIALS = PlayerArmor.Material.values();
+    /** Four material bytes, with an RGB24 following each leather slot: 4 to 16 bytes. */
+    private static void writeArmor(PlayerArmor armor, FriendlyByteBuf b) {
+        writeArmorPiece(armor.head(), b); writeArmorPiece(armor.chest(), b);
+        writeArmorPiece(armor.legs(), b); writeArmorPiece(armor.feet(), b);
+    }
+    private static void writeArmorPiece(PlayerArmor.Piece piece, FriendlyByteBuf b) {
+        b.writeByte(piece.material().id);
+        if (piece.material() == PlayerArmor.Material.LEATHER) b.writeMedium(piece.rgb24());
+    }
+    private static PlayerArmor readArmor(FriendlyByteBuf b) {
+        return new PlayerArmor(readArmorPiece(b), readArmorPiece(b), readArmorPiece(b), readArmorPiece(b));
+    }
+    private static PlayerArmor.Piece readArmorPiece(FriendlyByteBuf b) {
+        var material = ARMOR_MATERIALS[bounded(b.readUnsignedByte(), 0, 6)];
+        return new PlayerArmor.Piece(material, material == PlayerArmor.Material.LEATHER ? b.readUnsignedMedium() : 0xFFFFFF);
     }
 
     public static void writeRemoved(Removed m, FriendlyByteBuf b) { b.writeInt(m.epoch); b.writeInt(m.handle); }

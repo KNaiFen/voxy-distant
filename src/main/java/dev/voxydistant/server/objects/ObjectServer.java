@@ -3,21 +3,25 @@ package dev.voxydistant.server.objects;
 import dev.voxydistant.config.DistantConfig;
 import dev.voxydistant.objects.ObjectPackets;
 import dev.voxydistant.objects.ObjectProtocol;
+import dev.voxydistant.objects.PlayerArmor;
 import dev.voxydistant.objects.PoseTimeline;
 import dev.voxydistant.server.RemoteServer;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.living.LivingEquipmentChangeEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** Server-thread player directory and bounded object control/pose sender. */
@@ -26,6 +30,9 @@ public final class ObjectServer {
     private final MinecraftServer server;
     private final Map<UUID, Observer> observers = new LinkedHashMap<>();
     private final Map<UUID, PoseTimeline.Sample> sources = new HashMap<>();
+    private final Map<UUID, AppearanceState> appearances = new HashMap<>();
+    private final Set<UUID> dirtyArmor = new HashSet<>();
+    private record AppearanceState(int version, PlayerArmor armor) {}
     private int nextEpoch;
     private int observerCursor;
     private long tick;
@@ -36,10 +43,12 @@ public final class ObjectServer {
         final UUID uuid;
         final int handle, entityId;
         long lastSequence;
+        int lastAppearanceVersion;
         PoseTimeline.Sample lastPose;
         boolean removing;
-        Known(UUID uuid, int handle, int entityId, PoseTimeline.Sample pose) {
+        Known(UUID uuid, int handle, int entityId, PoseTimeline.Sample pose, int appearanceVersion) {
             this.uuid = uuid; this.handle = handle; this.entityId = entityId; this.lastSequence = pose.sequence(); this.lastPose = pose;
+            this.lastAppearanceVersion = appearanceVersion;
         }
     }
     private static final class Observer {
@@ -69,6 +78,13 @@ public final class ObjectServer {
         bus.addListener((PlayerEvent.PlayerRespawnEvent event) -> {
             if (instance != null && event.getEntity() instanceof ServerPlayer player) instance.replace(player);
         });
+        bus.addListener((LivingEquipmentChangeEvent event) -> {
+            if (instance != null && event.getEntity() instanceof ServerPlayer player) {
+                switch (event.getSlot()) {
+                    case HEAD, CHEST, LEGS, FEET -> instance.dirtyArmor.add(player.getUUID());
+                }
+            }
+        });
         bus.addListener((TickEvent.ServerTickEvent event) -> {
             if (instance != null && event.phase == TickEvent.Phase.END) instance.tick();
         });
@@ -83,6 +99,8 @@ public final class ObjectServer {
     private void remove(UUID uuid) {
         this.observers.remove(uuid);
         this.sources.remove(uuid);
+        this.appearances.remove(uuid);
+        this.dirtyArmor.remove(uuid);
         for (Observer observer : this.observers.values()) {
             Known known = observer.known.get(uuid);
             if (known != null) known.removing = true;
@@ -103,9 +121,10 @@ public final class ObjectServer {
     private void tick() {
         this.tick++;
         if (this.observers.isEmpty()) return;
-        if (DistantConfig.SERVER_OBJECTS.get() && (this.tick & 3) == 0
-                && this.observers.values().stream().anyMatch(observer -> observer.enabled)) {
+        boolean sampling = DistantConfig.SERVER_OBJECTS.get() && this.observers.values().stream().anyMatch(observer -> observer.enabled);
+        if (sampling && (this.tick & 3) == 0) {
             for (ServerPlayer player : this.server.getPlayerList().getPlayers()) {
+                if (!this.appearances.containsKey(player.getUUID())) this.dirtyArmor.add(player.getUUID());
                 int flags = (player.isCrouching() ? 1 : 0) | (player.isSprinting() ? 2 : 0)
                         | (player.isVisuallySwimming() ? 4 : 0) | (player.isFallFlying() ? 8 : 0)
                         | (player.isInvisible() ? 16 : 0);
@@ -113,6 +132,17 @@ public final class ObjectServer {
                         Math.rint(player.getX() * 256) / 256, Math.rint(player.getY() * 256) / 256,
                         Math.rint(player.getZ() * 256) / 256, angle(player.yBodyRot), angle(player.yHeadRot), angle(player.getXRot()), flags));
             }
+        }
+        if (sampling) {
+            for (UUID uuid : this.dirtyArmor) {
+                ServerPlayer player = this.server.getPlayerList().getPlayer(uuid);
+                AppearanceState previous = this.appearances.get(uuid);
+                PlayerArmor armor = PlayerArmor.capture(player);
+                if (previous == null) this.appearances.put(uuid, new AppearanceState(1, armor));
+                else if (!armor.equals(previous.armor()))
+                    this.appearances.put(uuid, new AppearanceState(Math.incrementExact(previous.version()), armor));
+            }
+            this.dirtyArmor.clear();
         }
         this.controlLeft = 128;
         var active = new ArrayList<>(this.observers.values());
@@ -151,6 +181,14 @@ public final class ObjectServer {
             entries.remove(); controls++; this.controlLeft--; this.sentControls++;
         }
         if (!enabled) return;
+        for (Known known : observer.known.values()) {
+            AppearanceState appearance = this.appearances.get(known.uuid);
+            if (known.lastAppearanceVersion == appearance.version()) continue;
+            if (controls == 16 || this.controlLeft == 0 || !RemoteServer.tryObjectSend(observer.player, 64, observer.bandwidth)) return;
+            ObjectProtocol.send(observer.player, new ObjectPackets.Appearance(observer.epoch, known.handle, appearance.version(), appearance.armor()));
+            known.lastAppearanceVersion = appearance.version();
+            controls++; this.controlLeft--; this.sentControls++;
+        }
         for (ServerPlayer target : this.server.getPlayerList().getPlayers()) {
             if (observer.known.size() >= capacity) break;
             UUID uuid = target.getUUID();
@@ -159,8 +197,9 @@ public final class ObjectServer {
                     || observer.player.distanceToSqr(target) > (double) radius * radius) continue;
             if (controls == 16 || this.controlLeft == 0 || !RemoteServer.tryObjectSend(observer.player, 128, observer.bandwidth)) break;
             int handle = observer.nextHandle = Math.incrementExact(observer.nextHandle);
-            ObjectProtocol.send(observer.player, new ObjectPackets.PlayerAdded(observer.epoch, handle, uuid, target.getId(), 1, pose));
-            observer.known.put(uuid, new Known(uuid, handle, target.getId(), pose));
+            AppearanceState appearance = this.appearances.get(uuid);
+            ObjectProtocol.send(observer.player, new ObjectPackets.PlayerAdded(observer.epoch, handle, uuid, target.getId(), appearance.version(), appearance.armor(), pose));
+            observer.known.put(uuid, new Known(uuid, handle, target.getId(), pose, appearance.version()));
             controls++; this.controlLeft--; this.sentControls++;
         }
         var poses = new ArrayList<Known>(64);

@@ -12,6 +12,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ObjectPacketsTest {
     private static final PoseTimeline.Sample SAMPLE = new PoseTimeline.Sample(7, 123, 1.25, -32.5, 30000000, 90, -180, 45, 63);
+    private static final PlayerArmor.Piece EMPTY = new PlayerArmor.Piece(PlayerArmor.Material.NONE, 0xFFFFFF);
+    private static final PlayerArmor EMPTY_ARMOR = new PlayerArmor(EMPTY, EMPTY, EMPTY, EMPTY);
 
     private static <T> T roundtrip(T value, BiConsumer<T, FriendlyByteBuf> write, Function<FriendlyByteBuf, T> read, int size) {
         var b = new FriendlyByteBuf(Unpooled.buffer());
@@ -33,10 +35,44 @@ class ObjectPacketsTest {
         assertEquals(subscription, roundtrip(subscription, ObjectPackets::writeSubscription, ObjectPackets::readSubscription, 17));
         var removed = new ObjectPackets.Removed(5, 42);
         assertEquals(removed, roundtrip(removed, ObjectPackets::writeRemoved, ObjectPackets::readRemoved, 8));
-        var added = new ObjectPackets.PlayerAdded(1, 42, UUID.randomUUID(), 0, 1, SAMPLE);
-        assertEquals(added, roundtrip(added, ObjectPackets::writePlayerAdded, ObjectPackets::readPlayerAdded, 79));
+        var added = new ObjectPackets.PlayerAdded(1, 42, UUID.randomUUID(), 0, 1, EMPTY_ARMOR, SAMPLE);
+        assertEquals(added, roundtrip(added, ObjectPackets::writePlayerAdded, ObjectPackets::readPlayerAdded, 83));
         var pose = new ObjectPackets.Pose(42, SAMPLE);
         assertEquals(pose, roundtrip(pose, ObjectPackets::writePose, ObjectPackets::readPose, 51));
+    }
+
+    @Test void armorAppearancesRoundtripAllMaterialsAndLeatherRgb() {
+        for (PlayerArmor.Material material : PlayerArmor.Material.values()) {
+            var piece = new PlayerArmor.Piece(material, material == PlayerArmor.Material.LEATHER ? 0x0123FE : 0xFFFFFF);
+            var armor = new PlayerArmor(piece, piece, piece, piece);
+            int armorBytes = material == PlayerArmor.Material.LEATHER ? 16 : 4;
+            var appearance = new ObjectPackets.Appearance(2, 42, 17, armor);
+            assertEquals(appearance, roundtrip(appearance, ObjectPackets::writeAppearance, ObjectPackets::readAppearance, 12 + armorBytes));
+            var added = new ObjectPackets.PlayerAdded(2, 42, UUID.randomUUID(), 1, 17, armor, SAMPLE);
+            assertEquals(added, roundtrip(added, ObjectPackets::writePlayerAdded, ObjectPackets::readPlayerAdded, 79 + armorBytes));
+        }
+        var mixed = new PlayerArmor(new PlayerArmor.Piece(PlayerArmor.Material.LEATHER, 0),
+                new PlayerArmor.Piece(PlayerArmor.Material.DIAMOND, 0xFFFFFF), EMPTY,
+                new PlayerArmor.Piece(PlayerArmor.Material.LEATHER, 0xFFFFFF));
+        var appearance = new ObjectPackets.Appearance(1, 1, Integer.MAX_VALUE, mixed);
+        assertEquals(appearance, roundtrip(appearance, ObjectPackets::writeAppearance, ObjectPackets::readAppearance, 22));
+    }
+
+    @Test void rejectsInvalidAppearanceBoundsAndMaterialIds() {
+        for (int[] fields : new int[][]{{0, 1, 1}, {1, 0, 1}, {1, 1, 0}, {1, 1, -1}}) {
+            rejects(b -> ObjectPackets.writeAppearance(new ObjectPackets.Appearance(fields[0], fields[1], fields[2], EMPTY_ARMOR), b),
+                    ObjectPackets::readAppearance);
+        }
+        for (int material : new int[]{7, 255}) {
+            for (int slot = 0; slot < 4; slot++) {
+                int invalidSlot = slot;
+                rejects(b -> {
+                    b.writeInt(1); b.writeInt(1); b.writeInt(1);
+                    for (int i = 0; i < 4; i++) b.writeByte(i == invalidSlot ? material : 0);
+                }, ObjectPackets::readAppearance);
+            }
+        }
+        rejects(b -> { b.writeInt(1); b.writeInt(1); b.writeInt(1); b.writeByte(1); b.writeShort(0); }, ObjectPackets::readAppearance);
     }
 
     @Test void angularQuantizationStaysWithinHalfAUnit() {
@@ -71,8 +107,8 @@ class ObjectPacketsTest {
         rejects(b -> ObjectPackets.writeReset(new ObjectPackets.Reset(1, "Bad:Dimension", 0, 1), b), ObjectPackets::readReset);
         rejects(b -> { b.writeInt(1); b.writeVarInt(257); b.writeBytes(new byte[257]); }, ObjectPackets::readReset);
         rejects(b -> ObjectPackets.writeReset(new ObjectPackets.Reset(1, "minecraft:overworld", -1, 1), b), ObjectPackets::readReset);
-        for (int entityId : new int[]{-1}) rejects(b -> ObjectPackets.writePlayerAdded(new ObjectPackets.PlayerAdded(1, 1, UUID.randomUUID(), entityId, 1, SAMPLE), b), ObjectPackets::readPlayerAdded);
-        rejects(b -> ObjectPackets.writePlayerAdded(new ObjectPackets.PlayerAdded(1, 1, UUID.randomUUID(), 1, 0, SAMPLE), b), ObjectPackets::readPlayerAdded);
+        for (int entityId : new int[]{-1}) rejects(b -> ObjectPackets.writePlayerAdded(new ObjectPackets.PlayerAdded(1, 1, UUID.randomUUID(), entityId, 1, EMPTY_ARMOR, SAMPLE), b), ObjectPackets::readPlayerAdded);
+        rejects(b -> ObjectPackets.writePlayerAdded(new ObjectPackets.PlayerAdded(1, 1, UUID.randomUUID(), 1, 0, EMPTY_ARMOR, SAMPLE), b), ObjectPackets::readPlayerAdded);
     }
 
     @Test void rejectsInvalidPoseFieldsAtTheDecodeBoundary() {
