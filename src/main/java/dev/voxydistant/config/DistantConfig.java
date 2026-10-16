@@ -55,7 +55,7 @@ public final class DistantConfig {
         INDEX_MIB = b.comment(ConfigLanguage.comment("INDEX_MIB")).defineInRange("indexMemoryMiB", 256, 16, 10240);
         RECEIVE_DUTY = b.comment(ConfigLanguage.comment("RECEIVE_DUTY")).defineInRange("processingDutyCycle", 1.0, 0.05, 1.0);
         b.push("objects");
-        OBJECTS = b.comment("显示远景玩家，独立于地形下载开关。").define("enabled", true);
+        OBJECTS = b.comment("显示远景玩家、支持的载具与Create火车，独立于地形下载开关。").define("enabled", true);
         OBJECT_RADIUS = b.comment("远景对象订阅半径，单位为方块。").defineInRange("radius", 2048, 64, 8192);
         OBJECT_LIMIT = b.comment("单个客户端最多订阅的远景对象数。").defineInRange("maximumObjects", 128, 1, 256);
         b.pop();
@@ -99,7 +99,7 @@ public final class DistantConfig {
         PLAYER_REQUESTS_PER_TICK = b.comment(ConfigLanguage.comment("PLAYER_REQUESTS_PER_TICK")).defineInRange("playerRequestsPerTick", 256, 1, 4096);
         SERVER_CACHE_MIB = b.comment(ConfigLanguage.comment("SERVER_CACHE_MIB")).defineInRange("cacheMemoryMiB", 128, 8, 1024);
         b.push("objects");
-        SERVER_OBJECTS = b.comment("向支持对象频道的客户端同步远景玩家，包含单人房主。").define("enabled", true);
+        SERVER_OBJECTS = b.comment("向支持对象频道的客户端同步玩家、支持的载具与Create火车，包含单人房主。").define("enabled", true);
         SERVER_OBJECT_RADIUS = b.comment("允许的对象订阅半径，单位为方块。").defineInRange("radius", 2048, 64, 8192);
         SERVER_OBJECT_LIMIT = b.comment("每观察者对象数量上限。").defineInRange("maximumObjects", 128, 1, 256);
         b.pop();

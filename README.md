@@ -27,10 +27,10 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 
 | 安装位置 | 所需 Mod |
 | --- | --- |
-| 客户端（当前源码） | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.26+`（季节覆雪使用 `0.1.27+`）、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
+| 客户端（当前源码） | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.29+`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
 | 专用服务器 | Voxy Distant；无需安装 Voxy 或 Embeddium |
 
-把对应平台的安装版 JAR 放入游戏或服务器的 `mods/`：文件名以 `-windows.jar`、`-linux.jar` 或 `-macos-arm64.jar` 结尾。Windows 客户端配套 Noxy 使用 `noxy-0.1.27+1.20.1-legacyforge-windows.jar`，其他平台选择同名平台后缀；替换旧 Voxy/Noxy JAR，并移除已迁入本体的独立 Voxy SR/Shadows；开发包仅用于编译。服务器安装 Voxy Distant 不会强制客户端安装；未安装的客户端可正常进服，仅不接收服务端远景。多人远景传输需要两端安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
+把对应平台的安装版 JAR 放入游戏或服务器的 `mods/`：文件名以 `-windows.jar`、`-linux.jar` 或 `-macos-arm64.jar` 结尾。Windows 客户端配套 Noxy 使用 `noxy-0.1.29+1.20.1-legacyforge-windows.jar`，其他平台选择同名平台后缀；替换旧 Voxy/Noxy JAR，并移除已迁入本体的独立 Voxy SR/Shadows；开发包仅用于编译。服务器安装 Voxy Distant 不会强制客户端安装；未安装的客户端可正常进服，仅不接收服务端远景。多人远景传输需要两端安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
 
 当前源码已将 Voxy 内部的接收、网格、节点与保存修改迁入配套 Noxy，使用客户端 VD 时必须使用上述 Noxy 版本。公开发行的旧包仍按对应发行说明安装；本次迁移尚未发布。
 
@@ -51,7 +51,9 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 - 单人世界在玩家周围生成远景，复用已经保存的完整 LOD。
 - 多人服务端缓存 L0～L4，按距离选择精度并合批压缩；移动、转向和靠近时继续补齐。
 - 支持已有世界导入、预生成、带宽与内存预算、服务端负载节流，以及客户端手动重建覆盖索引。
-- 当前源码版本 **0.2.54-forge-1.20.1**，协议 **19**。配套 Noxy `0.1.26+` 仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+- 当前源码版本 **0.2.55-forge-1.20.1**，地形协议 **19**，独立对象频道 **4**。配套 Noxy `0.1.29+` 仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+
+`0.2.55` 新增远景玩家、有限原版船/矿车与 Create 火车，复用对象会话、形状预算、乘坐关系和 Noxy 深度/motion。已验标准small/large转向架、真实弯坡、实体卸载、多车厢拆装、单人和指定NCraft组合；透明/数据相关车体模型及自定义转向架尚不完整支持。对象开关位于配置的 `[client.objects]` / `[server.objects]`，Photon需配套对象补丁；[使用范围与验收](../docs/voxy-distant/lod-objects-usage-20261017.md)。这批源码尚未公开发布。
 
 `0.2.54` 将 Noxy 依赖改为最低版本范围 `0.1.26+`，允许后续兼容版本；当前使用 `0.1.27` 构建并验证其 Serene Seasons Forge `9.1.0.2` 客户端覆雪。协议仍为19，服务端无需因季节显示升级。`0.2.53` 修复跨维度返回时版本通知先于握手造成的粗节点滞留，并为已加载但缺版本的区块增加主动确认与原地恢复；这项修复需要客户端和服务端 VD 同步升级。
 
