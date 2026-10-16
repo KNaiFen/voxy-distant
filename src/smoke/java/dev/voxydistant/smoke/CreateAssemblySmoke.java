@@ -1,0 +1,102 @@
+package dev.voxydistant.smoke;
+
+import com.simibubi.create.AllBlocks;
+import com.simibubi.create.Create;
+import com.simibubi.create.content.contraptions.actors.trainControls.ControlsBlock;
+import com.simibubi.create.content.contraptions.glue.SuperGlueEntity;
+import com.simibubi.create.content.trains.bogey.AbstractBogeyBlock;
+import com.simibubi.create.content.trains.entity.CarriageContraption;
+import com.simibubi.create.content.trains.station.StationBlock;
+import com.simibubi.create.content.trains.station.StationBlockEntity;
+import com.simibubi.create.content.trains.track.TrackBlock;
+import com.simibubi.create.content.trains.track.TrackShape;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtUtils;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.AABB;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.server.ServerStartedEvent;
+import java.util.*;
+
+/** Places actual track, station and glued body, then calls Create's station assembly entry point. */
+public final class CreateAssemblySmoke {
+    private static final BlockPos STATION=new BlockPos(0,1,3), TARGET=new BlockPos(-1,0,0);
+    private StationBlockEntity station;
+    private int ticks;
+    private boolean attempted;
+    private int assembledTick;
+    public static void registerCommands(){
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-source").executes(context->{
+            var level=context.getSource().getLevel();var report=new LinkedHashMap<String,Object>();int entities=0,active=0,readyBlocks=0;
+            for(var train:Create.RAILWAYS.trains.values())for(var carriage:train.carriages){var entity=carriage.anyAvailableEntity();if(entity!=null){entities++;if(com.simibubi.create.content.trains.entity.CarriageEntityHandler.isActiveChunk(level,entity.blockPosition()))active++;}}
+            var poses=dev.voxydistant.compat.create.CreateSources.samples();for(var pose:poses){var shape=dev.voxydistant.compat.create.CreateSources.readyShape(pose.key().carriage(),pose.shapeVersion());if(shape!=null)readyBlocks+=shape.blocks().size();}
+            report.put("trains",Create.RAILWAYS.trains.size());report.put("entities",entities);report.put("activeEntities",active);report.put("poses",poses);report.put("readyBlocks",readyBlocks);report.put("source",dev.voxydistant.compat.create.CreateSources.diagnostics());System.out.println("CREATE_SOURCE_STATE "+new com.google.gson.Gson().toJson(report));return 1;
+        })));
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-shape").then(net.minecraft.commands.Commands.argument("scene",com.mojang.brigadier.arguments.StringArgumentType.word()).executes(context->{
+            var level=context.getSource().getLevel();String scene=com.mojang.brigadier.arguments.StringArgumentType.getString(context,"scene");var carriage=Create.RAILWAYS.trains.values().iterator().next().carriages.getFirst();
+            var contraption=new CarriageContraption(Direction.EAST);contraption.anchor=BlockPos.ZERO;contraption.bounds=new AABB(0,0,0,32,32,32);
+            int count=scene.equals("tint")?2:4096;
+            for(int i=0;i<count;i++){var pos=scene.equals("tint")?new BlockPos(i,0,0):new BlockPos((i%16)*(scene.equals("sparse")?2:1),(i/256)*(scene.equals("sparse")?2:1),((i/16)%16)*(scene.equals("sparse")?2:1));var state=scene.equals("tint")&&i==1?Blocks.GRASS_BLOCK.defaultBlockState():Blocks.STONE.defaultBlockState();contraption.getBlocks().put(pos,new net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo(pos,state,null));}
+            carriage.forEachPresentEntity(entity->entity.discard());carriage.setContraption(level,contraption);System.out.println("CREATE_PRESSURE_SHAPE "+scene+" "+count);return 1;
+        }))));
+    }
+    public CreateAssemblySmoke(){
+        MinecraftForge.EVENT_BUS.addListener((ServerStartedEvent event)->setup(event.getServer()));
+        MinecraftForge.EVENT_BUS.addListener((TickEvent.ServerTickEvent event)->{if(event.phase==TickEvent.Phase.END&&station!=null)tick(event.getServer());});
+    }
+    private void setup(MinecraftServer server){
+        var level=server.overworld();
+        for(var train:Create.RAILWAYS.trains.values())for(var carriage:train.carriages)carriage.forEachPresentEntity(entity->entity.discard());
+        Create.RAILWAYS.trains.clear();
+        for(int x=-2;x<=4;x++)for(int z=-1;z<=1;z++)level.setChunkForced(x,z,true);
+        level.removeBlock(STATION,false);
+        for(int x=-16;x<=64;x++)level.removeBlock(new BlockPos(x,0,0),false);
+        var track=AllBlocks.TRACK.getDefaultState().setValue(TrackBlock.SHAPE,TrackShape.XO);
+        for(int x=-16;x<=64;x++){level.setBlock(new BlockPos(x,-1,0),Blocks.STONE.defaultBlockState(),3);level.setBlock(new BlockPos(x,0,0),track,3);}
+        level.setBlock(STATION,AllBlocks.TRACK_STATION.getDefaultState(),3);station=(StationBlockEntity)level.getBlockEntity(STATION);
+        var target=new CompoundTag();target.put("TargetTrack",NbtUtils.writeBlockPos(TARGET.subtract(STATION)));target.putBoolean("TargetDirection",true);target.putBoolean("Ortho",true);station.edgePoint.read(target,false);
+        var bogey=AllBlocks.SMALL_BOGEY.getDefaultState().setValue(AbstractBogeyBlock.AXIS,Direction.Axis.X);
+        level.setBlock(new BlockPos(0,1,0),bogey,3);level.setBlock(new BlockPos(8,1,0),bogey,3);
+        for(int x=0;x<=8;x++)level.setBlock(new BlockPos(x,2,0),Blocks.STONE.defaultBlockState(),3);
+        level.setBlock(new BlockPos(1,3,0),AllBlocks.TRAIN_CONTROLS.getDefaultState().setValue(ControlsBlock.FACING,Direction.EAST),3);
+        level.addFreshEntity(new SuperGlueEntity(level,new AABB(0,1,0,9,4,1)));
+        System.out.println("CREATE_ASSEMBLY_PLACED station="+STATION+" target="+station.edgePoint.getGlobalPosition());
+    }
+    private void tick(MinecraftServer server){
+        if(++ticks<60)return;
+        if(!attempted){
+            if(station.getStation()==null||station.edgePoint.determineGraphLocation()==null){if(ticks>200)throw new AssertionError("Station graph not ready "+station.edgePoint.getGlobalPosition());return;}
+            if(!station.tryEnterAssemblyMode())throw new AssertionError("Track cannot enter assembly mode");
+            server.overworld().setBlock(new BlockPos(1,3,0),AllBlocks.TRAIN_CONTROLS.getDefaultState().setValue(ControlsBlock.FACING,station.getAssemblyDirection()),3);
+            server.overworld().setBlock(STATION,station.getBlockState().setValue(StationBlock.ASSEMBLING,true),3);station.refreshAssemblyInfo();
+            System.out.println("CREATE_ASSEMBLY_ATTEMPT direction="+station.getAssemblyDirection());station.assemble(UUID.randomUUID());attempted=true;assembledTick=ticks;
+        }
+        if(!Create.RAILWAYS.trains.isEmpty()&&ticks>=assembledTick+10){
+            var codecShape=new dev.voxydistant.objects.create.CarriageData.Shape(new dev.voxydistant.objects.create.CarriageData.CarriageKey(UUID.randomUUID(),1),1,List.of(new dev.voxydistant.objects.create.CarriageData.Block(BlockPos.ZERO.asLong(),Blocks.STONE.defaultBlockState()),new dev.voxydistant.objects.create.CarriageData.Block(new BlockPos(1,2,3).asLong(),Blocks.GOLD_BLOCK.defaultBlockState())),0);
+            var encoded=dev.voxydistant.objects.TrainShapeCodec.encode(codecShape);var decoded=dev.voxydistant.objects.TrainShapeCodec.decode(codecShape.key(),1,encoded,2,0);
+            if(!codecShape.equals(decoded))throw new AssertionError("Train palette roundtrip changed state/position");
+            boolean rejected=false;try{dev.voxydistant.objects.TrainShapeCodec.decode(codecShape.key(),1,encoded,3,0);}catch(IllegalArgumentException expected){rejected=true;}
+            if(!rejected)throw new AssertionError("Wrong shape counts accepted");
+            var dataShape=new dev.voxydistant.objects.create.CarriageData.Shape(codecShape.key(),2,List.of(new dev.voxydistant.objects.create.CarriageData.Block(BlockPos.ZERO.asLong(),Blocks.STONE.defaultBlockState(),true)),1);
+            var dataEncoded=dev.voxydistant.objects.TrainShapeCodec.encode(dataShape);
+            if(!dataShape.equals(dev.voxydistant.objects.TrainShapeCodec.decode(dataShape.key(),2,dataEncoded,1,1)))throw new AssertionError("Data marker changed");
+            rejected=false;try{dev.voxydistant.objects.TrainShapeCodec.encode(new dev.voxydistant.objects.create.CarriageData.Shape(dataShape.key(),2,dataShape.blocks(),0));}catch(IllegalArgumentException expected){rejected=true;}
+            if(!rejected)throw new AssertionError("Wrong data marker count accepted");
+            System.out.println("CREATE_CODEC_ROUNDTRIP_PASS states=2 packedPositions=2 countMismatchRejected=true");
+            var train=Create.RAILWAYS.trains.values().iterator().next();var data=new LinkedHashMap<String,Object>();data.put("train",train.id.toString());data.put("carriages",train.carriages.size());
+            var blocks=new LinkedHashMap<String,Integer>();var withData=new LinkedHashMap<String,Object>();var withUpdates=new LinkedHashMap<String,Object>();
+            for(var carriage:train.carriages){var entity=carriage.anyAvailableEntity();if(entity!=null&&entity.getContraption() instanceof CarriageContraption contraption){
+                try{var field=com.simibubi.create.content.contraptions.Contraption.class.getDeclaredField("updateTags");field.setAccessible(true);var updates=(java.util.Map<BlockPos,CompoundTag>)field.get(contraption);for(var update:updates.entrySet())if(!update.getValue().isEmpty())withUpdates.put(BuiltInRegistries.BLOCK.getKey(contraption.getBlocks().get(update.getKey()).state().getBlock()).toString(),update.getValue().getAllKeys());}catch(ReflectiveOperationException error){throw new IllegalStateException(error);}
+                for(var block:contraption.getBlocks().values()){String id=BuiltInRegistries.BLOCK.getKey(block.state().getBlock()).toString();blocks.merge(id,1,Integer::sum);if(block.nbt()!=null&&!block.nbt().isEmpty())withData.put(id,block.nbt().getAllKeys());}
+            }}
+            if(blocks.isEmpty()){if(ticks>assembledTick+100)throw new AssertionError("Assembled live contraption absent");return;}
+            data.put("blocks",blocks);data.put("data_keys",withData);data.put("update_tag_keys",withUpdates);System.out.println("CREATE_REAL_ASSEMBLY_SUCCESS "+new com.google.gson.Gson().toJson(data));station=null;
+            // Keep this single world and train available for the D2 client acceptance run.
+        }else if(ticks>220)throw new AssertionError("Actual station assembly did not create train");
+    }
+}

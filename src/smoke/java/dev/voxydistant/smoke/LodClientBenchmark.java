@@ -69,11 +69,16 @@ public final class LodClientBenchmark {
         Runtime.getRuntime().addShutdownHook(new Thread(()->{frames.close();samples.close();threads.close();importSamples.close();}));
     }
     private long renderStart;
+    private java.io.PrintWriter trainSamples;
     private void frame(TickEvent.RenderTickEvent e) {
         if(e.phase==TickEvent.Phase.START){renderStart=System.nanoTime();return;}
         if(holdLocalPause&&!(Minecraft.getInstance().screen instanceof net.minecraft.client.gui.screens.PauseScreen))Minecraft.getInstance().setScreen(new net.minecraft.client.gui.screens.PauseScreen(true));
         if(recordingFailure!=null)throw recordingFailure;
         long now=System.nanoTime();if(lastFrame!=0)frames.printf(Locale.ROOT,"%d,%d,%s,%d%n",now,now-lastFrame,Minecraft.getInstance().level!=null,now-renderStart);lastFrame=now;
+        if(Boolean.getBoolean("voxyDistant.trainMetrics")){
+            if(trainSamples==null)try{trainSamples=new java.io.PrintWriter(java.nio.file.Files.newBufferedWriter(LodBenchmark.OUTPUT.resolve("train-frames.jsonl")));}catch(java.io.IOException error){throw new java.io.UncheckedIOException(error);}
+            var metrics=new JsonObject();metrics.addProperty("time_ns",now);metrics.add("diagnostics",json.toJsonTree(dev.voxydistant.client.objects.ObjectClient.diagnostics()));trainSamples.println(json.toJson(metrics));trainSamples.flush();
+        }
         if(capture==null&&recording&&!recordingPending&&now-lastRecordedFrame>=200_000_000L){
             lastRecordedFrame=now;recordingPending=true;capture=new JsonObject();
             capture.addProperty("id",String.format(Locale.ROOT,"record-%06d",recordedFrames++));
@@ -390,6 +395,8 @@ public final class LodClientBenchmark {
                         else if(command.equals("fov")){mc.options.fov().set(request.get("degrees").getAsInt());}
                         else if(command.equals("entity-distance")){mc.options.entityDistanceScaling().set(request.get("scale").getAsDouble());}
                         else if(command.equals("object-capacity")){DistantConfig.OBJECT_LIMIT.set(request.get("count").getAsInt());}
+                        else if(command.equals("object-enabled")){DistantConfig.OBJECTS.set(request.get("enabled").getAsBoolean());}
+                        else if(command.equals("object-rapid-reentry")){DistantConfig.OBJECTS.set(false);dev.voxydistant.client.objects.ObjectClient.tick();DistantConfig.OBJECTS.set(true);dev.voxydistant.client.objects.ObjectClient.tick();}
                         else if(command.equals("render-distance")){mc.options.renderDistance().set(request.get("chunks").getAsInt());mc.levelRenderer.needsUpdate();}
                         else if(command.equals("scoping")){boolean enabled=request.get("enabled").getAsBoolean();mc.options.keyUse.setDown(enabled);if(enabled)mc.gameMode.useItem(mc.player,net.minecraft.world.InteractionHand.MAIN_HAND);else mc.gameMode.releaseUsingItem(mc.player);}
                         else if(command.equals("turn")){cameraYaw+=90;}
