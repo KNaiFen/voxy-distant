@@ -32,6 +32,7 @@ public final class ClientEvents {
             var config=new dev.voxydistant.movement.MovementPrediction.Settings(dev.voxydistant.config.DistantConfig.MOVEMENT_PREDICTION.get(),dev.voxydistant.config.DistantConfig.MOVEMENT_START.get(),dev.voxydistant.config.DistantConfig.MOVEMENT_MAXIMUM.get(),dev.voxydistant.config.DistantConfig.MOVEMENT_SECONDS.get());
             dev.voxydistant.movement.MovementPrediction.CLIENT.capture(mc.level,player==null?0:player.getX(),player==null?0:player.getZ(),mc.isPaused(),config);
             RemoteClient.tick(); GenerationController.clientTick();
+            dev.voxydistant.client.objects.ObjectClient.tick();
             CacheIndexRebuild.tick();
         }
     }

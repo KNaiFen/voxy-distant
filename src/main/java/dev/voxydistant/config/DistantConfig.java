@@ -26,6 +26,8 @@ public final class DistantConfig {
     public static final ForgeConfigSpec.BooleanValue MOVEMENT_PREDICTION;
     public static final ForgeConfigSpec.DoubleValue MOVEMENT_START, MOVEMENT_MAXIMUM, MOVEMENT_SECONDS;
     public static final ForgeConfigSpec.BooleanValue RECEIVE, SERVER_ENABLED, SERVER_GENERATE, AUTO_THROTTLE;
+    public static final ForgeConfigSpec.BooleanValue OBJECTS, SERVER_OBJECTS;
+    public static final ForgeConfigSpec.IntValue OBJECT_RADIUS, OBJECT_LIMIT, SERVER_OBJECT_RADIUS, SERVER_OBJECT_LIMIT;
     public static final ForgeConfigSpec.IntValue RECEIVE_RADIUS, DOWNLOAD_KBPS, RECEIVE_MIB, INDEX_MIB, REQUEST_WINDOW,
             REQUEST_COLUMNS_PER_TICK, REGION_QUERY_WINDOW;
     public static final ForgeConfigSpec.IntValue SERVER_RADIUS, PLAYER_CONCURRENCY, SERVER_QUEUE, SERVER_MEMORY,
@@ -52,6 +54,11 @@ public final class DistantConfig {
         REGION_QUERY_WINDOW = b.comment(ConfigLanguage.comment("REGION_QUERY_WINDOW")).defineInRange("regionQueryWindow", 4, 1, dev.voxydistant.network.Protocol.MAX_REGION_QUERIES);
         INDEX_MIB = b.comment(ConfigLanguage.comment("INDEX_MIB")).defineInRange("indexMemoryMiB", 256, 16, 10240);
         RECEIVE_DUTY = b.comment(ConfigLanguage.comment("RECEIVE_DUTY")).defineInRange("processingDutyCycle", 1.0, 0.05, 1.0);
+        b.push("objects");
+        OBJECTS = b.comment("显示远景玩家，独立于地形下载开关。").define("enabled", true);
+        OBJECT_RADIUS = b.comment("远景对象订阅半径，单位为方块。").defineInRange("radius", 2048, 64, 8192);
+        OBJECT_LIMIT = b.comment("单个客户端最多订阅的远景对象数。").defineInRange("maximumObjects", 128, 1, 256);
+        b.pop();
         b.push("movementPrediction");
         MOVEMENT_PREDICTION=b.comment(ConfigLanguage.comment("MOVEMENT_PREDICTION")).define("enabled",true);
         MOVEMENT_START=b.comment(ConfigLanguage.comment("MOVEMENT_START")).defineInRange("startSpeed",2.15,.1,200);
@@ -91,6 +98,11 @@ public final class DistantConfig {
         MISSING_CHECKS_PER_FLUSH = b.comment(ConfigLanguage.comment("MISSING_CHECKS_PER_FLUSH")).defineInRange("missingChecksPerFlush", 256, 1, 4096);
         PLAYER_REQUESTS_PER_TICK = b.comment(ConfigLanguage.comment("PLAYER_REQUESTS_PER_TICK")).defineInRange("playerRequestsPerTick", 256, 1, 4096);
         SERVER_CACHE_MIB = b.comment(ConfigLanguage.comment("SERVER_CACHE_MIB")).defineInRange("cacheMemoryMiB", 128, 8, 1024);
+        b.push("objects");
+        SERVER_OBJECTS = b.comment("向支持对象频道的客户端同步远景玩家，包含单人房主。").define("enabled", true);
+        SERVER_OBJECT_RADIUS = b.comment("允许的对象订阅半径，单位为方块。").defineInRange("radius", 2048, 64, 8192);
+        SERVER_OBJECT_LIMIT = b.comment("每观察者对象数量上限。").defineInRange("maximumObjects", 128, 1, 256);
+        b.pop();
         b.push("generation");
         SERVER_PRESET = b.comment(ConfigLanguage.comment("SERVER_PRESET")).defineEnum("preset", Preset.CUSTOM);
         PLAYER_CONCURRENCY = b.comment(ConfigLanguage.comment("PLAYER_CONCURRENCY")).defineInRange("playerConcurrency", 8, 1, 64);

@@ -26,7 +26,9 @@ public final class VoxyDistant {
             if(e.getConfig().getSpec()==DistantConfig.SPEC){DistantConfig.register(e.getConfig());DistantConfig.validate();DebugLog.configuration();}
         });
         dev.voxydistant.network.Protocol.register();
+        dev.voxydistant.objects.ObjectProtocol.register();
         dev.voxydistant.server.RemoteServer.register();
+        dev.voxydistant.server.objects.ObjectServer.register();
         DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientEvents.register());
     }
 }

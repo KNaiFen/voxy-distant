@@ -56,6 +56,8 @@ public final class RemoteServer {
     private final LinkedHashSet<Key> savedUnloads=new LinkedHashSet<>();
     private final ThreadPoolExecutor workers;
     private final ByteBudget totalBudget = new ByteBudget();
+    private final ByteBudget objectBudget = new ByteBudget();
+    private final Map<UUID, ByteBudget> localObjectBudgets = new HashMap<>();
     private final LoadGovernor governor = new LoadGovernor();
     private final AtomicLong sequence = new AtomicLong(System.currentTimeMillis() << 16);
     private final AtomicLong dirtyWrites=new AtomicLong();
@@ -310,12 +312,33 @@ public final class RemoteServer {
         if(exclusiveImport()||importStorageFailed)Protocol.send(p,new Protocol.Maintenance(true));
     }
     private void removePlayer(UUID id) {
+        localObjectBudgets.remove(id);
         Session old=players.remove(id); if (old==null) return;
         if(DebugLog.enabled())DebugLog.log("SERVER close player={} world={} dimension={} epoch={} payload_bytes={} accounted_bytes={} pending={} reserved_bytes={} queued_bytes={} blocked_attempts={} reasons={}",id,world,old.dimension.location(),old.epoch,old.payload,old.sent,old.pending.size(),old.reserved,old.bytes,old.blocks,old.replyReasons);
         for (Work w:work.values()) w.demands.removeIf(d -> {if(d.session!=old)return false;detach(w,d);return true;});
     }
     public static void requests(ServerPlayer player, Protocol.Requests request) {
         if (instance!=null && !instance.stopping) {instance.accept(player,request);instance.queuePump();}
+    }
+    /** Server-thread admission shared with terrain; objects can use at most 10% of the total rate. */
+    public static boolean tryObjectSend(ServerPlayer player, int bytes, int bandwidthKiB) {
+        var self = instance;
+        if (self == null || self.stopping || !player.connection.connection.channel().isWritable()) return false;
+        long now = System.nanoTime();
+        double total = DistantConfig.TOTAL_MBPS.get() * 1_000_000 / 8;
+        self.totalBudget.update(now, total);
+        self.objectBudget.update(now, Math.min(65536, total * .1));
+        Session terrain = self.players.get(player.getUUID());
+        ByteBudget personal = terrain == null
+                ? self.localObjectBudgets.computeIfAbsent(player.getUUID(), ignored -> new ByteBudget()) : terrain.budget;
+        double cap = total;
+        if (bandwidthKiB > 0) cap = Math.min(cap, bandwidthKiB * 1024.0);
+        if (terrain != null && terrain.bandwidth > 0) cap = Math.min(cap, terrain.bandwidth * 1024.0);
+        if (DistantConfig.PLAYER_KBPS.get() > 0) cap = Math.min(cap, DistantConfig.PLAYER_KBPS.get() * 1024.0);
+        personal.update(now, cap);
+        if (bytes > Math.min(personal.available(), Math.min(self.objectBudget.available(), self.totalBudget.available()))) return false;
+        personal.spend(bytes); self.objectBudget.spend(bytes); self.totalBudget.spend(bytes);
+        return true;
     }
     private void accept(ServerPlayer player, Protocol.Requests r) {
         if(exclusiveImport()||importStorageFailed)return;

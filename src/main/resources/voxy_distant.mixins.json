@@ -15,6 +15,7 @@
     "ConnectionReadMixin"
   ],
   "client": [
+    "ObjectRenderMixin",
     "GameModeAccessor",
     "ClientLightMixin"
   ],
