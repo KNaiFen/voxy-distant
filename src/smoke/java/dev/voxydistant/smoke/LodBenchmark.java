@@ -25,6 +25,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class LodBenchmark {
     public static final Path OUTPUT=Path.of(System.getProperty("voxyDistant.benchmarkOutput"));
     public LodBenchmark() {
+        if(Boolean.getBoolean("voxyDistant.createSamplingSmoke")&&net.minecraftforge.fml.ModList.get().isLoaded("create")) {
+            try {Class.forName("dev.voxydistant.smoke.CreateSamplingSmoke").getConstructor().newInstance();}
+            catch(ReflectiveOperationException error){throw new IllegalStateException(error);}
+        }
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->{
             event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-object-state").requires(source -> source.hasPermission(4)).executes(context->{
                 System.out.println("DISTANT_OBJECT_STATE observers="+dev.voxydistant.server.objects.ObjectServer.observers()
