@@ -118,6 +118,7 @@ public final class LodClientBenchmark {
         state.addProperty("window_active",mc.isWindowActive());state.addProperty("pause_on_lost_focus",mc.options.pauseOnLostFocus);
         state.addProperty("window_iconified",org.lwjgl.glfw.GLFW.glfwGetWindowAttrib(mc.getWindow().getWindow(),org.lwjgl.glfw.GLFW.GLFW_ICONIFIED)==org.lwjgl.glfw.GLFW.GLFW_TRUE);
         state.addProperty("vsync",mc.options.enableVsync().get());state.addProperty("max_fps",mc.getWindow().getFramerateLimit());
+        state.addProperty("fov",mc.options.fov().get());
         state.addProperty("lod_hello",RemoteClient.greeting()!=null);
         var instance=me.cortex.voxy.commonImpl.VoxyCommon.getInstance();
         if(instance!=null)state.addProperty("storage_base",((me.cortex.voxy.client.VoxyClientInstance)instance).getStorageBasePath().toString());
@@ -384,6 +385,7 @@ public final class LodClientBenchmark {
                             mc.getSingleplayerServer().setUsesAuthentication(false);
                             if(!mc.getSingleplayerServer().publishServer(net.minecraft.world.level.GameType.CREATIVE,false,request.get("port").getAsInt()))throw new IllegalStateException("LAN publication failed");
                         }
+                        else if(command.equals("fov")){mc.options.fov().set(request.get("degrees").getAsInt());}
                         else if(command.equals("turn")){cameraYaw+=90;}
                         else if(command.equals("move-camera")){cruiseRoute=null;cameraX=request.get("x").getAsDouble();cameraZ=request.get("z").getAsDouble();if(request.has("y"))cameraY=request.get("y").getAsDouble();if(request.has("pitch"))cameraPitch=request.get("pitch").getAsFloat();mc.player.setPos(cameraX,cameraY,cameraZ);}
                         else if(command.equals("receive-radius")){DistantConfig.RECEIVE_RADIUS.set(request.get("radius").getAsInt());}
