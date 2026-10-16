@@ -389,6 +389,7 @@ public final class LodClientBenchmark {
                         }
                         else if(command.equals("fov")){mc.options.fov().set(request.get("degrees").getAsInt());}
                         else if(command.equals("entity-distance")){mc.options.entityDistanceScaling().set(request.get("scale").getAsDouble());}
+                        else if(command.equals("object-capacity")){DistantConfig.OBJECT_LIMIT.set(request.get("count").getAsInt());}
                         else if(command.equals("render-distance")){mc.options.renderDistance().set(request.get("chunks").getAsInt());mc.levelRenderer.needsUpdate();}
                         else if(command.equals("scoping")){boolean enabled=request.get("enabled").getAsBoolean();mc.options.keyUse.setDown(enabled);if(enabled)mc.gameMode.useItem(mc.player,net.minecraft.world.InteractionHand.MAIN_HAND);else mc.gameMode.releaseUsingItem(mc.player);}
                         else if(command.equals("turn")){cameraYaw+=90;}
