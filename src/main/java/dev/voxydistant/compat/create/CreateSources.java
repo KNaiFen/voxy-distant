@@ -3,7 +3,9 @@ package dev.voxydistant.compat.create;
 import com.simibubi.create.Create;
 import com.simibubi.create.content.trains.entity.Carriage;
 import com.simibubi.create.content.trains.entity.CarriageContraption;
+import com.simibubi.create.content.trains.entity.CarriageBogey;
 import dev.voxydistant.compat.mixin.create.CarriageAccessor;
+import dev.voxydistant.compat.mixin.create.BogeyAccessor;
 import dev.voxydistant.objects.create.CarriageData.*;
 import net.createmod.catnip.nbt.NBTHelper;
 import net.minecraft.core.Direction;
@@ -13,6 +15,7 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
 import net.minecraftforge.common.MinecraftForge;
@@ -44,8 +47,11 @@ public final class CreateSources {
         boolean demanded, tooLarge;
         Capture pending;
         Shape ready;
+        final BogeyMetadata[] bogeys=new BogeyMetadata[2];
         Source(Carriage carriage) { this.carriage = carriage; }
     }
+    private record BogeyMetadata(ResourceLocation type,ResourceLocation style,ResourceLocation size,
+                                 String typeName,String styleName,String sizeName) {}
 
     private static final class Capture {
         final ArrayList<Block> blocks = new ArrayList<>();
@@ -139,9 +145,12 @@ public final class CreateSources {
                 float yaw = (float)Math.toDegrees(Math.atan2(direction.z, direction.x)) + 180;
                 float pitch = (float)-Math.toDegrees(Math.atan2(direction.y, Math.sqrt(direction.x * direction.x + direction.z * direction.z)));
                 var actual = dimensional.entity.get();
+                var bogeys=new ArrayList<Bogey>(2);
+                bogeys.add(bogey(source,0,carriage.leadingBogey(),dimension,yaw));
+                if(carriage.isOnTwoBogeys())bogeys.add(bogey(source,1,carriage.trailingBogey(),dimension,yaw));
                 poses.add(new Pose(new Key(key, dimension.location().toString()), tick, anchor.x, anchor.y, anchor.z, yaw, pitch, initialYaw,
                         dimensional.minAllowedLocalCoord(), dimensional.maxAllowedLocalCoord(), actual == null ? -1 : actual.getId(),
-                        actual == null ? null : actual.getUUID(), source.identity == null ? 0 : source.version));
+                        actual == null ? null : actual.getUUID(), source.identity == null ? 0 : source.version,carriage.bogeySpacing,List.copyOf(bogeys)));
             }
         }
         for (var iterator = sources.entrySet().iterator(); iterator.hasNext();) {
@@ -152,6 +161,30 @@ public final class CreateSources {
         sampleNanos = System.nanoTime() - started;
         maxSampleNanos = Math.max(maxSampleNanos, sampleNanos);
         capture();
+    }
+
+    private static Bogey bogey(Source source,int index,CarriageBogey bogey,net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension,float carriageYaw){
+        var access=(BogeyAccessor)bogey;var block=access.voxyDistant$type();
+        var type=BuiltInRegistries.BLOCK.getKey(block);
+        // Preserve an unknown style ID rather than Create's getStyle() fallback to STANDARD.
+        var style=bogey.bogeyData.contains("BogeyStyle")?NBTHelper.readResourceLocation(bogey.bogeyData,"BogeyStyle"):bogey.getStyle().id;
+        var size=bogey.getSize().id();
+        var metadata=source.bogeys[index];
+        if(metadata==null||!metadata.type().equals(type)||!metadata.style().equals(style)||!metadata.size().equals(size))
+            source.bogeys[index]=metadata=new BogeyMetadata(type,style,size,type.toString(),style.toString(),size.toString());
+        var points=access.voxyDistant$points();var first=points.getFirst();var second=points.getSecond();
+        boolean valid=!source.carriage.train.derailed&&first.edge!=null&&second.edge!=null&&first.node1!=null&&first.node2!=null
+                &&second.node1!=null&&second.node2!=null&&!first.edge.isInterDimensional()&&!second.edge.isInterDimensional()
+                &&first.node1.getLocation().dimension.equals(dimension)&&second.node1.getLocation().dimension.equals(dimension);
+        float yaw=90-carriageYaw,pitch=0;
+        if(valid){
+            boolean upsideDown=bogey.isUpsideDown();
+            var direction=first.getPosition(source.carriage.train.graph,first.upsideDown!=upsideDown)
+                    .subtract(second.getPosition(source.carriage.train.graph,second.upsideDown!=upsideDown));
+            yaw=-(float)(Math.toDegrees(Math.atan2(direction.z,direction.x))+90);
+            pitch=(float)Math.toDegrees(Math.atan2(direction.y,Math.sqrt(direction.x*direction.x+direction.z*direction.z)));
+        }
+        return new Bogey(metadata.typeName(),metadata.styleName(),metadata.sizeName(),bogey.isUpsideDown(),(float)block.getWheelRadius(),yaw,pitch,valid);
     }
 
     private static void capture() {

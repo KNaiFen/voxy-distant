@@ -17,6 +17,7 @@
     "PlayerTeleportMixin",
     "VehicleTeleportMixin",
     "create.CarriageAccessor",
+    "create.BogeyAccessor",
     "create.ContraptionShapeMixin",
     "create.CarriageBlockMixin",
     "create.ThreadedTrainsMixin"

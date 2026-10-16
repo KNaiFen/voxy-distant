@@ -19,7 +19,10 @@ public final class TrainPackets {
     private TrainPackets() {}
     /** Includes the channel discriminator and conservative transport framing. */
     public static int poseBytes(CarriageData.Pose pose) {
-        return 128 + pose.key().dimension().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        int bytes=136 + pose.key().dimension().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        for(var bogey:pose.bogeys())bytes+=24+bogey.type().getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                +bogey.style().getBytes(java.nio.charset.StandardCharsets.UTF_8).length+bogey.size().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        return bytes;
     }
     private static int bound(int value, int min, int max) {
         if (value < min || value > max) throw new IllegalArgumentException("Invalid train packet bound");
@@ -35,6 +38,11 @@ public final class TrainPackets {
         b.writeDouble(p.x()); b.writeDouble(p.y()); b.writeDouble(p.z()); b.writeFloat(p.yaw()); b.writeFloat(p.pitch()); b.writeFloat(p.initialYaw());
         b.writeInt(p.cutoffMin()); b.writeInt(p.cutoffMax()); b.writeInt(p.entityId());
         b.writeBoolean(p.entityUuid() != null); if (p.entityUuid() != null) b.writeUUID(p.entityUuid()); b.writeInt(p.shapeVersion());
+        b.writeInt(p.bogeySpacing());b.writeByte(p.bogeys().size());
+        for(var bogey:p.bogeys()){
+            b.writeUtf(bogey.type(),256);b.writeUtf(bogey.style(),256);b.writeUtf(bogey.size(),256);b.writeBoolean(bogey.upsideDown());
+            b.writeFloat(bogey.wheelRadius());b.writeFloat(bogey.yaw());b.writeFloat(bogey.pitch());b.writeBoolean(bogey.orientationValid());
+        }
     }
     private static CarriageData.Pose pose(FriendlyByteBuf b) {
         var k = key(b); var dimension = b.readUtf(256); var tick = b.readLong();
@@ -45,8 +53,15 @@ public final class TrainPackets {
         int min = b.readInt(), max = b.readInt(), entity = bound(b.readInt(), -1, Integer.MAX_VALUE);
         UUID uuid = b.readBoolean() ? b.readUUID() : null;
         if ((entity == -1) != (uuid == null)) throw new IllegalArgumentException("Train entity identity mismatch");
-        return new CarriageData.Pose(new CarriageData.Key(k, dimension), tick, x, y, z, yaw, pitch, initial, min, max, entity, uuid,
-                bound(b.readInt(), 0, Integer.MAX_VALUE));
+        int version=bound(b.readInt(),0,Integer.MAX_VALUE),spacing=bound(b.readInt(),0,65536),count=bound(b.readUnsignedByte(),0,2);
+        var bogeys=new ArrayList<CarriageData.Bogey>(count);
+        for(int i=0;i<count;i++){
+            String type=b.readUtf(256),style=b.readUtf(256),size=b.readUtf(256);boolean upsideDown=b.readBoolean();
+            float radius=b.readFloat(),by=b.readFloat(),bp=b.readFloat();boolean valid=b.readBoolean();
+            if(!Float.isFinite(radius)||radius<=0||radius>16||!Float.isFinite(by)||!Float.isFinite(bp))throw new IllegalArgumentException("Invalid bogey pose");
+            bogeys.add(new CarriageData.Bogey(type,style,size,upsideDown,radius,by,bp,valid));
+        }
+        return new CarriageData.Pose(new CarriageData.Key(k, dimension), tick, x, y, z, yaw, pitch, initial, min, max, entity, uuid,version,spacing,List.copyOf(bogeys));
     }
     public static void writeAdded(Added p, FriendlyByteBuf b) { b.writeInt(p.epoch()); b.writeInt(p.handle()); pose(b, p.pose()); }
     public static Added readAdded(FriendlyByteBuf b) { return new Added(epoch(b), bound(b.readInt(), 1, Integer.MAX_VALUE), pose(b)); }

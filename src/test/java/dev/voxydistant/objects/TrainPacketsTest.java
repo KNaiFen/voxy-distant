@@ -39,4 +39,28 @@ class TrainPacketsTest {
         var identity=new CarriageData.Pose(POSE.key(),1,0,0,0,0,0,0,0,1,42,null,1);
         assertThrows(IllegalArgumentException.class,()->roundtrip(new TrainPackets.Added(1,1,identity),TrainPackets::writeAdded,TrainPackets::readAdded));
     }
+    @Test void independentBogeyMetadataAndAnglesRoundtrip(){
+        var bogeys=List.of(new CarriageData.Bogey("create:small_bogey","create:standard","create:small",false,.40625f,-90,15,true),
+                new CarriageData.Bogey("addon:large_bogey","addon:unknown_style","addon:unknown_size",true,.78125f,90,-20,false));
+        var pose=new CarriageData.Pose(POSE.key(),101,2,65,3,90,-30,180,Integer.MIN_VALUE,Integer.MAX_VALUE,42,UUID.randomUUID(),2,12,bogeys);
+        var packet=new TrainPackets.Added(1,2,pose);
+        assertEquals(packet,roundtrip(packet,TrainPackets::writeAdded,TrainPackets::readAdded));
+        var buf=new FriendlyByteBuf(Unpooled.buffer());
+        try{TrainPackets.writeAdded(packet,buf);assertTrue(TrainPackets.poseBytes(pose)>=buf.readableBytes());}finally{buf.release();}
+    }
+    @Test void rejectsInvalidBogeyCountsSpacingAndNumbers(){
+        var standard=new CarriageData.Bogey("create:small_bogey","create:standard","create:small",false,.40625f,0,0,true);
+        var tooMany=new CarriageData.Pose(POSE.key(),100,1,64,2,90,0,0,0,12,-1,null,1,12,Collections.nCopies(3,standard));
+        assertThrows(IllegalArgumentException.class,()->roundtrip(new TrainPackets.Added(1,1,tooMany),TrainPackets::writeAdded,TrainPackets::readAdded));
+        var badSpacing=new CarriageData.Pose(POSE.key(),100,1,64,2,90,0,0,0,12,-1,null,1,-1,List.of(standard));
+        assertThrows(IllegalArgumentException.class,()->roundtrip(new TrainPackets.Added(1,1,badSpacing),TrainPackets::writeAdded,TrainPackets::readAdded));
+        for(var bogey:List.of(new CarriageData.Bogey("create:small_bogey","create:standard","create:small",false,0,0,0,true),
+                new CarriageData.Bogey("create:small_bogey","create:standard","create:small",false,Float.NaN,0,0,true),
+                new CarriageData.Bogey("create:small_bogey","create:standard","create:small",false,17,0,0,true),
+                new CarriageData.Bogey("create:small_bogey","create:standard","create:small",false,.40625f,Float.NaN,0,true),
+                new CarriageData.Bogey("create:small_bogey","create:standard","create:small",false,.40625f,0,Float.POSITIVE_INFINITY,true))){
+            var invalid=new CarriageData.Pose(POSE.key(),100,1,64,2,90,0,0,0,12,-1,null,1,12,List.of(bogey));
+            assertThrows(IllegalArgumentException.class,()->roundtrip(new TrainPackets.Added(1,1,invalid),TrainPackets::writeAdded,TrainPackets::readAdded));
+        }
+    }
 }

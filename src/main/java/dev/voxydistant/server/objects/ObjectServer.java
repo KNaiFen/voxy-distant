@@ -428,9 +428,9 @@ public final class ObjectServer {
             var pose=this.trains.get(known.pose.key());
             if(pose.tick()<=known.pose.tick())continue;
             boolean boundary=pose.shapeVersion()!=known.pose.shapeVersion()||pose.initialYaw()!=known.pose.initialYaw()
-                    ||pose.cutoffMin()!=known.pose.cutoffMin()||pose.cutoffMax()!=known.pose.cutoffMax();
+                    ||pose.cutoffMin()!=known.pose.cutoffMin()||pose.cutoffMax()!=known.pose.cutoffMax()||!sameBogeyMetadata(pose,known.pose);
             boolean moving=pose.x()!=known.pose.x()||pose.y()!=known.pose.y()||pose.z()!=known.pose.z()
-                    ||pose.yaw()!=known.pose.yaw()||pose.pitch()!=known.pose.pitch();
+                    ||pose.yaw()!=known.pose.yaw()||pose.pitch()!=known.pose.pitch()||!pose.bogeys().equals(known.pose.bogeys());
             if(!boundary&&pose.tick()-known.pose.tick()<(moving?2:20))continue;
             batch.add(new TrainPackets.PoseItem(known.handle,pose));
             if(batch.size()==32){if(!flushTrainPoses(observer,batch))return;batch.clear();}
@@ -468,6 +468,14 @@ public final class ObjectServer {
         ObjectProtocol.send(observer.player,new TrainPackets.Poses(observer.epoch,List.copyOf(batch)));
         for(var item:batch)observer.trains.get(item.pose().key()).pose=item.pose();
         this.sentPoses+=batch.size();return true;
+    }
+    private static boolean sameBogeyMetadata(CarriageData.Pose a,CarriageData.Pose b){
+        if(a.bogeySpacing()!=b.bogeySpacing()||a.bogeys().size()!=b.bogeys().size())return false;
+        for(int i=0;i<a.bogeys().size();i++){
+            var x=a.bogeys().get(i);var y=b.bogeys().get(i);
+            if(!x.type().equals(y.type())||!x.style().equals(y.style())||!x.size().equals(y.size())||x.upsideDown()!=y.upsideDown()||x.wheelRadius()!=y.wheelRadius())return false;
+        }
+        return true;
     }
     public static void shapeRequest(ServerPlayer player,TrainPackets.ShapeRequest request){
         var self=instance;if(self==null||player==null||!self.create)return;
