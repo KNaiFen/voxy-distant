@@ -1,0 +1,95 @@
+package dev.voxydistant.objects;
+
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.resources.ResourceLocation;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/** Object control and replaceable pose payloads; channel registration belongs to the caller. */
+public final class ObjectPackets {
+    public record Reset(int epoch, String dimension, long tick, int capacity) {}
+    public record Subscription(int epoch, boolean enabled, int radius, int capacity, int bandwidthKiB) {}
+    public record PlayerAdded(int epoch, int handle, UUID uuid, int entityId, int appearanceVersion,
+                              PoseTimeline.Sample pose) {}
+    public record Removed(int epoch, int handle) {}
+    public record Pose(int handle, PoseTimeline.Sample sample) {}
+    public record Poses(int epoch, List<Pose> values) {}
+
+    public static void writeReset(Reset m, FriendlyByteBuf b) {
+        b.writeInt(m.epoch); b.writeUtf(m.dimension, 256); b.writeLong(m.tick); b.writeInt(m.capacity);
+    }
+    public static Reset readReset(FriendlyByteBuf b) {
+        int epoch = bounded(b.readInt(), 1, Integer.MAX_VALUE);
+        String dimension = b.readUtf(256);
+        if (ResourceLocation.tryParse(dimension) == null) throw new IllegalArgumentException("Invalid object dimension");
+        return new Reset(epoch, dimension, nonnegative(b.readLong()), bounded(b.readInt(), 1, 256));
+    }
+
+    public static void writeSubscription(Subscription m, FriendlyByteBuf b) {
+        b.writeInt(m.epoch); b.writeBoolean(m.enabled); b.writeInt(m.radius);
+        b.writeInt(m.capacity); b.writeInt(m.bandwidthKiB);
+    }
+    public static Subscription readSubscription(FriendlyByteBuf b) {
+        return new Subscription(bounded(b.readInt(), 1, Integer.MAX_VALUE), b.readBoolean(),
+                bounded(b.readInt(), 64, 8192), bounded(b.readInt(), 1, 256), bounded(b.readInt(), 0, 131072));
+    }
+
+    public static void writePlayerAdded(PlayerAdded m, FriendlyByteBuf b) {
+        b.writeInt(m.epoch); b.writeInt(m.handle); b.writeUUID(m.uuid);
+        b.writeInt(m.entityId); b.writeInt(m.appearanceVersion); writeSample(m.pose, b);
+    }
+    public static PlayerAdded readPlayerAdded(FriendlyByteBuf b) {
+        return new PlayerAdded(bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE),
+                b.readUUID(), bounded(b.readInt(), 0, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE), readSample(b));
+    }
+
+    public static void writeRemoved(Removed m, FriendlyByteBuf b) { b.writeInt(m.epoch); b.writeInt(m.handle); }
+    public static Removed readRemoved(FriendlyByteBuf b) {
+        return new Removed(bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE));
+    }
+
+    /** Pose is 51 bytes: handle 4, sequence/tick 16, position 24, angles 6, flags 1. */
+    public static void writePose(Pose m, FriendlyByteBuf b) { b.writeInt(m.handle); writeSample(m.sample, b); }
+    public static Pose readPose(FriendlyByteBuf b) {
+        return new Pose(bounded(b.readInt(), 1, Integer.MAX_VALUE), readSample(b));
+    }
+
+    public static void writePoses(Poses m, FriendlyByteBuf b) {
+        b.writeInt(m.epoch); b.writeVarInt(m.values.size());
+        for (Pose pose : m.values) writePose(pose, b);
+    }
+    public static Poses readPoses(FriendlyByteBuf b) {
+        int epoch = bounded(b.readInt(), 1, Integer.MAX_VALUE), count = bounded(b.readVarInt(), 1, 64);
+        var values = new ArrayList<Pose>(count);
+        for (int i = 0; i < count; i++) values.add(readPose(b));
+        return new Poses(epoch, List.copyOf(values));
+    }
+
+    private static void writeSample(PoseTimeline.Sample m, FriendlyByteBuf b) {
+        b.writeLong(m.sequence()); b.writeLong(m.tick());
+        b.writeDouble(m.x()); b.writeDouble(m.y()); b.writeDouble(m.z());
+        b.writeShort((int) Math.round(m.bodyYaw() * (65536.0 / 360)));
+        b.writeShort((int) Math.round(m.headYaw() * (65536.0 / 360)));
+        b.writeShort((int) Math.round(m.pitch() * (65536.0 / 360))); b.writeByte(m.flags());
+    }
+    private static PoseTimeline.Sample readSample(FriendlyByteBuf b) {
+        return new PoseTimeline.Sample(nonnegative(b.readLong()), nonnegative(b.readLong()),
+                coordinate(b.readDouble(), 30000000), coordinate(b.readDouble(), 20000000), coordinate(b.readDouble(), 30000000),
+                b.readShort() * (360f / 65536), b.readShort() * (360f / 65536), b.readShort() * (360f / 65536),
+                bounded(b.readUnsignedByte(), 0, 63));
+    }
+    private static int bounded(int value, int min, int max) {
+        if (value < min || value > max) throw new IllegalArgumentException("Object packet value out of range");
+        return value;
+    }
+    private static long nonnegative(long value) {
+        if (value < 0) throw new IllegalArgumentException("Negative object sequence or tick");
+        return value;
+    }
+    private static double coordinate(double value, double limit) {
+        if (!Double.isFinite(value) || Math.abs(value) > limit) throw new IllegalArgumentException("Invalid object position");
+        return value;
+    }
+    private ObjectPackets() {}
+}
