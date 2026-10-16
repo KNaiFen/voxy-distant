@@ -63,7 +63,7 @@ legacyForge {
 }
 
 // Compilation uses platform-independent Java classes; local development defaults to Windows.
-def voxyJar = providers.gradleProperty('voxyJar').orElse('../noxy/versions/1.20.1-forge/build/devlibs/noxy-0.1.27+1.20.1-legacyforge-windows.jar')
+def voxyJar = providers.gradleProperty('voxyJar').orElse('../noxy/versions/1.20.1-forge/build/devlibs/noxy-0.1.28+1.20.1-legacyforge-windows.jar')
 dependencies {
     // A named (development) Noxy JAR from the pinned checkout, never bundled.
     compileOnly files(voxyJar)

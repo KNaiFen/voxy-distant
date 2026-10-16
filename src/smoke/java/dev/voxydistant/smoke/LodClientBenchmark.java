@@ -46,6 +46,7 @@ public final class LodClientBenchmark {
     private me.cortex.voxy.commonImpl.ImportManager voxyImportManager;
     private java.lang.reflect.Field voxyImportTasks;
     private boolean holdLocalPause;
+    private final ObjectRenderProbe objectProbe = new ObjectRenderProbe();
     private final int snapshotColumnsPerTick=Integer.getInteger("voxyDistant.snapshotColumnsPerTick",0);
     private int snapshotColumn;
     private me.cortex.voxy.common.world.service.SectionSavingService voxySaving;
@@ -130,6 +131,7 @@ public final class LodClientBenchmark {
         state.addProperty("auto_ingest",me.cortex.voxy.client.config.VoxyConfig.CONFIG.ingestEnabled);
         var rebuildRenderer=me.cortex.voxy.client.core.IGetVoxyRenderSystem.getNullable();
         state.addProperty("renderer_identity",rebuildRenderer==null?0:System.identityHashCode(rebuildRenderer));
+        objectProbe.describe(state);
         state.addProperty("sub_division_size",me.cortex.voxy.client.config.VoxyConfig.CONFIG.subDivisionSize);
         if(rebuildRenderer!=null&&Boolean.getBoolean("voxyDistant.rebuildBench")){
             var meshes=(me.cortex.voxy.client.core.rendering.building.RenderGenerationService)LodMetrics.field(rebuildRenderer,"renderGen");
@@ -194,6 +196,7 @@ public final class LodClientBenchmark {
     private void tick(TickEvent.ClientTickEvent e) {
         if(e.phase!=TickEvent.Phase.END)return;
         var mc=Minecraft.getInstance();
+        objectProbe.checkLifecycle();
         if(snapshotColumnsPerTick>0&&mc.level!=null&&DistantConfig.RECEIVE.get()){
             try{
                 var field=RemoteClient.class.getDeclaredField("session");field.setAccessible(true);Object current=field.get(null);
@@ -229,6 +232,9 @@ public final class LodClientBenchmark {
                     if(!id.matches("[A-Za-z0-9_-]{1,100}"))throw new IllegalArgumentException("Invalid acceptance command id");
                     lastCommand=id;String command=request.get("command").getAsString();
                     try{
+                        if(command.equals("objects")) {
+                            ack(id,"ok",objectProbe.apply(request));
+                        } else
                         if(command.equals("connect")){
                             if(!state().get("ready").getAsBoolean())throw new IllegalStateException("Client title screen not ready");
                             String address=request.has("address")?request.get("address").getAsString():System.getProperty("voxyDistant.benchmarkServer","127.0.0.1:25576");
@@ -434,7 +440,7 @@ public final class LodClientBenchmark {
                         else if(command.equals("screenshot")){capture=request;}
                         else if(command.startsWith("settings-")){try{SettingsClientCheck.command(request);}catch(ReflectiveOperationException ex){throw new IllegalStateException(ex);}}
                         else throw new IllegalArgumentException("Unknown acceptance command "+command);
-                        if(!command.equals("rebuild-ui")&&!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("perf-probe")&&!command.equals("missing-version-check")&&!command.equals("loaded-audit")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance")&&!command.equals("worker-allocation-check"))ack(id,"ok",state());
+                        if(!command.equals("objects")&&!command.equals("rebuild-ui")&&!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("perf-probe")&&!command.equals("missing-version-check")&&!command.equals("loaded-audit")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance")&&!command.equals("worker-allocation-check"))ack(id,"ok",state());
                     }catch(RuntimeException ex){com.mojang.logging.LogUtils.getLogger().error("Client acceptance command failed: "+id,ex);var details=state();details.addProperty("error",ex.toString());ack(id,"error",details);}
                 }
             }
