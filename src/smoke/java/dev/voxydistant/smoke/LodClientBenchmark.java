@@ -119,6 +119,8 @@ public final class LodClientBenchmark {
         state.addProperty("window_iconified",org.lwjgl.glfw.GLFW.glfwGetWindowAttrib(mc.getWindow().getWindow(),org.lwjgl.glfw.GLFW.GLFW_ICONIFIED)==org.lwjgl.glfw.GLFW.GLFW_TRUE);
         state.addProperty("vsync",mc.options.enableVsync().get());state.addProperty("max_fps",mc.getWindow().getFramerateLimit());
         state.addProperty("fov",mc.options.fov().get());
+        state.addProperty("entity_distance_scaling",mc.options.entityDistanceScaling().get());state.addProperty("scoping",mc.player!=null&&mc.player.isScoping());
+        state.addProperty("render_distance",mc.options.renderDistance().get());if(mc.player!=null)state.addProperty("main_hand",net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(mc.player.getMainHandItem().getItem()).toString());
         state.addProperty("lod_hello",RemoteClient.greeting()!=null);
         var instance=me.cortex.voxy.commonImpl.VoxyCommon.getInstance();
         if(instance!=null)state.addProperty("storage_base",((me.cortex.voxy.client.VoxyClientInstance)instance).getStorageBasePath().toString());
@@ -386,6 +388,9 @@ public final class LodClientBenchmark {
                             if(!mc.getSingleplayerServer().publishServer(net.minecraft.world.level.GameType.CREATIVE,false,request.get("port").getAsInt()))throw new IllegalStateException("LAN publication failed");
                         }
                         else if(command.equals("fov")){mc.options.fov().set(request.get("degrees").getAsInt());}
+                        else if(command.equals("entity-distance")){mc.options.entityDistanceScaling().set(request.get("scale").getAsDouble());}
+                        else if(command.equals("render-distance")){mc.options.renderDistance().set(request.get("chunks").getAsInt());mc.levelRenderer.needsUpdate();}
+                        else if(command.equals("scoping")){boolean enabled=request.get("enabled").getAsBoolean();mc.options.keyUse.setDown(enabled);if(enabled)mc.gameMode.useItem(mc.player,net.minecraft.world.InteractionHand.MAIN_HAND);else mc.gameMode.releaseUsingItem(mc.player);}
                         else if(command.equals("turn")){cameraYaw+=90;}
                         else if(command.equals("move-camera")){cruiseRoute=null;cameraX=request.get("x").getAsDouble();cameraZ=request.get("z").getAsDouble();if(request.has("y"))cameraY=request.get("y").getAsDouble();if(request.has("pitch"))cameraPitch=request.get("pitch").getAsFloat();mc.player.setPos(cameraX,cameraY,cameraZ);}
                         else if(command.equals("receive-radius")){DistantConfig.RECEIVE_RADIUS.set(request.get("radius").getAsInt());}
