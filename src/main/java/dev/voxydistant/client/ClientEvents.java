@@ -15,6 +15,9 @@ import net.minecraftforge.fml.ModLoadingContext;
 public final class ClientEvents {
     public static void register() {
         dev.voxydistant.compat.VoxyBridge.register();
+        net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus().addListener(
+                (net.minecraftforge.client.event.RegisterClientReloadListenersEvent event) -> event.registerReloadListener(
+                        (net.minecraft.server.packs.resources.ResourceManagerReloadListener) manager -> dev.voxydistant.client.objects.ObjectClient.reloadModels()));
         ModLoadingContext.get().registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory.class,
                 () -> new ConfigScreenHandler.ConfigScreenFactory((mc, parent) -> new DistantScreen(parent)));
         var bus = MinecraftForge.EVENT_BUS;

@@ -4,6 +4,7 @@ import dev.voxydistant.config.DistantConfig;
 import dev.voxydistant.objects.ObjectPackets;
 import dev.voxydistant.objects.ObjectProtocol;
 import dev.voxydistant.objects.PoseTimeline;
+import dev.voxydistant.objects.RelationTimeline;
 import dev.voxydistant.objects.PlayerArmor;
 import me.cortex.voxy.client.core.AbstractRenderPipeline;
 import me.cortex.voxy.client.core.rendering.Viewport;
@@ -23,6 +24,7 @@ public final class ObjectClient {
     private static final ArrayDeque<Object> controls = new ArrayDeque<>();
     private static final Map<Integer, ObjectPackets.Pose> poses = new LinkedHashMap<>();
     private static final Set<Integer> wireHandles = new HashSet<>();
+    private static final Map<Integer, ObjectPackets.VehicleKind> wireVehicles = new HashMap<>();
     private static Connection wireConnection;
     private static volatile Connection connection;
     private static volatile int wireEpoch;
@@ -30,6 +32,8 @@ public final class ObjectClient {
     private static String dimension;
     private static Object level;
     private static final Map<Integer, Player> players = new LinkedHashMap<>();
+    private static final Map<Integer, Vehicle> vehicles = new LinkedHashMap<>();
+    private static final Map<Integer, Long> retirements = new HashMap<>();
     private static final ArrayList<DistantObjectRenderer.Instance> instances = new ArrayList<>();
     private static final Vector4f WHITE = new Vector4f(1);
     private static final PlayerMeshes.Part[] PARTS = PlayerMeshes.Part.values();
@@ -41,6 +45,7 @@ public final class ObjectClient {
     private static AbstractRenderPipeline pipeline;
     private static PlayerMeshes meshes;
     private static ArmorMeshes armorMeshes;
+    private static VehicleMeshes vehicleMeshes;
     private static ObjectPackets.Subscription subscription;
     private static long localTick, newestServerTick, lastArrival;
     private static double clockOffset;
@@ -52,11 +57,16 @@ public final class ObjectClient {
     private static long nextHistoryKey;
     private static long poseResets;
     private static long clockResets;
+    private static int visibleVehicles, vanillaVehicles;
 
     private static final class Player {
         final UUID uuid;
         final int entityId;
-        final PoseTimeline timeline = new PoseTimeline();
+        final long activeTick;
+        final RelationTimeline timeline;
+        RelationTimeline.Frame frame;
+        int renderedRelation;
+        boolean vanillaReady;
         boolean ownedByVanilla;
         double walkPhase;
         double previousDisplayTick = Double.NaN;
@@ -67,10 +77,33 @@ public final class ObjectClient {
         PlayerArmor armor;
         int appearanceVersion;
         long historyBase;
+        long parentHistory;
         Player(ObjectPackets.PlayerAdded add) {
-            this.uuid = add.uuid(); this.entityId = add.entityId(); this.timeline.add(add.pose());
+            this.uuid = add.uuid(); this.entityId = add.entityId();
+            this.activeTick = add.pose().tick();
+            this.timeline = new RelationTimeline(add.relationVersion(), add.parentHandle(), add.pose());
             this.armor = add.armor(); this.appearanceVersion = add.appearanceVersion();
             this.historyBase = reserveHistory();
+        }
+    }
+
+    private static final class Vehicle {
+        final UUID uuid;
+        final int entityId, variant;
+        final ObjectPackets.VehicleKind kind;
+        final long activeTick;
+        final PoseTimeline timeline = new PoseTimeline(), visual = new PoseTimeline();
+        long lastArrivalTick = localTick, historyBase = reserveHistory();
+        boolean needed, vanillaChild, vanillaReady, drawable, realtime;
+        PoseTimeline.Sample anchor;
+        Vehicle(ObjectPackets.VehicleAdded add) {
+            this.uuid = add.uuid(); this.entityId = add.entityId(); this.kind = add.kind(); this.variant = add.variant();
+            this.activeTick = add.pose().tick();
+            this.timeline.add(add.pose()); this.addVisual(add.pose(), add.visual());
+        }
+        void addVisual(PoseTimeline.Sample pose, ObjectPackets.VehicleVisual body) {
+            if (body != null) this.visual.add(new PoseTimeline.Sample(pose.sequence(), pose.tick(), body.dx(), body.dy(), body.dz(),
+                    body.yaw(), 0, body.pitch(), pose.flags()));
         }
     }
 
@@ -79,26 +112,42 @@ public final class ObjectClient {
         synchronized (LOCK) {
             if (!source.isConnected() || connection != null && source != connection && connection.isConnected()) return;
             if (source != wireConnection) {
-                controls.clear(); poses.clear(); wireHandles.clear(); wireEpoch = 0; wireConnection = source;
+                controls.clear(); poses.clear(); wireHandles.clear(); wireVehicles.clear(); wireEpoch = 0; wireConnection = source;
             }
             if (message instanceof ObjectPackets.Reset reset) {
                 if (reset.epoch() <= wireEpoch) return;
-                controls.clear(); poses.clear(); wireHandles.clear();
+                controls.clear(); poses.clear(); wireHandles.clear(); wireVehicles.clear();
                 wireEpoch = reset.epoch(); wireCapacity = reset.capacity(); controls.add(reset);
             } else if (message instanceof ObjectPackets.PlayerAdded add) {
                 if (add.epoch() != wireEpoch) return;
                 if (!wireHandles.add(add.handle()) || wireHandles.size() > wireCapacity)
                     throw new IllegalArgumentException("Object subscription exceeds negotiated capacity");
+                if (add.parentHandle() != 0 && !wireVehicles.containsKey(add.parentHandle()))
+                    throw new IllegalArgumentException("Player requires its declared vehicle first");
                 controls.add(add);
+            } else if (message instanceof ObjectPackets.VehicleAdded add) {
+                if (add.epoch() != wireEpoch) return;
+                if (!wireHandles.add(add.handle()) || wireHandles.size() > wireCapacity)
+                    throw new IllegalArgumentException("Object subscription exceeds negotiated capacity");
+                wireVehicles.put(add.handle(), add.kind()); controls.add(add);
+            } else if (message instanceof ObjectPackets.Relation relation) {
+                if (relation.epoch() != wireEpoch) return;
+                if (!wireHandles.contains(relation.handle()) || wireVehicles.containsKey(relation.handle())
+                        || relation.parentHandle() != 0 && !wireVehicles.containsKey(relation.parentHandle()))
+                    throw new IllegalArgumentException("Invalid player vehicle relation");
+                controls.add(relation);
             } else if (message instanceof ObjectPackets.Removed remove) {
                 if (remove.epoch() != wireEpoch) return;
-                wireHandles.remove(remove.handle()); poses.remove(remove.handle()); controls.add(remove);
+                wireHandles.remove(remove.handle()); wireVehicles.remove(remove.handle()); poses.remove(remove.handle()); controls.add(remove);
             } else if (message instanceof ObjectPackets.Appearance appearance) {
                 if (appearance.epoch() != wireEpoch || !wireHandles.contains(appearance.handle())) return;
                 controls.add(appearance);
             } else if (message instanceof ObjectPackets.Poses batch) {
                 if (batch.epoch() != wireEpoch) return;
                 for (var pose : batch.values()) if (wireHandles.contains(pose.handle())) {
+                    if (wireVehicles.containsKey(pose.handle()) != (pose.relationVersion() == 0)
+                            || (wireVehicles.get(pose.handle()) == ObjectPackets.VehicleKind.MINECART) != (pose.visual() != null))
+                        throw new IllegalArgumentException("Pose kind differs from its declared object");
                     var old = poses.get(pose.handle());
                     if (old == null || pose.sample().sequence() > old.sample().sequence()) poses.put(pose.handle(), pose);
                 }
@@ -118,7 +167,7 @@ public final class ObjectClient {
             level = mc.level;
         }
         if (active == null) {
-            synchronized (LOCK) { if (wireConnection != null && !wireConnection.isConnected()) { controls.clear(); poses.clear(); wireHandles.clear(); wireConnection = null; wireEpoch = 0; } }
+            synchronized (LOCK) { if (wireConnection != null && !wireConnection.isConnected()) { controls.clear(); poses.clear(); wireHandles.clear(); wireVehicles.clear(); wireConnection = null; wireEpoch = 0; } }
             return;
         }
         if (mc.level == null) return;
@@ -142,7 +191,19 @@ public final class ObjectClient {
                 clockReady = false; advanceClock(reset.tick()); subscription = null;
             } else if (message instanceof ObjectPackets.PlayerAdded add) {
                 players.put(add.handle(), new Player(add)); advanceClock(add.pose().tick());
-            } else if (message instanceof ObjectPackets.Removed remove) players.remove(remove.handle());
+            } else if (message instanceof ObjectPackets.VehicleAdded add) {
+                vehicles.put(add.handle(), new Vehicle(add)); advanceClock(add.pose().tick());
+            } else if (message instanceof ObjectPackets.Relation relation) {
+                var player = players.get(relation.handle());
+                if (player != null) {
+                    advanceClock(relation.boundaryPose().tick());
+                    player.timeline.sample(Math.min(newestServerTick + 2, localTick + clockOffset - 4));
+                    if (player.timeline.addRelation(relation.relationVersion(), relation.parentHandle(), relation.boundaryPose(), relation.reset()))
+                        player.lastArrivalTick = localTick;
+                }
+            } else if (message instanceof ObjectPackets.Removed remove) {
+                retirements.put(remove.handle(), remove.effectiveTick()); advanceClock(remove.effectiveTick());
+            }
             else if (message instanceof ObjectPackets.Appearance appearance) {
                 Player player = players.get(appearance.handle());
                 if (player != null && appearance.appearanceVersion() > player.appearanceVersion) {
@@ -156,12 +217,24 @@ public final class ObjectClient {
             if (player != null) {
                 var previous = player.timeline.latest();
                 double dx = pose.sample().x() - previous.x(), dy = pose.sample().y() - previous.y(), dz = pose.sample().z() - previous.z();
-                if (player.timeline.add(pose.sample())) {
+                if (player.timeline.addPose(pose.relationVersion(), pose.sample())) {
                     if ((pose.sample().flags() & 32) != 0 || dx*dx + dy*dy + dz*dz > 256) { player.historyBase = reserveHistory(); poseResets++; }
                     player.lastArrivalTick = localTick; advanceClock(pose.sample().tick());
                 }
+            } else {
+                var vehicle = vehicles.get(pose.handle());
+                if (vehicle != null) {
+                    var previous = vehicle.timeline.latest();
+                    double dx = pose.sample().x() - previous.x(), dy = pose.sample().y() - previous.y(), dz = pose.sample().z() - previous.z();
+                    if (vehicle.timeline.add(pose.sample())) {
+                        vehicle.addVisual(pose.sample(), pose.visual());
+                        vehicle.lastArrivalTick = localTick; advanceClock(pose.sample().tick());
+                        if ((pose.sample().flags() & 32) != 0 || dx*dx + dy*dy + dz*dz > 256) vehicle.historyBase = reserveHistory();
+                    }
+                }
             }
         }
+        if (!mc.isPaused() && clockReady) retireObjects(Math.min(newestServerTick + 2, localTick + clockOffset - 4));
         if (epoch != 0 && mc.level.dimension().location().toString().equals(dimension)) {
             boolean enabled = DistantConfig.OBJECTS.get() && dev.voxydistant.compat.VoxyBridge.enabled();
             var next = new ObjectPackets.Subscription(epoch, enabled, DistantConfig.OBJECT_RADIUS.get(),
@@ -171,6 +244,7 @@ public final class ObjectClient {
                 clearDraws();
                 if (meshes != null) { meshes.close(); meshes = null; }
                 if (armorMeshes != null) { armorMeshes.close(); armorMeshes = null; }
+                if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
             }
         }
     }
@@ -187,6 +261,7 @@ public final class ObjectClient {
                     player.historyBase = reserveHistory(); player.previousDraw = null;
                     player.previousDisplayTick = Double.NaN; player.stride = 0;
                 }
+                for (var vehicle : vehicles.values()) vehicle.historyBase = reserveHistory();
             } else clockOffset += Math.max(-.5, Math.min(.5, error * .1));
         }
         newestServerTick = Math.max(newestServerTick, sampleTick); lastArrival = localTick;
@@ -196,8 +271,12 @@ public final class ObjectClient {
     public static void render(AbstractRenderPipeline current, Viewport<?> view) {
         var mc = Minecraft.getInstance();
         if (epoch == 0 && !submitted) return;
-        if (current != pipeline) { clearDraws(); pipeline = current; }
+        if (current != pipeline) {
+            clearDraws(); pipeline = current;
+            if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
+        }
         instances.clear(); visible = 0; vanilla = 0;
+        visibleVehicles = vanillaVehicles = 0;
         textureUploads = 0;
         if (view == null || mc.level == null || mc.player == null || epoch != wireEpoch || subscription == null || !subscription.enabled()
                 || !current.supportsObjects() || !mc.level.dimension().location().toString().equals(dimension)
@@ -206,24 +285,40 @@ public final class ObjectClient {
         double displayTick = Math.min(newestServerTick + 2, localTick + (mc.isPaused() ? 0 : mc.getFrameTime()) + clockOffset - 4);
         if (mc.isPaused() && Double.isFinite(lastDisplayTick)) displayTick = lastDisplayTick;
         lastDisplayTick = displayTick;
-        var camera = mc.gameRenderer.getMainCamera();
-        for (Player player : players.values()) {
-            if (localTick - player.lastArrivalTick > 100) continue;
+        retireObjects(displayTick);
+        for (var vehicle : vehicles.values()) { vehicle.needed = false; vehicle.vanillaChild = false; }
+        // Resolve relationships once, before choosing either member's rendering owner.
+        for (var player : players.values()) {
+            player.frame = player.timeline.sample(displayTick);
+            player.vanillaReady = false;
+            if (displayTick < player.activeTick || localTick - player.lastArrivalTick > 100) continue;
             var entity = mc.level.getEntity(player.entityId);
-            boolean tracked = entity instanceof AbstractClientPlayer && entity.getUUID().equals(player.uuid);
-            var cameraPosition = camera.getPosition();
-            boolean vanillaReady = tracked
-                    && (mc.getEntityRenderDispatcher().shouldRender(entity, mc.levelRenderer.getFrustum(), cameraPosition.x, cameraPosition.y, cameraPosition.z)
-                        || entity.hasIndirectPassenger(mc.player))
-                    && (mc.level.isOutsideBuildHeight(entity.blockPosition().getY()) || mc.levelRenderer.isChunkCompiled(entity.blockPosition()))
-                    && (entity != camera.getEntity() || camera.isDetached()
-                        || entity instanceof net.minecraft.world.entity.LivingEntity living && living.isSleeping());
-            if (vanillaReady) { player.ownedByVanilla = true; vanilla++; continue; }
-            var pose = player.timeline.sample(displayTick);
+            player.vanillaReady = entity instanceof AbstractClientPlayer && entity.getUUID().equals(player.uuid) && vanillaReady(entity);
+            var parent = vehicles.get(player.frame.parentHandle());
+            if (parent != null) { parent.needed = true; parent.vanillaChild |= player.vanillaReady; }
+        }
+        if (vehicleMeshes != null) vehicleMeshes.beginFrame();
+        for (var vehicle : vehicles.values()) renderVehicle(vehicle, displayTick, view);
+        for (Player player : players.values()) {
+            if (displayTick < player.activeTick || localTick - player.lastArrivalTick > 100) continue;
+            if (player.vanillaReady) { player.ownedByVanilla = true; vanilla++; continue; }
+            var frame = player.frame;
+            var pose = frame.pose();
             // Invisibility and bed-aligned sleeping need rendering paths outside the opaque player proxy.
             if (pose == null || (pose.flags() & (16 | 64)) != 0) continue;
-            // Once the real entity drops out, seed from its final authority sample rather than old interpolation history.
-            if (player.ownedByVanilla) { var last = player.timeline.latest(); player.timeline.reset(); player.timeline.add(last); pose = last; player.ownedByVanilla = false; player.historyBase = reserveHistory(); }
+            if (player.ownedByVanilla || player.renderedRelation != frame.relationVersion()) {
+                player.ownedByVanilla = false; player.renderedRelation = frame.relationVersion();
+                player.historyBase = reserveHistory(); player.previousDraw = null; player.stride = 0;
+            }
+            boolean riding = frame.parentHandle() != 0;
+            if (riding) {
+                var parent = vehicles.get(frame.parentHandle());
+                if (parent == null || !parent.drawable || parent.anchor == null) continue;
+                if (player.parentHistory != parent.historyBase) {
+                    player.parentHistory = parent.historyBase; player.historyBase = reserveHistory(); player.previousDraw = null;
+                }
+                pose = compose(parent.anchor, pose);
+            }
             float x = (float)(pose.x() - view.cameraX), y = (float)(pose.y() + .9 - view.cameraY), z = (float)(pose.z() - view.cameraZ);
             if (!view.frustum.testSphere(x, y, z, 1.2f)) continue;
             double distance = Math.sqrt(x*x + y*y + z*z);
@@ -236,7 +331,7 @@ public final class ObjectClient {
             int texture = boundedTexture(skin);
             if (texture == 0) continue;
             boolean crouch = (pose.flags() & 1) != 0;
-            if (player.previousDraw != null && displayTick > player.previousDisplayTick) {
+            if (!riding && player.previousDraw != null && displayTick > player.previousDisplayTick) {
                 double dx = pose.x() - player.previousDraw.x(), dz = pose.z() - player.previousDraw.z();
                 double moved = Math.sqrt(dx * dx + dz * dz);
                 if (moved < 4) {
@@ -245,7 +340,7 @@ public final class ObjectClient {
                 } else player.stride = 0;
             }
             player.previousDraw = pose; player.previousDisplayTick = displayTick;
-            float swing = (float)Math.cos(player.walkPhase) * player.stride;
+            float swing = riding ? 0 : (float)Math.cos(player.walkPhase) * player.stride;
             var root = new Matrix4f().rotateY((float)Math.toRadians(180 - pose.bodyYaw()));
             if ((pose.flags() & 12) != 0) root.rotateX((float)Math.toRadians(-90 - pose.pitch()));
             if ((pose.flags() & 4) != 0) root.translate(0, -1, .3f);
@@ -257,6 +352,13 @@ public final class ObjectClient {
                 else if (crouch && part == PlayerMeshes.Part.BODY) transform.rotateX(.5f);
                 else if (part == PlayerMeshes.Part.LEFT_ARM || part == PlayerMeshes.Part.RIGHT_LEG) transform.rotateX(swing);
                 else if (part == PlayerMeshes.Part.RIGHT_ARM || part == PlayerMeshes.Part.LEFT_LEG) transform.rotateX(-swing);
+                if (riding) {
+                    if (part == PlayerMeshes.Part.RIGHT_ARM || part == PlayerMeshes.Part.LEFT_ARM) transform.rotateX(-(float)Math.PI / 5);
+                    if (part == PlayerMeshes.Part.RIGHT_LEG || part == PlayerMeshes.Part.LEFT_LEG) {
+                        float side = part == PlayerMeshes.Part.RIGHT_LEG ? 1 : -1;
+                        transform.rotateZYX(side * .07853982f, side * (float)Math.PI / 10, -1.4137167f);
+                    }
+                }
                 parts[part.ordinal()] = transform;
             }
             instances.add(new DistantObjectRenderer.Instance(meshes.mesh(slim), pose.x(), pose.y(), pose.z(), root, WHITE, texture, 0, 1, 10000, player.historyBase, parts));
@@ -286,31 +388,132 @@ public final class ObjectClient {
         submitted = !instances.isEmpty();
     }
 
+    private static boolean vanillaReady(net.minecraft.world.entity.Entity entity) {
+        var mc = Minecraft.getInstance(); var camera = mc.gameRenderer.getMainCamera(); var p = camera.getPosition();
+        return (mc.getEntityRenderDispatcher().shouldRender(entity, mc.levelRenderer.getFrustum(), p.x, p.y, p.z)
+                    || entity.hasIndirectPassenger(mc.player))
+                && (mc.level.isOutsideBuildHeight(entity.blockPosition().getY()) || mc.levelRenderer.isChunkCompiled(entity.blockPosition()))
+                && (entity != camera.getEntity() || camera.isDetached()
+                    || entity instanceof net.minecraft.world.entity.LivingEntity living && living.isSleeping());
+    }
+
+    private static void renderVehicle(Vehicle vehicle, double displayTick, Viewport<?> view) {
+        vehicle.drawable = false; vehicle.anchor = null; vehicle.vanillaReady = false;
+        if (!vehicle.needed || displayTick < vehicle.activeTick || localTick - vehicle.lastArrivalTick > 100) return;
+        var mc = Minecraft.getInstance();
+        var real = mc.level.getEntity(vehicle.entityId);
+        boolean tracked = real != null && real.getUUID().equals(vehicle.uuid);
+        boolean realReady = tracked && vanillaReady(real);
+        boolean realtime = tracked && (realReady || vehicle.vanillaChild);
+        if (vehicle.realtime != realtime) { vehicle.realtime = realtime; vehicle.historyBase = reserveHistory(); }
+        var anchor = vehicle.timeline.sample(displayTick);
+        // Mixed ownership follows the same current-frame logical parent used by vanilla riders.
+        // Decorative boat rocking and minecart rail pitch never enter this seat frame.
+        if (realtime) {
+            float partial = mc.getFrameTime();
+            double x = real.tickCount == 0 ? real.getX() : net.minecraft.util.Mth.lerp(partial, real.xOld, real.getX());
+            double y = real.tickCount == 0 ? real.getY() : net.minecraft.util.Mth.lerp(partial, real.yOld, real.getY());
+            double z = real.tickCount == 0 ? real.getZ() : net.minecraft.util.Mth.lerp(partial, real.zOld, real.getZ());
+            float yaw = net.minecraft.util.Mth.lerp(partial, real.yRotO, real.getYRot());
+            anchor = new PoseTimeline.Sample(anchor.sequence(), anchor.tick(), x, y, z, yaw, yaw, 0, anchor.flags());
+        } else if (!tracked && vehicle.vanillaChild) return;
+        vehicle.anchor = anchor;
+        if (realReady) { vehicle.drawable = true; vehicle.vanillaReady = true; vanillaVehicles++; return; }
+        if (vehicleMeshes == null) vehicleMeshes = new VehicleMeshes();
+        var asset = vehicleMeshes.get(vehicle.kind, vehicle.variant);
+        if (asset == null) return;
+        int texture = boundedTexture(asset.texture());
+        if (texture == 0) return;
+        vehicle.drawable = true;
+        float x = (float)(anchor.x() - view.cameraX), y = (float)(anchor.y() - view.cameraY), z = (float)(anchor.z() - view.cameraZ);
+        if (!view.frustum.testSphere(x, y, z, 2) || x*x + y*y + z*z > Math.pow(subscription.radius() + 64, 2)) return;
+        var transform = new Matrix4f();
+        if (vehicle.kind == ObjectPackets.VehicleKind.MINECART) {
+            var body = vehicle.visual.sample(displayTick);
+            if (tracked && vehicle.vanillaChild) {
+                var cart = (net.minecraft.world.entity.vehicle.Minecart)real;
+                double px = anchor.x(), py = anchor.y(), pz = anchor.z();
+                var center = cart.getPos(px, py, pz);
+                float yaw = anchor.bodyYaw(), pitch = cart.getXRot();
+                double dx = 0, dy = 0, dz = 0;
+                if (center != null) {
+                    var front = cart.getPosOffs(px, py, pz, .3); var back = cart.getPosOffs(px, py, pz, -.3);
+                    if (front == null) front = center;
+                    if (back == null) back = center;
+                    dx = center.x - px; dy = (front.y + back.y) / 2 - py; dz = center.z - pz;
+                    var direction = back.subtract(front);
+                    if (direction.lengthSqr() != 0) {
+                        direction = direction.normalize(); yaw = (float)Math.toDegrees(Math.atan2(direction.z, direction.x));
+                        pitch = (float)(Math.atan(direction.y) * 73);
+                    }
+                }
+                body = new PoseTimeline.Sample(anchor.sequence(), anchor.tick(), dx, dy, dz, yaw, 0, pitch, anchor.flags());
+            }
+            transform.translate((float)body.x(), .375f + (float)body.y(), (float)body.z())
+                    .rotateY((float)Math.toRadians(180 - body.bodyYaw())).rotateZ((float)Math.toRadians(-body.pitch())).scale(-1, -1, 1);
+        } else transform.translate(0, .375f, 0).rotateY((float)Math.toRadians(180 - anchor.bodyYaw())).scale(-1, -1, 1).rotateY((float)Math.PI / 2);
+        instances.add(new DistantObjectRenderer.Instance(asset.mesh(), anchor.x(), anchor.y(), anchor.z(), transform, WHITE, texture, 0, 1, 10000, vehicle.historyBase));
+        visibleVehicles++;
+    }
+
+    private static PoseTimeline.Sample compose(PoseTimeline.Sample parent, PoseTimeline.Sample child) {
+        double angle = Math.toRadians(parent.bodyYaw()), cosine = Math.cos(angle), sine = Math.sin(angle);
+        return new PoseTimeline.Sample(child.sequence(), child.tick(), parent.x() + cosine*child.x() - sine*child.z(),
+                parent.y() + child.y(), parent.z() + sine*child.x() + cosine*child.z(),
+                parent.bodyYaw() + child.bodyYaw(), parent.bodyYaw() + child.headYaw(), child.pitch(), child.flags());
+    }
+
+    private static void retireObjects(double displayTick) {
+        for (var iterator = retirements.entrySet().iterator(); iterator.hasNext();) {
+            var retired = iterator.next();
+            if (displayTick < retired.getValue()) continue;
+            players.remove(retired.getKey()); vehicles.remove(retired.getKey()); iterator.remove();
+        }
+    }
+
+    /** Resource-model capture must be rebuilt after resource reload; fixed player geometry is reusable. */
+    public static void reloadModels() {
+        clearDraws();
+        if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
+        for (var vehicle : vehicles.values()) vehicle.historyBase = reserveHistory();
+    }
+
     private static void clearDraws() {
         if (submitted && pipeline != null && !pipeline.isFreed()) pipeline.getObjectRenderer().setInstances(List.of());
         submitted = false;
         instances.clear();
     }
     private static void closeScene() {
-        clearDraws(); players.clear(); if (meshes != null) { meshes.close(); meshes = null; }
+        clearDraws(); players.clear(); vehicles.clear(); retirements.clear(); if (meshes != null) { meshes.close(); meshes = null; }
         if (armorMeshes != null) { armorMeshes.close(); armorMeshes = null; }
+        if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
         pipeline = null; clockReady = false; newestServerTick = 0; lastDisplayTick = Double.NaN; visible = 0; vanilla = 0;
+        visibleVehicles = vanillaVehicles = 0;
     }
     public static int subscribed() { return players.size(); }
     public static int visible() { return visible; }
     public static int vanilla() { return vanilla; }
+    public static int visibleVehicles() { return visibleVehicles; }
     /** Low-frequency troubleshooting snapshot; never called by the render loop. */
     public static Map<String, Object> diagnostics() {
         var result = new LinkedHashMap<String, Object>();
         result.put("epoch", epoch); result.put("wireEpoch", wireEpoch);
         result.put("poseResets", poseResets); result.put("clockResets", clockResets); result.put("localTick", localTick);
         result.put("displayTick", Double.isFinite(lastDisplayTick) ? lastDisplayTick : null);
+        result.put("vehicles", vehicles.size()); result.put("visibleVehicles", visibleVehicles); result.put("vanillaVehicles", vanillaVehicles);
+        if (!vehicles.isEmpty()) {
+            var vehicle = vehicles.values().iterator().next();
+            result.put("vehicleKind", vehicle.kind); result.put("vehicleVariant", vehicle.variant);
+            result.put("vehiclePose", vehicle.timeline.latest()); result.put("vehicleAnchor", vehicle.anchor);
+            result.put("vehicleVisual", vehicle.visual.latest()); result.put("vehicleRealtime", vehicle.realtime);
+        }
         var mc = Minecraft.getInstance();
         if (!players.isEmpty() && mc.level != null) {
             var player = players.values().iterator().next(); var pose = player.timeline.latest();
             result.put("pose", pose); result.put("age", localTick - player.lastArrivalTick);
             result.put("entityId", player.entityId); result.put("uuid", player.uuid);
             result.put("handle", players.keySet().iterator().next());
+            if (player.frame != null) { result.put("parentHandle", player.frame.parentHandle()); result.put("relationVersion", player.frame.relationVersion()); }
             result.put("appearanceVersion", player.appearanceVersion); result.put("armor", player.armor);
             var entity = mc.level.getEntity(player.entityId);
             result.put("entity", entity == null ? "absent" : entity.position().toString());
