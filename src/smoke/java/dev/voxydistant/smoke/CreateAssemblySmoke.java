@@ -34,6 +34,13 @@ public final class CreateAssemblySmoke {
     private static double riderTransformMaxError;
     private static int rootSamples,nonAxialSamples,pitchedSamples;
     public static void registerCommands(){
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-station").then(net.minecraft.commands.Commands.argument("action",com.mojang.brigadier.arguments.StringArgumentType.word()).executes(context->{
+            var level=context.getSource().getLevel();var station=(StationBlockEntity)level.getBlockEntity(STATION);String action=com.mojang.brigadier.arguments.StringArgumentType.getString(context,"action");
+            if(action.equals("disassemble")){if(!station.tryDisassembleTrain(context.getSource().getServer().getPlayerList().getPlayerByName("ObjectActor")))throw new AssertionError("Normal station disassembly rejected");}
+            else if(action.equals("assemble")){if(!station.tryEnterAssemblyMode())throw new AssertionError("Station cannot reenter assembly");level.setBlock(STATION,station.getBlockState().setValue(StationBlock.ASSEMBLING,true),3);station.refreshAssemblyInfo();station.assemble(UUID.randomUUID());}
+            else throw new IllegalArgumentException(action);
+            System.out.println("CREATE_STATION_ACTION "+action+" trains="+Create.RAILWAYS.trains.size());return 1;
+        }))));
         MinecraftForge.EVENT_BUS.addListener((TickEvent.ServerTickEvent event)->{
             if(event.phase!=TickEvent.Phase.END)return;
             for(var train:Create.RAILWAYS.trains.values())for(var carriage:train.carriages){var entity=carriage.anyAvailableEntity();if(entity==null)continue;
@@ -105,6 +112,10 @@ public final class CreateAssemblySmoke {
         level.setBlock(new BlockPos(1,3,0),AllBlocks.TRAIN_CONTROLS.getDefaultState().setValue(ControlsBlock.FACING,Direction.EAST),3);
         if(Boolean.getBoolean("voxyDistant.driverSeat")){level.setBlock(new BlockPos(2,3,0),AllBlocks.SEATS.get(net.minecraft.world.item.DyeColor.WHITE).getDefaultState(),3);level.setBlock(new BlockPos(6,3,0),AllBlocks.SEATS.get(net.minecraft.world.item.DyeColor.WHITE).getDefaultState(),3);}
         level.addFreshEntity(new SuperGlueEntity(level,new AABB(0,1,0,9,4,1)));
+        if(Boolean.getBoolean("voxyDistant.twoCarriages")){
+            level.setBlock(new BlockPos(14,1,0),bogey,3);level.setBlock(new BlockPos(22,1,0),bogey,3);for(int x=14;x<=22;x++)level.setBlock(new BlockPos(x,2,0),Blocks.STONE.defaultBlockState(),3);
+            level.addFreshEntity(new SuperGlueEntity(level,new AABB(14,1,0,23,4,1)));
+        }
         System.out.println("CREATE_ASSEMBLY_PLACED station="+STATION+" target="+station.edgePoint.getGlobalPosition());
     }
     private void tick(MinecraftServer server){
