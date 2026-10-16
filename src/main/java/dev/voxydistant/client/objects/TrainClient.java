@@ -159,7 +159,7 @@ final class TrainClient {
 
     static void tick(boolean enabled) {
         drainRetired();
-        if (!enabled) { clearResources(); clearBogeyMeshes(); return; }
+        if (!enabled) { clearResources(); clearBogeyMeshes(); visible = vanilla = visibleBogeys = unsupportedBogeys = fallbackBogeys = 0; return; }
         var used = new HashSet<ShapeKey>();
         for (var train : trains.values()) if (train.state.shapeVersion() > 0)
             used.add(new ShapeKey(train.state.key().carriage(), train.state.shapeVersion()));
