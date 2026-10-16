@@ -425,6 +425,7 @@ public final class LodClientBenchmark {
                             }));
                         }
                         else if(command.equals("local-pause")){holdLocalPause=true;mc.setScreen(new net.minecraft.client.gui.screens.PauseScreen(true));}
+                        else if(command.equals("local-resume")){holdLocalPause=false;mc.setScreen(null);}
                         else if(command.equals("mask-off")){System.setProperty("voxyDistant.maskBypass","true");}
                         else if(command.equals("mask-on")){System.setProperty("voxyDistant.maskBypass","false");}
                         else if(command.equals("audit")){
