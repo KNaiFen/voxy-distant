@@ -104,6 +104,10 @@ public final class LodClientBenchmark {
         state.addProperty("overlay",mc.getOverlay()==null?"":mc.getOverlay().getClass().getSimpleName());
         state.addProperty("ready",mc.screen instanceof TitleScreen&&mc.getOverlay()==null);
         state.addProperty("in_world",mc.level!=null&&mc.player!=null);
+        var viewCamera=mc.gameRenderer.getMainCamera();
+        state.addProperty("camera_x",viewCamera.getPosition().x);state.addProperty("camera_y",viewCamera.getPosition().y);state.addProperty("camera_z",viewCamera.getPosition().z);
+        state.addProperty("camera_pitch",viewCamera.getXRot());state.addProperty("camera_yaw",viewCamera.getYRot());
+        if(mc.player!=null){state.addProperty("player_old_y",mc.player.yo);state.addProperty("player_old_z",mc.player.zo);state.addProperty("player_old_pitch",mc.player.xRotO);}
         state.addProperty("paused",mc.isPaused());state.addProperty("pause_screen",mc.screen!=null&&mc.screen.isPauseScreen());
         state.addProperty("window_active",mc.isWindowActive());state.addProperty("pause_on_lost_focus",mc.options.pauseOnLostFocus);
         state.addProperty("window_iconified",org.lwjgl.glfw.GLFW.glfwGetWindowAttrib(mc.getWindow().getWindow(),org.lwjgl.glfw.GLFW.GLFW_ICONIFIED)==org.lwjgl.glfw.GLFW.GLFW_TRUE);
@@ -124,6 +128,10 @@ public final class LodClientBenchmark {
         state.addProperty("request_window_columns",DistantConfig.REQUEST_WINDOW.get());
         state.addProperty("mask_bypass",Boolean.getBoolean("voxyDistant.maskBypass"));
         state.addProperty("auto_ingest",me.cortex.voxy.client.config.VoxyConfig.CONFIG.ingestEnabled);
+        var rebuildRenderer=me.cortex.voxy.client.core.IGetVoxyRenderSystem.getNullable();
+        state.addProperty("renderer_identity",rebuildRenderer==null?0:System.identityHashCode(rebuildRenderer));
+        state.addProperty("sub_division_size",me.cortex.voxy.client.config.VoxyConfig.CONFIG.subDivisionSize);
+        if(rebuildRenderer!=null){var debugLines=new java.util.ArrayList<String>();rebuildRenderer.addDebugInfo(debugLines);state.add("renderer_debug",json.toJsonTree(debugLines));}
         var motion=dev.voxydistant.movement.MovementPrediction.CLIENT.snapshot();state.addProperty("prediction_speed",motion.speed());state.addProperty("prediction_amount",motion.amount());state.addProperty("prediction_center_x",motion.centerX());state.addProperty("prediction_center_z",motion.centerZ());
         state.addProperty("cruise_segment",cruiseSegment);state.addProperty("cruise_done",cruiseRoute!=null&&cruiseSegment>=cruiseRoute.size());
         var local=dev.voxydistant.generation.GenerationController.status();state.addProperty("local_completed",local.completed());state.addProperty("local_generating",local.generating());state.addProperty("local_converting",local.converting());state.addProperty("local_bytes",local.bytes());state.addProperty("local_reason",local.reason());state.addProperty("local_failure",local.failure());
@@ -254,6 +262,31 @@ public final class LodClientBenchmark {
                             }finally{world.releaseRef();}
                         }
                         else if(command.equals("auto-ingest")){me.cortex.voxy.client.config.VoxyConfig.CONFIG.ingestEnabled=request.get("enabled").getAsBoolean();}
+                        else if(command.equals("rebuild-options")){
+                            var config=me.cortex.voxy.common.config.NoxyRenderConfig.CONFIG;
+                            config.incrementalSeasonUpdates=request.get("incremental").getAsBoolean();
+                            config.waitForModels=request.get("models").getAsBoolean();config.budgetModelUploads=config.waitForModels;
+                            config.rebuildDiagnostics=true;
+                            mc.options.framerateLimit().set(60);mc.getWindow().setFramerateLimit(60);
+                        }
+                        else if(command.equals("rebuild-ui")){
+                            var screen=new me.jellysquid.mods.sodium.client.gui.SodiumOptionsGUI(mc.screen);mc.setScreen(screen);
+                            var pages=(java.util.List<me.jellysquid.mods.sodium.client.gui.options.OptionPage>)LodMetrics.field(screen,"pages");
+                            var performance=pages.stream().filter(p->p.getName().getString().contains("Performance")||p.getOptions().stream().anyMatch(opt->opt.getName().getString().contains("Season"))).findFirst().orElseThrow();screen.setPage(performance);
+                            if(mc.screen instanceof org.embeddedt.embeddium.gui.EmbeddiumVideoOptionsScreen modern){
+                                var selected=modern.getClass().getDeclaredField("tabFrameSelectedTab");selected.setAccessible(true);((java.util.concurrent.atomic.AtomicReference<net.minecraft.network.chat.Component>)selected.get(null)).set(pages.stream().filter(p->p.getName().getString().equals("Noxy Performance")).findFirst().orElseThrow().getName());modern.rebuildUI();
+                            }
+                            var details=state();details.add("ui_options",json.toJsonTree(pages.stream().flatMap(p->p.getOptions().stream()).map(opt->opt.getName().getString()+"="+opt.getValue()).toList()));ack(id,"ok",details);
+                        }
+                        else if(command.equals("rebuild-ui-change")){
+                            var screen=mc.screen;
+                            var pages=(java.util.List<me.jellysquid.mods.sodium.client.gui.options.OptionPage>)LodMetrics.field(screen,"pages");
+                            var options=pages.stream().flatMap(p->p.getOptions().stream()).toList();
+                            for(var entry:request.getAsJsonObject("values").entrySet()){
+                                var option=(me.jellysquid.mods.sodium.client.gui.options.Option)options.stream().filter(opt->opt.getName().getString().contains(entry.getKey())).findFirst().orElseThrow();option.setValue(option.getValue() instanceof Boolean?entry.getValue().getAsBoolean():entry.getValue().getAsInt());
+                            }
+                            var method=screen.getClass().getDeclaredMethod(request.get("apply").getAsBoolean()?"applyChanges":"undoChanges");method.setAccessible(true);method.invoke(screen);
+                        }
                         else if(command.equals("prediction-toggle")){DistantConfig.MOVEMENT_PREDICTION.set(request.get("enabled").getAsBoolean());}
                         else if(command.equals("cpu-view")){mc.options.pauseOnLostFocus=false;mc.options.enableVsync().set(false);mc.getWindow().updateVsync(false);mc.options.framerateLimit().set(260);mc.getWindow().setFramerateLimit(260);mc.setScreen(null);mc.player.setYRot(0);mc.player.setXRot(15);}
                         else if(command.equals("model-burst")){if(!NoxyModelMetrics.ENABLED)throw new IllegalStateException("Model metrics disabled");NoxyModelMetrics.burst();}
@@ -380,7 +413,7 @@ public final class LodClientBenchmark {
                         else if(command.equals("screenshot")){capture=request;}
                         else if(command.startsWith("settings-")){try{SettingsClientCheck.command(request);}catch(ReflectiveOperationException ex){throw new IllegalStateException(ex);}}
                         else throw new IllegalArgumentException("Unknown acceptance command "+command);
-                        if(!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("perf-probe")&&!command.equals("missing-version-check")&&!command.equals("loaded-audit")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance")&&!command.equals("worker-allocation-check"))ack(id,"ok",state());
+                        if(!command.equals("rebuild-ui")&&!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("perf-probe")&&!command.equals("missing-version-check")&&!command.equals("loaded-audit")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance")&&!command.equals("worker-allocation-check"))ack(id,"ok",state());
                     }catch(RuntimeException ex){com.mojang.logging.LogUtils.getLogger().error("Client acceptance command failed: "+id,ex);var details=state();details.addProperty("error",ex.toString());ack(id,"error",details);}
                 }
             }
