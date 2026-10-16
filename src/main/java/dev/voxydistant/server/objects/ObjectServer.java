@@ -48,6 +48,7 @@ public final class ObjectServer {
     private static final class TrainKnown {
         final int handle;
         CarriageData.Pose pose;
+        long removeTick;
         TrainKnown(int handle,CarriageData.Pose pose){this.handle=handle;this.pose=pose;}
     }
     private static final class ShapeSend {
@@ -61,10 +62,11 @@ public final class ObjectServer {
     private final Set<UUID> dirtyTeleport = new HashSet<>();
     private final Map<UUID, Long> lastTeleportSequence = new HashMap<>();
     private record AppearanceState(int version, PlayerArmor armor) {}
-    private record Boundary(int version, UUID parent, PoseTimeline.Sample pose) {}
+    private record Parent(UUID vehicle,CarriageData.Key train) {}
+    private record Boundary(int version, Parent parent, PoseTimeline.Sample pose) {}
     private static final class PlayerSource {
         PoseTimeline.Sample pose;
-        UUID parent;
+        Parent parent;
         int version = 1;
         final ArrayDeque<Boundary> boundaries = new ArrayDeque<>(8);
     }
@@ -91,7 +93,7 @@ public final class ObjectServer {
         long lastSequence;
         long removeTick;
         int relationVersion;
-        UUID parent;
+        Parent parent;
         int lastAppearanceVersion;
         PoseTimeline.Sample lastPose;
         ObjectPackets.VehicleVisual lastVisual;
@@ -214,19 +216,24 @@ public final class ObjectServer {
                             variant));
                     if (vehicle.pose == null || vehicle.pose.tick() != this.tick) this.sampleVehicle(vehicle);
                 }
-                UUID parent = kind == null ? null : riding.getUUID();
+                var rider=this.create?CreateSources.rider(player):null;
+                Parent parent = kind != null ? new Parent(riding.getUUID(),null) : rider != null&&this.trains.containsKey(rider.parent()) ? new Parent(null,rider.parent()) : null;
                 int flags = (player.isCrouching() ? 1 : 0) | (player.isSprinting() ? 2 : 0)
                         | (player.isVisuallySwimming() ? 4 : 0) | (player.isFallFlying() ? 8 : 0)
                         | (player.isInvisible() ? 16 : 0) | (player.isSleeping() ? 64 : 0);
                 double px = player.getX(), py = player.getY(), pz = player.getZ();
                 float body = player.yBodyRot, head = player.yHeadRot;
-                if (parent != null) {
+                float worldYOffset=0;
+                if (parent != null&&parent.vehicle()!=null) {
                     Vec3 relative = player.position().subtract(riding.position()).yRot(riding.getYRot() * ((float)Math.PI / 180));
                     px = relative.x; py = relative.y; pz = relative.z;
                     body -= riding.getYRot(); head -= riding.getYRot();
+                }else if(parent!=null){
+                    px=rider.x();py=rider.y();pz=rider.z();worldYOffset=rider.worldYOffset();
+                    float parentYaw=this.trains.get(parent.train()).yaw();body-=parentYaw;head-=parentYaw;
                 }
                 var pose = new PoseTimeline.Sample(this.tick, this.tick, quantize(px), quantize(py), quantize(pz),
-                        angle(body), angle(head), angle(player.getXRot()), flags);
+                        angle(body), angle(head), angle(player.getXRot()), flags,worldYOffset);
                 var source = this.sources.computeIfAbsent(player.getUUID(), uuid -> new PlayerSource());
                 if (source.pose != null && !java.util.Objects.equals(parent, source.parent)) {
                     source.version = Math.incrementExact(source.version);
@@ -238,8 +245,8 @@ public final class ObjectServer {
             }
             var retained = new HashSet<UUID>();
             for (var source : this.sources.values()) {
-                if (source.parent != null) retained.add(source.parent);
-                for (var boundary : source.boundaries) if (boundary.parent != null) retained.add(boundary.parent);
+                if (source.parent != null&&source.parent.vehicle()!=null) retained.add(source.parent.vehicle());
+                for (var boundary : source.boundaries) if (boundary.parent != null&&boundary.parent.vehicle()!=null) retained.add(boundary.parent.vehicle());
             }
             for (var observer : this.observers.values()) for (var known : observer.known.values()) if (known.vehicle) retained.add(known.uuid);
             this.vehicles.keySet().retainAll(retained);
@@ -279,20 +286,20 @@ public final class ObjectServer {
         int capacity = Math.min(observer.capacity, DistantConfig.SERVER_OBJECT_LIMIT.get());
         // Previous train slots yield before players and their vanilla parent closure.
         var desiredPlayers = new java.util.LinkedHashSet<UUID>();
-        var desiredParents = new HashSet<UUID>();
+        var desiredParents = new HashSet<Parent>();
         if (enabled) for (ServerPlayer target : this.server.getPlayerList().getPlayers()) {
             UUID uuid = target.getUUID(); PlayerSource source = this.sources.get(uuid);
             Known old = observer.known.get(uuid);
             double range = radius + (old == null ? 0 : 64.0);
             if (source == null || !eligible(observer.player, target)
                     || observer.player.distanceToSqr(target) > range * range) continue;
-            if (source.parent != null && !this.usableVehicle(source.parent)) continue;
+            if (source.parent != null && !this.usableParent(source.parent)) continue;
             int added = 1 + (source.parent != null && !desiredParents.contains(source.parent) ? 1 : 0);
             if (desiredPlayers.size() + desiredParents.size() + added > capacity) continue;
             desiredPlayers.add(uuid); if (source.parent != null) desiredParents.add(source.parent);
         }
         int playerSlots=desiredPlayers.size()+desiredParents.size();
-        if(!this.removeTrains(observer,enabled,radius,capacity-playerSlots))return;
+        if(!this.removeTrains(observer,enabled,radius,capacity-playerSlots,desiredParents))return;
         for (Known known : observer.known.values()) if (!known.vehicle) {
             ServerPlayer target = this.server.getPlayerList().getPlayer(known.uuid);
             if (!desiredPlayers.contains(known.uuid) || target.getId() != known.entityId) known.removing = true;
@@ -311,21 +318,21 @@ public final class ObjectServer {
             boolean reset = source.version - known.relationVersion >= 8 || source.boundaries.isEmpty()
                     || source.boundaries.getFirst().version > known.relationVersion + 1;
             if (!reset) for (var boundary : source.boundaries) if (boundary.version > known.relationVersion
-                    && boundary.parent != null && (!usableVehicle(boundary.parent)
-                        || !observer.known.containsKey(boundary.parent) && this.vehicles.get(boundary.parent).pose.tick() > boundary.pose.tick())) {
+                    && boundary.parent != null && (!usableParent(boundary.parent)
+                        || !this.parentKnown(observer,boundary.parent) && this.parentTick(boundary.parent) > boundary.pose.tick())) {
                 reset = true; break;
             }
             if (reset) {
-                int parent = this.ensureVehicle(observer, source.parent, capacity);
+                int parent = this.ensureParent(observer, source.parent, capacity);
                 if (parent < 0) return;
-                if (!this.control(observer, new ObjectPackets.Relation(observer.epoch, known.handle, source.version, parent, source.pose, true), 96)) return;
+                if (!this.control(observer, new ObjectPackets.Relation(observer.epoch, known.handle, source.version, parent, source.pose, true), 100)) return;
                 this.releasedParent(observer, known.parent, source.pose.tick());
                 known.parent = source.parent; known.relationVersion = source.version;
                 known.lastPose = source.pose; known.lastSequence = source.pose.sequence();
             } else for (var boundary : source.boundaries) if (boundary.version > known.relationVersion) {
-                int parent = this.ensureVehicle(observer, boundary.parent, capacity);
+                int parent = this.ensureParent(observer, boundary.parent, capacity);
                 if (parent < 0) return;
-                if (!this.control(observer, new ObjectPackets.Relation(observer.epoch, known.handle, boundary.version, parent, boundary.pose, false), 96)) return;
+                if (!this.control(observer, new ObjectPackets.Relation(observer.epoch, known.handle, boundary.version, parent, boundary.pose, false), 100)) return;
                 this.releasedParent(observer, known.parent, boundary.pose.tick());
                 known.parent = boundary.parent; known.relationVersion = boundary.version;
                 known.lastPose = boundary.pose; known.lastSequence = boundary.pose.sequence();
@@ -344,7 +351,7 @@ public final class ObjectServer {
             if (observer.known.containsKey(uuid)) continue;
             PlayerSource source = this.sources.get(uuid);
             if (this.tick - source.pose.tick() >= 4) continue;
-            int parent = this.ensureVehicle(observer, source.parent, capacity);
+            int parent = this.ensureParent(observer, source.parent, capacity);
             if (parent < 0) return;
             if (observer.known.size()+observer.trains.size() >= capacity) { this.resetObserver(observer); return; }
             ServerPlayer target = this.server.getPlayerList().getPlayer(uuid);
@@ -372,13 +379,13 @@ public final class ObjectServer {
     }
 
     private boolean flushPoses(Observer observer, List<Known> poses) {
-        if (!RemoteServer.tryObjectSend(observer.player, 64 + 76 * poses.size(), observer.bandwidth)) return false;
+        if (!RemoteServer.tryObjectSend(observer.player, 64 + 80 * poses.size(), observer.bandwidth)) return false;
         var values = new ArrayList<ObjectPackets.Pose>(poses.size());
         for (Known known : poses) {
             PoseTimeline.Sample latest = known.vehicle ? this.vehicles.get(known.uuid).pose : this.sources.get(known.uuid).pose;
             if (known.lastSequence < this.lastTeleportSequence.getOrDefault(known.uuid, 0L)) {
                 latest = new PoseTimeline.Sample(latest.sequence(), latest.tick(), latest.x(), latest.y(), latest.z(),
-                        latest.bodyYaw(), latest.headYaw(), latest.pitch(), latest.flags() | 32);
+                        latest.bodyYaw(), latest.headYaw(), latest.pitch(), latest.flags() | 32,latest.worldYOffset());
             }
             values.add(new ObjectPackets.Pose(known.handle, latest, known.relationVersion, known.vehicle ? this.vehicles.get(known.uuid).visual : null));
         }
@@ -396,15 +403,15 @@ public final class ObjectServer {
         double dx=pose.x()-observer.player.getX(),dy=pose.y()-observer.player.getY(),dz=pose.z()-observer.player.getZ();
         double range=radius+(known?64:0);return dx*dx+dy*dy+dz*dz<=range*range;
     }
-    private static boolean trainIdentity(CarriageData.Pose a,CarriageData.Pose b){
-        return a.key().equals(b.key())&&a.entityId()==b.entityId()&&java.util.Objects.equals(a.entityUuid(),b.entityUuid());
-    }
-    private boolean removeTrains(Observer observer,boolean enabled,int radius,int remaining){
+    private boolean removeTrains(Observer observer,boolean enabled,int radius,int remaining,Set<Parent> desiredParents){
         int retained=0;
         for(var iterator=observer.trains.entrySet().iterator();iterator.hasNext();){
             var item=iterator.next();var current=this.trains.get(item.getKey());var known=item.getValue();
-            if(enabled&&retained<remaining&&current!=null&&trainEligible(observer,current,radius,true)&&trainIdentity(current,known.pose)){retained++;continue;}
-            long removed=current==null?this.tick:current.tick();
+            var parent=new Parent(null,item.getKey());
+            boolean required=desiredParents.contains(parent)||this.parentReferenced(observer,parent);
+            if(current!=null&&(required||enabled&&retained<remaining&&trainEligible(observer,current,radius,true))){if(!desiredParents.contains(parent))retained++;continue;}
+            if(this.parentReferenced(observer,parent))continue;
+            long removed=known.removeTick!=0?known.removeTick:current==null?this.tick:current.tick();
             if(!this.control(observer,new ObjectPackets.Removed(observer.epoch,known.handle,removed),32))return false;
             iterator.remove();
         }
@@ -426,9 +433,10 @@ public final class ObjectServer {
         var batch=new ArrayList<TrainPackets.PoseItem>(32);
         for(var known:observer.trains.values()){
             var pose=this.trains.get(known.pose.key());
-            if(pose.tick()<=known.pose.tick())continue;
+            if(pose==null||pose.tick()<=known.pose.tick())continue;
             boolean boundary=pose.shapeVersion()!=known.pose.shapeVersion()||pose.initialYaw()!=known.pose.initialYaw()
-                    ||pose.cutoffMin()!=known.pose.cutoffMin()||pose.cutoffMax()!=known.pose.cutoffMax()||!sameBogeyMetadata(pose,known.pose);
+                    ||pose.cutoffMin()!=known.pose.cutoffMin()||pose.cutoffMax()!=known.pose.cutoffMax()||!sameBogeyMetadata(pose,known.pose)
+                    ||pose.entityId()!=known.pose.entityId()||!java.util.Objects.equals(pose.entityUuid(),known.pose.entityUuid());
             boolean moving=pose.x()!=known.pose.x()||pose.y()!=known.pose.y()||pose.z()!=known.pose.z()
                     ||pose.yaw()!=known.pose.yaw()||pose.pitch()!=known.pose.pitch()||!pose.bogeys().equals(known.pose.bogeys());
             if(!boundary&&pose.tick()-known.pose.tick()<(moving?2:20))continue;
@@ -516,9 +524,25 @@ public final class ObjectServer {
         VehicleSource source = this.vehicles.get(uuid);
         return source != null && !source.entity.isRemoved();
     }
+    private boolean usableParent(Parent parent){return parent.vehicle()!=null?this.usableVehicle(parent.vehicle()):this.trains.containsKey(parent.train());}
+    private boolean parentKnown(Observer observer,Parent parent){return parent.vehicle()!=null?observer.known.containsKey(parent.vehicle()):observer.trains.containsKey(parent.train());}
+    private long parentTick(Parent parent){return parent.vehicle()!=null?this.vehicles.get(parent.vehicle()).pose.tick():this.trains.get(parent.train()).tick();}
+    private boolean parentReferenced(Observer observer,Parent parent){
+        for(var child:observer.known.values())if(!child.vehicle&&parent.equals(child.parent))return true;
+        return false;
+    }
     /** Returns -1 when a reliable parent add must wait or the observer needs an atomic reset. */
-    private int ensureVehicle(Observer observer, UUID uuid, int capacity) {
-        if (uuid == null) return 0;
+    private int ensureParent(Observer observer, Parent parent, int capacity) {
+        if (parent == null) return 0;
+        if(parent.train()!=null){
+            var known=observer.trains.get(parent.train());if(known!=null)return known.handle;
+            if(observer.known.size()+observer.trains.size()>=capacity){this.resetObserver(observer);return -1;}
+            var pose=this.trains.get(parent.train());
+            int handle=observer.nextHandle=Math.incrementExact(observer.nextHandle);
+            if(!this.control(observer,new TrainPackets.Added(observer.epoch,handle,pose),TrainPackets.poseBytes(pose)))return -1;
+            observer.trains.put(parent.train(),new TrainKnown(handle,pose));return handle;
+        }
+        var uuid=parent.vehicle();
         Known known = observer.known.get(uuid);
         if (known != null) return known.handle;
         if (observer.known.size()+observer.trains.size() >= capacity) { this.resetObserver(observer); return -1; }
@@ -530,18 +554,17 @@ public final class ObjectServer {
         known.lastVisual = source.visual; observer.known.put(uuid, known);
         return handle;
     }
-    private void releasedParent(Observer observer, UUID parent, long tick) {
+    private void releasedParent(Observer observer, Parent parent, long tick) {
         if (parent == null) return;
-        Known known = observer.known.get(parent);
+        if(parent.train()!=null){var known=observer.trains.get(parent.train());if(known!=null)known.removeTick=Math.max(known.removeTick,tick);return;}
+        Known known = observer.known.get(parent.vehicle());
         if (known != null) known.removeTick = Math.max(known.removeTick, tick);
     }
-    private boolean removeVehicles(Observer observer, Set<UUID> desiredParents) {
+    private boolean removeVehicles(Observer observer, Set<Parent> desiredParents) {
         for (var iterator = observer.known.values().iterator(); iterator.hasNext();) {
             Known known = iterator.next();
-            if (!known.vehicle || desiredParents.contains(known.uuid)) continue;
-            boolean referenced = false;
-            for (Known child : observer.known.values()) if (!child.vehicle && known.uuid.equals(child.parent)) { referenced = true; break; }
-            if (referenced) continue;
+            var parent=new Parent(known.uuid,null);
+            if (!known.vehicle || desiredParents.contains(parent)||this.parentReferenced(observer,parent)) continue;
             if (!this.control(observer, new ObjectPackets.Removed(observer.epoch, known.handle,
                     known.removeTick == 0 ? this.tick : known.removeTick), 32)) return false;
             iterator.remove();
@@ -582,7 +605,7 @@ public final class ObjectServer {
     private static float angle(float value) { return (short) Math.round(value * (65536.0 / 360)) * (360f / 65536); }
     private static boolean samePose(PoseTimeline.Sample a, PoseTimeline.Sample b) {
         return a.x() == b.x() && a.y() == b.y() && a.z() == b.z() && a.bodyYaw() == b.bodyYaw()
-                && a.headYaw() == b.headYaw() && a.pitch() == b.pitch() && a.flags() == b.flags();
+                && a.headYaw() == b.headYaw() && a.pitch() == b.pitch() && a.flags() == b.flags()&&a.worldYOffset()==b.worldYOffset();
     }
     public static int observers() { return instance == null ? 0 : instance.observers.size(); }
     public static int sentControls() { return instance == null ? 0 : instance.sentControls; }

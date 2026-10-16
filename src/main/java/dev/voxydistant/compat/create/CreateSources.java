@@ -4,6 +4,7 @@ import com.simibubi.create.Create;
 import com.simibubi.create.content.trains.entity.Carriage;
 import com.simibubi.create.content.trains.entity.CarriageContraption;
 import com.simibubi.create.content.trains.entity.CarriageBogey;
+import com.simibubi.create.content.trains.entity.CarriageContraptionEntity;
 import dev.voxydistant.compat.mixin.create.CarriageAccessor;
 import dev.voxydistant.compat.mixin.create.BogeyAccessor;
 import dev.voxydistant.objects.create.CarriageData.*;
@@ -15,6 +16,7 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
@@ -84,6 +86,15 @@ public final class CreateSources {
         lastSampleThread = null; ownerThread = false; captureCursor = 0;
     }
     public static List<Pose> samples() { return samples; }
+    public record Rider(Key parent,double x,double y,double z,float worldYOffset) {}
+    public static Rider rider(ServerPlayer player){
+        if(!(player.getVehicle() instanceof CarriageContraptionEntity entity)||entity.getCarriage()==null)return null;
+        var contraption=entity.getContraption();if(contraption==null)return null;
+        var seat=contraption.getSeatOf(player.getUUID());if(seat==null)return null;
+        var carriage=entity.getCarriage();double height=player.getBoundingBox().getYsize();
+        return new Rider(new Key(new CarriageKey(carriage.train.id,carriage.id),player.level().dimension().location().toString()),
+                seat.getX()+.5,seat.getY()+player.getMyRidingOffset()+height-.15000000596046448,seat.getZ()+.5,(float)(.375-height));
+    }
     public static void requestShape(CarriageKey key, int version) {
         var source = sources.get(key);
         if (source != null && source.identity != null && source.version == version) source.demanded = true;

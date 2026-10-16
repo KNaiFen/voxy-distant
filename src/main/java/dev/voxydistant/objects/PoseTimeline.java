@@ -4,7 +4,11 @@ package dev.voxydistant.objects;
 public final class PoseTimeline {
     /** Flags: crouch, sprint, swim, fallFly, invisible, teleport, sleeping in bits 0 through 6. */
     public record Sample(long sequence, long tick, double x, double y, double z,
-                         float bodyYaw, float headYaw, float pitch, int flags) {}
+                         float bodyYaw, float headYaw, float pitch, int flags,float worldYOffset) {
+        public Sample(long sequence,long tick,double x,double y,double z,float bodyYaw,float headYaw,float pitch,int flags){
+            this(sequence,tick,x,y,z,bodyYaw,headYaw,pitch,flags,0);
+        }
+    }
 
     private final Sample[] history = new Sample[4];
     private int size;
@@ -65,7 +69,8 @@ public final class PoseTimeline {
                 angle(from.bodyYaw, to.bodyYaw, amount),
                 angle(from.headYaw, to.headYaw, amount),
                 angle(from.pitch, to.pitch, amount),
-                amount < 1 ? from.flags : to.flags);
+                amount < 1 ? from.flags : to.flags,
+                (float)(from.worldYOffset+(to.worldYOffset-from.worldYOffset)*amount));
     }
 
     private static float angle(float from, float to, double amount) {

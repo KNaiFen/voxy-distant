@@ -68,4 +68,11 @@ class PoseTimelineTest {
         assertEquals(3, timeline.sample(-100).x()); assertEquals(8, timeline.sample(6).x());
         assertEquals(7, timeline.latest().sequence()); assertEquals(1, timeline.sample(6).flags());
     }
+    @Test void interpolatesSeatWorldOffsetWithTheLocalPose(){
+        var timeline=new PoseTimeline();
+        timeline.add(new PoseTimeline.Sample(1,10,1,2,3,0,0,0,0,-1.5f));
+        timeline.add(new PoseTimeline.Sample(2,14,1,2,3,0,0,0,0,-1.1f));
+        assertEquals(-1.3f,timeline.sample(12).worldYOffset(),.00001f);
+        assertEquals(-1.1f,timeline.sample(14).worldYOffset(),.00001f);
+    }
 }

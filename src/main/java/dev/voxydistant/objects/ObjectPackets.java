@@ -126,7 +126,7 @@ public final class ObjectPackets {
         return new Removed(bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE), nonnegative(b.readLong()));
     }
 
-    /** Pose is 56 bytes for players/boats, 76 with minecart visual correction. */
+    /** Pose is 60 bytes for players/boats, 80 with minecart visual correction. */
     public static void writePose(Pose m, FriendlyByteBuf b) { b.writeInt(m.handle); writeSample(m.sample, b); b.writeInt(m.relationVersion); writeVisual(m.visual, b); }
     public static Pose readPose(FriendlyByteBuf b) {
         return new Pose(bounded(b.readInt(), 1, Integer.MAX_VALUE), readSample(b), bounded(b.readInt(), 0, Integer.MAX_VALUE), readVisual(b));
@@ -148,13 +148,13 @@ public final class ObjectPackets {
         b.writeDouble(m.x()); b.writeDouble(m.y()); b.writeDouble(m.z());
         b.writeShort((int) Math.round(m.bodyYaw() * (65536.0 / 360)));
         b.writeShort((int) Math.round(m.headYaw() * (65536.0 / 360)));
-        b.writeShort((int) Math.round(m.pitch() * (65536.0 / 360))); b.writeByte(m.flags());
+        b.writeShort((int) Math.round(m.pitch() * (65536.0 / 360))); b.writeByte(m.flags());b.writeFloat(m.worldYOffset());
     }
     private static PoseTimeline.Sample readSample(FriendlyByteBuf b) {
         return new PoseTimeline.Sample(nonnegative(b.readLong()), nonnegative(b.readLong()),
                 coordinate(b.readDouble(), 30000000), coordinate(b.readDouble(), 20000000), coordinate(b.readDouble(), 30000000),
                 b.readShort() * (360f / 65536), b.readShort() * (360f / 65536), b.readShort() * (360f / 65536),
-                bounded(b.readUnsignedByte(), 0, 127));
+                bounded(b.readUnsignedByte(), 0, 127),(float)coordinate(b.readFloat(),16));
     }
     private static int bounded(int value, int min, int max) {
         if (value < min || value > max) throw new IllegalArgumentException("Object packet value out of range");
