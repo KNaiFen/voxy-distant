@@ -376,6 +376,10 @@ public final class LodClientBenchmark {
                             }
                             RemoteClient.hello(hello);var details=state();details.add("measurements",measurements);ack(id,"ok",details);
                         }
+                        else if(command.equals("local-server-command")){
+                            var server=mc.getSingleplayerServer();
+                            server.execute(()->server.getCommands().performPrefixedCommand(server.createCommandSourceStack(),request.get("commandLine").getAsString()));
+                        }
                         else if(command.equals("identity-lan")){
                             mc.getSingleplayerServer().setUsesAuthentication(false);
                             if(!mc.getSingleplayerServer().publishServer(net.minecraft.world.level.GameType.CREATIVE,false,request.get("port").getAsInt()))throw new IllegalStateException("LAN publication failed");
