@@ -104,7 +104,7 @@ public final class ObjectPackets {
         return new PoseTimeline.Sample(nonnegative(b.readLong()), nonnegative(b.readLong()),
                 coordinate(b.readDouble(), 30000000), coordinate(b.readDouble(), 20000000), coordinate(b.readDouble(), 30000000),
                 b.readShort() * (360f / 65536), b.readShort() * (360f / 65536), b.readShort() * (360f / 65536),
-                bounded(b.readUnsignedByte(), 0, 63));
+                bounded(b.readUnsignedByte(), 0, 127));
     }
     private static int bounded(int value, int min, int max) {
         if (value < min || value > max) throw new IllegalArgumentException("Object packet value out of range");

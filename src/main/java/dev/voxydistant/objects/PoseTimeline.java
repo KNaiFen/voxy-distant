@@ -2,7 +2,7 @@ package dev.voxydistant.objects;
 
 /** Client-thread pose history. Sample ticks are nondecreasing within one object session. */
 public final class PoseTimeline {
-    /** Flags: crouch, sprint, swim, fallFly, invisible, teleport in bits 0 through 5. */
+    /** Flags: crouch, sprint, swim, fallFly, invisible, teleport, sleeping in bits 0 through 6. */
     public record Sample(long sequence, long tick, double x, double y, double z,
                          float bodyYaw, float headYaw, float pitch, int flags) {}
 

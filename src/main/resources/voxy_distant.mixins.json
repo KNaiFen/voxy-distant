@@ -12,7 +12,8 @@
     "ServerLightMixin",
     "VanillaSendMixin",
     "SectionPacketAccessor",
-    "ConnectionReadMixin"
+    "ConnectionReadMixin",
+    "PlayerTeleportMixin"
   ],
   "client": [
     "ObjectRenderMixin",

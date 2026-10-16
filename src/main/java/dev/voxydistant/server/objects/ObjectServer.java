@@ -32,6 +32,8 @@ public final class ObjectServer {
     private final Map<UUID, PoseTimeline.Sample> sources = new HashMap<>();
     private final Map<UUID, AppearanceState> appearances = new HashMap<>();
     private final Set<UUID> dirtyArmor = new HashSet<>();
+    private final Set<UUID> dirtyTeleport = new HashSet<>();
+    private final Map<UUID, Long> lastTeleportSequence = new HashMap<>();
     private record AppearanceState(int version, PlayerArmor armor) {}
     private int nextEpoch;
     private int observerCursor;
@@ -101,12 +103,19 @@ public final class ObjectServer {
         this.sources.remove(uuid);
         this.appearances.remove(uuid);
         this.dirtyArmor.remove(uuid);
+        this.dirtyTeleport.remove(uuid);
+        this.lastTeleportSequence.remove(uuid);
         for (Observer observer : this.observers.values()) {
             Known known = observer.known.get(uuid);
             if (known != null) known.removing = true;
         }
     }
     private void replace(ServerPlayer player) { this.remove(player.getUUID()); this.add(player); }
+
+    /** Called after the server connection applies an authoritative position discontinuity. */
+    public static void teleported(ServerPlayer player) {
+        if (instance != null) instance.dirtyTeleport.add(player.getUUID());
+    }
 
     public static void subscribe(ServerPlayer player, ObjectPackets.Subscription message) {
         if (instance == null || player == null) return;
@@ -127,10 +136,11 @@ public final class ObjectServer {
                 if (!this.appearances.containsKey(player.getUUID())) this.dirtyArmor.add(player.getUUID());
                 int flags = (player.isCrouching() ? 1 : 0) | (player.isSprinting() ? 2 : 0)
                         | (player.isVisuallySwimming() ? 4 : 0) | (player.isFallFlying() ? 8 : 0)
-                        | (player.isInvisible() ? 16 : 0);
+                        | (player.isInvisible() ? 16 : 0) | (player.isSleeping() ? 64 : 0);
                 this.sources.put(player.getUUID(), new PoseTimeline.Sample(this.tick, this.tick,
                         Math.rint(player.getX() * 256) / 256, Math.rint(player.getY() * 256) / 256,
                         Math.rint(player.getZ() * 256) / 256, angle(player.yBodyRot), angle(player.yHeadRot), angle(player.getXRot()), flags));
+                if (this.dirtyTeleport.remove(player.getUUID())) this.lastTeleportSequence.put(player.getUUID(), this.tick);
             }
         }
         if (sampling) {
@@ -206,7 +216,8 @@ public final class ObjectServer {
         for (Known known : observer.known.values()) {
             PoseTimeline.Sample latest = this.sources.get(known.uuid);
             if (latest == null || latest.sequence() <= known.lastSequence
-                    || samePose(latest, known.lastPose) && latest.tick() - known.lastPose.tick() < 20) continue;
+                    || known.lastSequence >= this.lastTeleportSequence.getOrDefault(known.uuid, 0L)
+                        && samePose(latest, known.lastPose) && latest.tick() - known.lastPose.tick() < 20) continue;
             poses.add(known);
             if (poses.size() == 64) { if (!this.flushPoses(observer, poses)) return; poses.clear(); }
         }
@@ -218,6 +229,10 @@ public final class ObjectServer {
         var values = new ArrayList<ObjectPackets.Pose>(poses.size());
         for (Known known : poses) {
             PoseTimeline.Sample latest = this.sources.get(known.uuid);
+            if (known.lastSequence < this.lastTeleportSequence.getOrDefault(known.uuid, 0L)) {
+                latest = new PoseTimeline.Sample(latest.sequence(), latest.tick(), latest.x(), latest.y(), latest.z(),
+                        latest.bodyYaw(), latest.headYaw(), latest.pitch(), latest.flags() | 32);
+            }
             values.add(new ObjectPackets.Pose(known.handle, latest));
         }
         ObjectProtocol.send(observer.player, new ObjectPackets.Poses(observer.epoch, List.copyOf(values)));

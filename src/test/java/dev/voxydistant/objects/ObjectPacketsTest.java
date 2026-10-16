@@ -11,7 +11,7 @@ import java.util.function.Function;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ObjectPacketsTest {
-    private static final PoseTimeline.Sample SAMPLE = new PoseTimeline.Sample(7, 123, 1.25, -32.5, 30000000, 90, -180, 45, 63);
+    private static final PoseTimeline.Sample SAMPLE = new PoseTimeline.Sample(7, 123, 1.25, -32.5, 30000000, 90, -180, 45, 127);
     private static final PlayerArmor.Piece EMPTY = new PlayerArmor.Piece(PlayerArmor.Material.NONE, 0xFFFFFF);
     private static final PlayerArmor EMPTY_ARMOR = new PlayerArmor(EMPTY, EMPTY, EMPTY, EMPTY);
 
@@ -120,7 +120,7 @@ class ObjectPacketsTest {
                 new PoseTimeline.Sample(0, 0, 30000001, 0, 0, 0, 0, 0, 0),
                 new PoseTimeline.Sample(0, 0, 0, -20000001, 0, 0, 0, 0, 0),
                 new PoseTimeline.Sample(0, 0, 0, 0, -30000001, 0, 0, 0, 0),
-                new PoseTimeline.Sample(0, 0, 0, 0, 0, 0, 0, 0, 64))) {
+                new PoseTimeline.Sample(0, 0, 0, 0, 0, 0, 0, 0, 128))) {
             rejects(b -> ObjectPackets.writePose(new ObjectPackets.Pose(1, sample), b), ObjectPackets::readPose);
         }
     }
