@@ -59,6 +59,12 @@ final class ObjectRenderProbe {
         this.pipeline.getObjectRenderer().setInstances(List.copyOf(instances));
         result.addProperty("objects", instances.size());
         result.addProperty("pipeline", this.pipeline.getClass().getSimpleName());
+        var level = net.minecraft.client.Minecraft.getInstance().level;
+        result.addProperty("world_day_time", level.getDayTime());
+        result.addProperty("world_rain", level.getRainLevel(1));
+        result.addProperty("world_thunder", level.getThunderLevel(1));
+        result.addProperty("world_daylight_cycle", level.getGameRules().getBoolean(net.minecraft.world.level.GameRules.RULE_DAYLIGHT));
+        result.addProperty("world_weather_cycle", level.getGameRules().getBoolean(net.minecraft.world.level.GameRules.RULE_WEATHER_CYCLE));
         if (net.minecraftforge.fml.ModList.get().isLoaded("super_resolution")) {
             try {
                 var sr = Class.forName("io.homo.superresolution.common.SuperResolution");
