@@ -9,7 +9,7 @@ import java.util.*;
 
 /** Static curves have their own capacity and never consume entity handles. */
 final class TrackServer {
-    interface Sender { boolean send(Object message, int bytes); }
+    interface Sender { boolean send(Object message, int bytes, boolean permitted); }
     static final class View {
         final Map<TrackData.CurveKey, Long> known = new LinkedHashMap<>();
         final Map<TrackData.ChunkKey, Long> chunks = new LinkedHashMap<>();
@@ -65,25 +65,26 @@ final class TrackServer {
         for (var iterator = view.known.entrySet().iterator(); iterator.hasNext();) {
             var item = iterator.next();
             if (view.desiredByKey.containsKey(item.getKey())) continue;
-            if (!sender.send(new TrackPackets.Removed(epoch, item.getKey(), item.getValue()), TrackPackets.removedBytes(item.getKey()))) return;
+            if (!sender.send(new TrackPackets.Removed(epoch, item.getKey(), item.getValue()), TrackPackets.removedBytes(item.getKey()), true)) return;
             iterator.remove();
         }
         for (var curve : view.desired) {
             if (Objects.equals(view.known.get(curve.key()), curve.version())) continue;
-            if (!sender.send(new TrackPackets.Added(epoch, curve), TrackPackets.addedBytes(curve))) return;
+            if (!sender.send(new TrackPackets.Added(epoch, curve), TrackPackets.addedBytes(curve), true)) return;
             view.known.put(curve.key(), curve.version());
         }
         for (var iterator = view.chunks.entrySet().iterator(); iterator.hasNext();) {
             var item = iterator.next();
             if (view.desiredChunkSet.contains(item.getKey()) && StraightTrackSources.get(item.getKey()) != null) continue;
-            if (!sender.send(new TrackPackets.StraightRemoved(epoch, item.getKey(), item.getValue()), 96)) return;
+            if (!sender.send(new TrackPackets.StraightRemoved(epoch, item.getKey(), item.getValue()), 96, true)) return;
             iterator.remove();
         }
+        boolean sent = false;
         for (var key : view.desiredChunks) {
             var chunk = StraightTrackSources.get(key);
             if (chunk == null || Objects.equals(view.chunks.get(key), chunk.version())) continue;
-            if (!sender.send(new TrackPackets.StraightAdded(epoch, chunk), StraightTrackSources.bytes(key))) return;
-            view.chunks.put(key, chunk.version()); break;
+            if (!sender.send(new TrackPackets.StraightAdded(epoch, chunk), StraightTrackSources.bytes(key), !sent)) return;
+            view.chunks.put(key, chunk.version()); sent = true;
         }
     }
     private static double distance(TrackData.Curve c, ServerPlayer p) {

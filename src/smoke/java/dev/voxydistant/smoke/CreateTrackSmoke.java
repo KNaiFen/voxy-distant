@@ -95,6 +95,7 @@ public final class CreateTrackSmoke {
                                 case "source-state-check" -> System.out.println("TRACK_SOURCE_STATE_CHECK "+TrackSourceStateCheck.run());
                                 case "admission-check" -> System.out.println("TRACK_ADMISSION_CHECK "+TrackSourceStateCheck.admission(level));
                                 case "admission-finish-check" -> System.out.println("TRACK_ADMISSION_FINISH_CHECK "+TrackSourceStateCheck.admissionFinished());
+                                case "sender-check" -> {try{System.out.println("SENDER_FAIRNESS_CHECK "+SenderFairnessCheck.run(level.getServer()));}catch(Exception error){throw new IllegalStateException(error);}}
                                 default -> throw new IllegalArgumentException(action);
                             }
                             int straightEdges=0,curveEdges=0;

@@ -59,6 +59,8 @@ public final class RemoteServer {
     private final ByteBudget objectBudget = new ByteBudget();
     private final ByteBudget objectShapeBudget = new ByteBudget();
     private final Map<UUID, ByteBudget> localObjectBudgets = new HashMap<>();
+    private final ObjectSendArbiter objectSends = new ObjectSendArbiter();
+    private final Map<UUID, ServerPlayer> objectSendPeers = new HashMap<>();
     private final LoadGovernor governor = new LoadGovernor();
     private final AtomicLong sequence = new AtomicLong(System.currentTimeMillis() << 16);
     private final AtomicLong dirtyWrites=new AtomicLong();
@@ -333,6 +335,7 @@ public final class RemoteServer {
         if(exclusiveImport()||importStorageFailed)Protocol.send(p,new Protocol.Maintenance(true));
     }
     private void removePlayer(UUID id) {
+        objectSends.clear(id); objectSendPeers.remove(id);
         localObjectBudgets.remove(id);
         Session old=players.remove(id); if (old==null) return;
         if(DebugLog.enabled())DebugLog.log("SERVER close player={} world={} dimension={} epoch={} payload_bytes={} accounted_bytes={} pending={} reserved_bytes={} queued_bytes={} blocked_attempts={} reasons={}",id,world,old.dimension.location(),old.epoch,old.payload,old.sent,old.pending.size(),old.reserved,old.bytes,old.blocks,old.replyReasons);
@@ -343,20 +346,52 @@ public final class RemoteServer {
     }
     /** Server-thread admission shared with terrain; objects can use at most 10% of the total rate. */
     public static boolean tryObjectSend(ServerPlayer player, int bytes, int bandwidthKiB) {
-        return tryObjectSend(player,bytes,bandwidthKiB,false);
+        return tryObjectSend(player,bytes,bandwidthKiB,true);
+    }
+    public static boolean tryObjectSend(ServerPlayer player, int bytes, int bandwidthKiB, boolean permitted) {
+        return tryObjectSend(player,bytes,bandwidthKiB,ObjectSendArbiter.Lane.TIMELY,permitted);
     }
     /** Shape fragments share terrain's total/personal buckets and a bounded 25% aggregate share. */
     public static boolean tryObjectShapeSend(ServerPlayer player, int bytes, int bandwidthKiB) {
-        return tryObjectSend(player,bytes,bandwidthKiB,true);
+        return tryObjectShapeSend(player,bytes,bandwidthKiB,true);
     }
-    private static boolean tryObjectSend(ServerPlayer player, int bytes, int bandwidthKiB, boolean shape) {
+    public static boolean tryObjectShapeSend(ServerPlayer player, int bytes, int bandwidthKiB, boolean permitted) {
+        return tryObjectSend(player,bytes,bandwidthKiB,ObjectSendArbiter.Lane.TRAIN,permitted);
+    }
+    public static boolean tryTrackSend(ServerPlayer player, int bytes, int bandwidthKiB) {
+        return tryTrackSend(player,bytes,bandwidthKiB,true);
+    }
+    public static boolean tryTrackSend(ServerPlayer player, int bytes, int bandwidthKiB, boolean permitted) {
+        return tryObjectSend(player,bytes,bandwidthKiB,ObjectSendArbiter.Lane.TRACK,permitted);
+    }
+    public static void beginObjectSend(ServerPlayer player) {
+        var self = instance; if (self == null) return;
+        self.objectSendPeers.put(player.getUUID(), player); self.objectSends.begin(player.getUUID());
+    }
+    public static void endObjectSend(ServerPlayer player) {
+        var self = instance; if (self != null) self.objectSends.end(player.getUUID());
+    }
+    public static void clearObjectSends(UUID id) {
+        var self = instance; if (self != null) { self.objectSends.clear(id); self.objectSendPeers.remove(id); }
+    }
+    public static void clearObjectSends(ServerPlayer player, ObjectSendArbiter.Lane lane) {
+        var self = instance; if (self != null) self.objectSends.clear(player.getUUID(), lane);
+    }
+    public static ObjectSendArbiter.Lane objectBulkLane(ServerPlayer player) {
+        var self = instance; return self == null ? null : self.objectSends.bulkLane(player.getUUID());
+    }
+    public static Map<String, Object> objectSendDiagnostics() {
+        var self = instance; return self == null ? Map.of() : self.objectSends.diagnostics();
+    }
+    private static boolean tryObjectSend(ServerPlayer player, int bytes, int bandwidthKiB, ObjectSendArbiter.Lane lane, boolean permitted) {
         var self = instance;
         if (self == null || self.stopping || !player.connection.connection.channel().isWritable()) return false;
         long now = System.nanoTime();
         double total = DistantConfig.TOTAL_MBPS.get() * 1_000_000 / 8;
         self.totalBudget.update(now, total);
-        ByteBudget share = shape ? self.objectShapeBudget : self.objectBudget;
-        share.update(now, shape ? Math.min(1_048_576,total*.25) : Math.min(65536,total*.1));
+        ByteBudget share = lane == ObjectSendArbiter.Lane.TIMELY ? self.objectBudget : self.objectShapeBudget;
+        double shapeRate = Math.min(1_048_576,total*.25);
+        share.update(now, lane == ObjectSendArbiter.Lane.TIMELY ? Math.min(65536,total*.1) : shapeRate);
         Session terrain = self.players.get(player.getUUID());
         ByteBudget personal = terrain == null
                 ? self.localObjectBudgets.computeIfAbsent(player.getUUID(), ignored -> new ByteBudget()) : terrain.budget;
@@ -365,9 +400,7 @@ public final class RemoteServer {
         if (terrain != null && terrain.bandwidth > 0) cap = Math.min(cap, terrain.bandwidth * 1024.0);
         if (DistantConfig.PLAYER_KBPS.get() > 0) cap = Math.min(cap, DistantConfig.PLAYER_KBPS.get() * 1024.0);
         personal.update(now, cap);
-        if (bytes > Math.min(personal.available(), Math.min(share.available(), self.totalBudget.available()))) return false;
-        personal.spend(bytes); share.spend(bytes); self.totalBudget.spend(bytes);
-        return true;
+        return self.objectSends.trySend(player.getUUID(), lane, bytes, cap, self.totalBudget, personal, share, now, shapeRate, permitted);
     }
     private void accept(ServerPlayer player, Protocol.Requests r) {
         if(exclusiveImport()||importStorageFailed)return;
@@ -1459,7 +1492,14 @@ public final class RemoteServer {
     }
     private void flushSends(long now) {
         if(exclusiveImport()||importStorageFailed)return;
+        for (var it = objectSendPeers.entrySet().iterator(); it.hasNext();) {
+            var entry = it.next(); var connection = entry.getValue().connection.connection;
+            if (!connection.isConnected() || connection.channel() == null || !connection.channel().isWritable()) {
+                objectSends.clear(entry.getKey()); it.remove();
+            }
+        }
         totalBudget.update(now,DistantConfig.TOTAL_MBPS.get()*1_000_000/8);
+        double shapeRate = Math.min(1_048_576,DistantConfig.TOTAL_MBPS.get()*1_000_000/8*.25);
         long pass=++sendPass;
         var sessions=new ArrayList<>(players.values());int attempts=0,idle=0;
         for(Session s:sessions) {
@@ -1472,7 +1512,7 @@ public final class RemoteServer {
         }
         while(!sessions.isEmpty() && totalBudget.available()>128 && attempts<sessions.size()*256 && idle<sessions.size()) {
             Session s=sessions.get(Math.floorMod(sendCursor++,sessions.size()));attempts++;idle++;
-            if(!s.directoryReplies.isEmpty()&&s.budget.available()>=9236&&totalBudget.available()>=9236){
+            if(!s.directoryReplies.isEmpty()&&objectSends.terrainAvailable(s.player.getUUID(),totalBudget,s.budget,now,shapeRate)>=9236){
                 var summary=s.directoryReplies.remove();s.bytes-=16384;
                 if(summary.epoch()==s.epoch){
                     for(int i=0;i<1024;i++){long latest=versions.getOrDefault(new Key(s.dimension,summary.x()*32+(i&31),summary.z()*32+(i>>5)),0L);if(latest>summary.versions()[i])summary.masks()[i]=0;}
@@ -1502,7 +1542,7 @@ public final class RemoteServer {
             if(t.offset==0 && s.reserved+reservation>sendCapacity){DebugLog.count(SERVER_CREDIT_BLOCK);s.blocked("send_credit");continue;}
             int overhead=128+(t.offset==0?t.members.size()*29:0);
             if(s.deficit<=overhead)s.deficit+=Protocol.FRAGMENT_BYTES;
-            int size=Math.min(Protocol.FRAGMENT_BYTES,Math.min(s.deficit-overhead,Math.min(totalBudget.available(),s.budget.available())-overhead));
+            int size=Math.min(Protocol.FRAGMENT_BYTES,Math.min(s.deficit-overhead,objectSends.terrainAvailable(s.player.getUUID(),totalBudget,s.budget,now,shapeRate)-overhead));
             size=Math.min(size,t.data.bytes().length-t.offset);if(size<=0){if(s.budget.available()<=overhead){DebugLog.count(SERVER_PLAYER_BANDWIDTH_BLOCK);s.blocked("player_bandwidth");}if(totalBudget.available()<=overhead)s.blocked("total_bandwidth");continue;}
             if(t.offset==0){
                 if(s.sendOrder!=null)s.sendOrder.remove();

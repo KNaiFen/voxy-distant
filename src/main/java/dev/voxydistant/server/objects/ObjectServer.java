@@ -11,6 +11,7 @@ import dev.voxydistant.objects.TrainShapeCodec;
 import dev.voxydistant.objects.create.CarriageData;
 import dev.voxydistant.compat.create.CreateSources;
 import dev.voxydistant.server.RemoteServer;
+import dev.voxydistant.server.ObjectSendArbiter;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -153,6 +154,7 @@ public final class ObjectServer {
         }
     }
     private void remove(UUID uuid) {
+        RemoteServer.clearObjectSends(uuid);
         this.observers.remove(uuid);
         this.sources.remove(uuid);
         this.appearances.remove(uuid);
@@ -183,6 +185,7 @@ public final class ObjectServer {
         if (instance == null || player == null) return;
         Observer observer = instance.observers.get(player.getUUID());
         if (observer == null || observer.player != player || observer.reset || observer.epoch != message.epoch()) return;
+        RemoteServer.clearObjectSends(player.getUUID());
         observer.enabled = message.enabled();
         observer.radius = Math.min(message.radius(), DistantConfig.SERVER_OBJECT_RADIUS.get());
         observer.capacity = Math.min(message.capacity(), DistantConfig.SERVER_OBJECT_LIMIT.get());
@@ -193,6 +196,7 @@ public final class ObjectServer {
         if (instance == null || player == null) return;
         var observer = instance.observers.get(player.getUUID());
         if (observer == null || observer.player != player || observer.reset || observer.epoch != message.epoch()) return;
+        RemoteServer.clearObjectSends(player, ObjectSendArbiter.Lane.TRACK);
         TrackServer.subscribe(observer.tracks, message);
     }
 
@@ -285,14 +289,31 @@ public final class ObjectServer {
 
     private void send(Observer observer) {
         var connection = observer.player.connection.connection;
-        if (connection.channel() == null || !connection.channel().isWritable()) return;
+        if (connection.channel() == null || !connection.channel().isWritable()) { RemoteServer.clearObjectSends(observer.player.getUUID()); return; }
         observer.controls = 0;
+        RemoteServer.beginObjectSend(observer.player);
+        try {
+            // An admitted bulk lane must remain reachable even when dynamic control/poses wait.
+            var first = RemoteServer.objectBulkLane(observer.player);
+            if (observer.reset) first = null;
+            if (first == ObjectSendArbiter.Lane.TRACK) this.sendTracks(observer);
+            else if (first == ObjectSendArbiter.Lane.TRAIN) this.sendTrainShapes(observer);
+            this.sendDynamic(observer);
+            if (!observer.reset) {
+                if (first != ObjectSendArbiter.Lane.TRACK) this.sendTracks(observer);
+                if (first != ObjectSendArbiter.Lane.TRAIN) this.sendTrainShapes(observer);
+            }
+        } finally { RemoteServer.endObjectSend(observer.player); }
+    }
+    private void sendTracks(Observer observer) {
+        TrackServer.tick(observer.tracks, observer.player, observer.epoch, this.create, (message, bytes, permitted) -> this.trackControl(observer, message, bytes, permitted));
+    }
+    private void sendDynamic(Observer observer) {
         if (observer.reset) {
             if (!this.control(observer, new ObjectPackets.Reset(observer.epoch,
                     observer.player.level().dimension().location().toString(), this.tick, DistantConfig.SERVER_OBJECT_LIMIT.get()), 320)) return;
             observer.reset = false;
         }
-        TrackServer.tick(observer.tracks, observer.player, observer.epoch, this.create, (message, bytes) -> this.trackControl(observer, message, bytes));
         boolean enabled = observer.enabled && DistantConfig.SERVER_OBJECTS.get();
         int radius = Math.min(observer.radius, DistantConfig.SERVER_OBJECT_RADIUS.get());
         int capacity = Math.min(observer.capacity, DistantConfig.SERVER_OBJECT_LIMIT.get());
@@ -456,9 +477,13 @@ public final class ObjectServer {
             if(batch.size()==32){if(!flushTrainPoses(observer,batch))return;batch.clear();}
         }
         if(!batch.isEmpty()&&!flushTrainPoses(observer,batch))return;
+    }
+    private void sendTrainShapes(Observer observer) {
+        if (!observer.enabled || !DistantConfig.SERVER_OBJECTS.get()) { observer.shapes.clear(); return; }
         observer.shapes.keySet().removeIf(key->!knownShape(observer,key));
         var shapeSends=new ArrayList<>(observer.shapes.entrySet());
         int first=shapeSends.isEmpty()?0:Math.floorMod(observer.shapeCursor++,shapeSends.size());
+        boolean sent = false;
         for(int attempt=0;attempt<shapeSends.size();attempt++){
             var item=shapeSends.get((first+attempt)%shapeSends.size());
             var send=item.getValue();
@@ -470,16 +495,21 @@ public final class ObjectServer {
             var entry=this.trainShapes.ready(item.getKey());if(entry==null)continue;
             var encoded=entry.encoded;var key=item.getKey();
             if(!send.offered){
-                if(observer.controls==16||this.controlLeft==0||!RemoteServer.tryObjectShapeSend(observer.player,96,observer.bandwidth))return;
+                if(!RemoteServer.tryObjectShapeSend(observer.player,96,observer.bandwidth,!sent&&observer.controls<16&&this.controlLeft>0))return;
                 ObjectProtocol.send(observer.player,new TrainPackets.ShapeOffer(observer.epoch,key.carriage(),key.version(),send.requestId,encoded.compressed(),encoded.rawLength(),encoded.bytes().length,entry.shape.blocks().size(),entry.shape.unsupportedDataBlocks()));
-                observer.controls++;this.controlLeft--;this.sentControls++;send.offered=true;return;
+                observer.controls++;this.controlLeft--;this.sentControls++;send.offered=true;sent=true;continue;
             }
             if(!send.credited)continue;
             int count=Math.min(TrainShapeCodec.CHUNK_BYTES,encoded.bytes().length-send.offset);
-            if(!RemoteServer.tryObjectShapeSend(observer.player,72+count,observer.bandwidth))return;
+            if(!RemoteServer.tryObjectShapeSend(observer.player,72+count,observer.bandwidth,!sent))return;
             byte[] bytes=java.util.Arrays.copyOfRange(encoded.bytes(),send.offset,send.offset+count);
             ObjectProtocol.send(observer.player,new TrainPackets.ShapeChunk(observer.epoch,key.carriage(),key.version(),send.requestId,send.offset,bytes));
-            send.offset+=count;if(send.offset==encoded.bytes().length)observer.shapes.remove(item.getKey());return;
+            send.offset+=count;sent=true;
+            if(send.offset==encoded.bytes().length)observer.shapes.remove(item.getKey());
+            else {
+                int next=Math.min(TrainShapeCodec.CHUNK_BYTES,encoded.bytes().length-send.offset);
+                RemoteServer.tryObjectShapeSend(observer.player,72+next,observer.bandwidth,false);return;
+            }
         }
     }
     private boolean flushTrainPoses(Observer observer,List<TrainPackets.PoseItem> batch){
@@ -504,8 +534,8 @@ public final class ObjectServer {
         var key=new TrainShapes.Key(request.key(),request.version());
         if(!knownShape(observer,key))return;
         var previous=observer.shapes.get(key);
-        if(previous!=null){if(request.requestId()>previous.requestId)observer.shapes.put(key,new ShapeSend(request.requestId()));}
-        else if(observer.shapes.size()<2)observer.shapes.put(key,new ShapeSend(request.requestId()));
+        if(previous!=null){if(request.requestId()>previous.requestId){observer.shapes.put(key,new ShapeSend(request.requestId()));RemoteServer.clearObjectSends(player,ObjectSendArbiter.Lane.TRAIN);}}
+        else if(observer.shapes.size()<2){observer.shapes.put(key,new ShapeSend(request.requestId()));RemoteServer.clearObjectSends(player,ObjectSendArbiter.Lane.TRAIN);}
     }
     public static void shapeCredit(ServerPlayer player,TrainPackets.ShapeCredit credit){
         var self=instance;if(self==null||player==null)return;
@@ -513,7 +543,7 @@ public final class ObjectServer {
         if(observer==null||observer.player!=player||observer.reset||observer.epoch!=credit.epoch())return;
         var key=new TrainShapes.Key(credit.key(),credit.version());var send=observer.shapes.get(key);
         if(send==null||send.requestId!=credit.requestId()||!knownShape(observer,key))return;
-        if(!credit.accepted()){observer.shapes.remove(key);return;}
+        if(!credit.accepted()){observer.shapes.remove(key);RemoteServer.clearObjectSends(player,ObjectSendArbiter.Lane.TRAIN);return;}
         if(!send.offered)throw new IllegalArgumentException("Train shape credit before offer");
         send.credited=true;
     }
@@ -524,16 +554,17 @@ public final class ObjectServer {
                 && target.level() == observer.level() && !target.isInvisibleTo(observer);
     }
     private boolean control(Observer observer, Object message, int bytes) {
-        if (observer.controls == 16 || this.controlLeft == 0 || !RemoteServer.tryObjectSend(observer.player, bytes, observer.bandwidth)) return false;
+        if (!RemoteServer.tryObjectSend(observer.player, bytes, observer.bandwidth, observer.controls < 16 && this.controlLeft > 0)) return false;
         ObjectProtocol.send(observer.player, message); observer.controls++; this.controlLeft--; this.sentControls++;
         return true;
     }
-    private boolean trackControl(Observer observer, Object message, int bytes) {
-        if (observer.controls >= 16 || this.controlLeft == 0 || !RemoteServer.tryObjectShapeSend(observer.player, bytes, observer.bandwidth)) return false;
+    private boolean trackControl(Observer observer, Object message, int bytes, boolean permitted) {
+        if (!RemoteServer.tryTrackSend(observer.player, bytes, observer.bandwidth, permitted && observer.controls < 16 && this.controlLeft > 0)) return false;
         ObjectProtocol.send(observer.player, message); observer.controls++; this.controlLeft--; this.sentControls++;
         return true;
     }
     private void resetObserver(Observer observer) {
+        RemoteServer.clearObjectSends(observer.player.getUUID());
         observer.epoch = this.nextEpoch = Math.incrementExact(this.nextEpoch);
         observer.known.clear();observer.trains.clear();observer.shapes.clear(); observer.tracks.reset(); observer.nextHandle = 0; observer.reset = true;
     }
