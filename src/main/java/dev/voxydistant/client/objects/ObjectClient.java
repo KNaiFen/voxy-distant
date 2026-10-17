@@ -59,7 +59,7 @@ public final class ObjectClient {
     private static ArmorMeshes armorMeshes;
     private static VehicleMeshes vehicleMeshes;
     private static ObjectPackets.Subscription subscription;
-    private static long localTick, newestServerTick, lastArrival;
+    private static long localTick, newestServerTick, lastArrival, diagnosticAt;
     private static double clockOffset;
     private static double lastDisplayTick = Double.NaN;
     private static boolean clockReady;
@@ -247,6 +247,13 @@ public final class ObjectClient {
         }
         if (mc.level == null) return;
         if (!mc.isPaused()) localTick++;
+        if (dev.voxydistant.DebugLog.enabled()) {
+            long now = System.nanoTime();
+            if (now - diagnosticAt >= java.util.concurrent.TimeUnit.SECONDS.toNanos(DistantConfig.DEBUG_INTERVAL.get())) {
+                diagnosticAt = now;
+                dev.voxydistant.DebugLog.log("CLIENT objects state={}", summary());
+            }
+        }
         if (epoch == 0 && wireEpoch == 0) return;
         var ready = new ArrayList<Object>(64);
         var latest = new ArrayList<ObjectPackets.Pose>();
@@ -637,14 +644,22 @@ public final class ObjectClient {
     public static int vanilla() { return vanilla; }
     public static int visibleVehicles() { return visibleVehicles; }
     /** Low-frequency troubleshooting snapshot; never called by the render loop. */
-    public static Map<String, Object> diagnostics() {
+    private static Map<String, Object> summary() {
         var result = new LinkedHashMap<String, Object>();
         result.put("epoch", epoch); result.put("wireEpoch", wireEpoch);
+        result.put("enabled", subscription != null && subscription.enabled()); result.put("dimension", dimension);
+        result.put("serverSampleAgeTicks", localTick - lastArrival);
         result.put("poseResets", poseResets); result.put("clockResets", clockResets); result.put("localTick", localTick);
         result.put("displayTick", Double.isFinite(lastDisplayTick) ? lastDisplayTick : null);
-        result.putAll(TrainClient.diagnostics());
+        result.putAll(TrainClient.diagnostics(localTick));
         result.putAll(TrackClient.diagnostics());
+        result.put("players", players.size()); result.put("visiblePlayers", visible);
         result.put("vehicles", vehicles.size()); result.put("visibleVehicles", visibleVehicles); result.put("vanillaVehicles", vanillaVehicles);
+        return result;
+    }
+    public static Map<String, Object> diagnostics() {
+        var result = summary();
+        result.put("trainParents", TrainClient.parents());
         if (!vehicles.isEmpty()) {
             var vehicle = vehicles.values().iterator().next();
             result.put("vehicleKind", vehicle.kind); result.put("vehicleVariant", vehicle.variant);

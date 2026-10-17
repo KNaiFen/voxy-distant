@@ -87,6 +87,7 @@ public final class ObjectServer {
     private long tick;
     private int controlLeft;
     private int sentControls, sentPoses;
+    private long diagnosticAt;
 
     private static final class Known {
         final UUID uuid;
@@ -285,6 +286,21 @@ public final class ObjectServer {
             for (int i = 0; i < active.size(); i++) this.send(active.get((first + i) % active.size()));
         }
         StraightTrackSources.tick();
+        if (dev.voxydistant.DebugLog.enabled()) {
+            long now = System.nanoTime();
+            if (now - this.diagnosticAt >= java.util.concurrent.TimeUnit.SECONDS.toNanos(DistantConfig.DEBUG_INTERVAL.get())) {
+                this.diagnosticAt = now;
+                int enabled = 0, known = 0, shapes = 0, offered = 0, credited = 0;
+                for (var observer : this.observers.values()) {
+                    if (observer.enabled) enabled++;
+                    known += observer.trains.size(); shapes += observer.shapes.size();
+                    for (var shape : observer.shapes.values()) { if (shape.offered) offered++; if (shape.credited) credited++; }
+                }
+                dev.voxydistant.DebugLog.log("SERVER objects enabled={} create={} observers={} subscribed={} train_poses={} known_trains={} shape_requests={} offered={} credited={} shapes={} tracks={} sends={}",
+                        DistantConfig.SERVER_OBJECTS.get(), this.create, this.observers.size(), enabled, this.trains.size(), known, shapes, offered, credited,
+                        this.trainShapes.diagnostics(), StraightTrackSources.diagnostics(), RemoteServer.objectSendDiagnostics());
+            }
+        }
     }
 
     private void send(Observer observer) {
@@ -448,12 +464,16 @@ public final class ObjectServer {
             if(!this.control(observer,new ObjectPackets.Removed(observer.epoch,known.handle,removed),32))return false;
             iterator.remove();
         }
-        observer.shapes.keySet().removeIf(key->!knownShape(observer,key));
+        pruneShapes(observer);
         return true;
     }
     private static boolean knownShape(Observer observer,TrainShapes.Key key){
         for(var known:observer.trains.values())if(known.pose.key().carriage().equals(key.carriage())&&known.pose.shapeVersion()==key.version())return true;
         return false;
+    }
+    private static void pruneShapes(Observer observer) {
+        if (observer.shapes.keySet().removeIf(key -> !knownShape(observer, key)))
+            RemoteServer.clearObjectSends(observer.player, ObjectSendArbiter.Lane.TRAIN);
     }
     private void sendTrains(Observer observer,int radius,int capacity){
         for(var pose:this.trains.values()){
@@ -480,7 +500,7 @@ public final class ObjectServer {
     }
     private void sendTrainShapes(Observer observer) {
         if (!observer.enabled || !DistantConfig.SERVER_OBJECTS.get()) { observer.shapes.clear(); return; }
-        observer.shapes.keySet().removeIf(key->!knownShape(observer,key));
+        pruneShapes(observer);
         var shapeSends=new ArrayList<>(observer.shapes.entrySet());
         int first=shapeSends.isEmpty()?0:Math.floorMod(observer.shapeCursor++,shapeSends.size());
         boolean sent = false;
@@ -533,6 +553,8 @@ public final class ObjectServer {
         if(observer==null||observer.player!=player||observer.reset||!observer.enabled||observer.epoch!=request.epoch())return;
         var key=new TrainShapes.Key(request.key(),request.version());
         if(!knownShape(observer,key))return;
+        // A pose update can invalidate both old slots after this tick's shape-send pass.
+        pruneShapes(observer);
         var previous=observer.shapes.get(key);
         if(previous!=null){if(request.requestId()>previous.requestId){observer.shapes.put(key,new ShapeSend(request.requestId()));RemoteServer.clearObjectSends(player,ObjectSendArbiter.Lane.TRAIN);}}
         else if(observer.shapes.size()<2){observer.shapes.put(key,new ShapeSend(request.requestId()));RemoteServer.clearObjectSends(player,ObjectSendArbiter.Lane.TRAIN);}
@@ -542,8 +564,9 @@ public final class ObjectServer {
         var observer=self.observers.get(player.getUUID());
         if(observer==null||observer.player!=player||observer.reset||observer.epoch!=credit.epoch())return;
         var key=new TrainShapes.Key(credit.key(),credit.version());var send=observer.shapes.get(key);
-        if(send==null||send.requestId!=credit.requestId()||!knownShape(observer,key))return;
+        if(send==null||send.requestId!=credit.requestId())return;
         if(!credit.accepted()){observer.shapes.remove(key);RemoteServer.clearObjectSends(player,ObjectSendArbiter.Lane.TRAIN);return;}
+        if(!knownShape(observer,key))return;
         if(!send.offered)throw new IllegalArgumentException("Train shape credit before offer");
         send.credited=true;
     }

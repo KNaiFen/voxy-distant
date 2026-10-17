@@ -307,10 +307,28 @@ final class TrainClient {
     private static void clearResources() { for (var resource : resources.values()) release(resource); resources.clear(); }
     private static void clearBogeyMeshes() { for (int i = 0; i < bogeyMeshes.length; i++) { if (bogeyMeshes[i] != null) bogeyMeshes[i].close(); bogeyMeshes[i] = null; } }
     static void close() { epoch = 0; clearResources(); clearBogeyMeshes(); trains.clear(); visible = vanilla = visibleBogeys = 0; }
-    static Map<String, Object> diagnostics() {
+    static Map<String, Object> diagnostics(long localTick) {
         var out = new LinkedHashMap<String, Object>();
         out.put("trains", trains.size()); out.put("visibleTrains", visible); out.put("vanillaTrains", vanilla);
-        out.put("trainParents", parents());
+        int waitingOffer = 0, receiving = 0, decoding = 0, failed = 0, clipped = 0, stale = 0, noShape = 0;
+        long receivedBytes = 0, expectedBytes = 0;
+        for (var train : trains.values()) {
+            if (train.state.cutoffMin() != Integer.MIN_VALUE || train.state.cutoffMax() != Integer.MAX_VALUE) clipped++;
+            if (localTick - train.arrival > 100) stale++;
+            if (train.state.shapeVersion() == 0) noShape++;
+        }
+        for (var resource : resources.values()) {
+            if (resource.failure != null) failed++;
+            else if (resource.requested && resource.offer == null) waitingOffer++;
+            else if (resource.encoded != null && resource.offset < resource.encoded.length) receiving++;
+            else if (resource.shape == null && resource.offer != null) decoding++;
+            receivedBytes += resource.offset;
+            if (resource.offer != null) expectedBytes += resource.offer.encodedBytes();
+        }
+        out.put("trainWaitingOffers", waitingOffer); out.put("trainReceiving", receiving); out.put("trainDecoding", decoding);
+        out.put("trainFailed", failed); out.put("trainPortalClipped", clipped);
+        out.put("trainStalePoses", stale); out.put("trainWithoutShape", noShape);
+        out.put("trainReceivedBytes", receivedBytes); out.put("trainExpectedBytes", expectedBytes);
         out.put("visibleBogeys", visibleBogeys); out.put("unsupportedBogeys", unsupportedBogeys); out.put("fallbackBogeys", fallbackBogeys);
         int bogeyBytes = 0;
         for (var asset : bogeyMeshes) if (asset != null) {
