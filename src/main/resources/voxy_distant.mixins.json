@@ -20,7 +20,12 @@
     "create.BogeyAccessor",
     "create.ContraptionShapeMixin",
     "create.CarriageBlockMixin",
-    "create.ThreadedTrainsMixin"
+    "create.ThreadedTrainsMixin",
+    "create.TrackGraphMixin",
+    "create.RailwayGraphsMixin",
+    "create.TrackBlockSourceMixin",
+    "create.TrackBlockUpdateMixin",
+    "create.TrackBlockChangeMixin"
   ],
   "client": [
     "ObjectRenderMixin",

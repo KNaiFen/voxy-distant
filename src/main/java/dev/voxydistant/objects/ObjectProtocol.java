@@ -18,8 +18,8 @@ import java.util.function.Supplier;
 /** Optional object stream; independent of terrain protocol and receive sessions. */
 public final class ObjectProtocol {
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
-            new ResourceLocation("voxy_distant", "objects"), () -> "4",
-            NetworkRegistry.acceptMissingOr("4"), NetworkRegistry.acceptMissingOr("4"));
+            new ResourceLocation("voxy_distant", "objects"), () -> "5",
+            NetworkRegistry.acceptMissingOr("5"), NetworkRegistry.acceptMissingOr("5"));
 
     public static void register() {
         CHANNEL.registerMessage(0, ObjectPackets.Reset.class, ObjectPackets::writeReset, ObjectPackets::readReset,
@@ -53,6 +53,13 @@ public final class ObjectProtocol {
         }, Optional.of(NetworkDirection.PLAY_TO_SERVER));
         CHANNEL.registerMessage(13, TrainPackets.ShapeChunk.class, TrainPackets::writeChunk, TrainPackets::readChunk, ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
         CHANNEL.registerMessage(14, TrainPackets.ShapeUnavailable.class, TrainPackets::writeUnavailable, TrainPackets::readUnavailable, ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(15, TrackPackets.Subscription.class, TrackPackets::writeSubscription, TrackPackets::readSubscription, (message, context) -> {
+            var ctx = context.get(); ctx.enqueueWork(() -> ObjectServer.subscribeTracks(ctx.getSender(), message)); ctx.setPacketHandled(true);
+        }, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(16, TrackPackets.Added.class, TrackPackets::writeAdded, TrackPackets::readAdded, ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(17, TrackPackets.Removed.class, TrackPackets::writeRemoved, TrackPackets::readRemoved, ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(18, TrackPackets.StraightAdded.class, TrackPackets::writeStraightAdded, TrackPackets::readStraightAdded, ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(19, TrackPackets.StraightRemoved.class, TrackPackets::writeStraightRemoved, TrackPackets::readStraightRemoved, ObjectProtocol::client, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
     }
 
     private static void client(Object message, Supplier<NetworkEvent.Context> context) {

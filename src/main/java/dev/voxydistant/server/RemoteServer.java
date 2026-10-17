@@ -65,6 +65,21 @@ public final class RemoteServer {
     private volatile LodDatabase database;
     private String world;
     private boolean stopping;
+    public record TrackRead( dev.voxydistant.objects.create.TrackData.StraightChunk chunk, boolean available) {}
+    private TrackQuery trackQuery;
+    private long trackReadBytes, trackReads, trackStale;
+    private static final class TrackQuery {
+        final dev.voxydistant.objects.create.TrackData.ChunkKey key;
+        final java.util.function.Consumer<TrackRead> done;
+        final List<ChunkSnapshot> snapshots = new ArrayList<>();
+        final long version, bytes;
+        final LevelChunk live;
+        final Set<Integer> unsupported;
+        boolean submitted;
+        TrackQuery(dev.voxydistant.objects.create.TrackData.ChunkKey key, long version, long bytes, LevelChunk live, Set<Integer> unsupported, java.util.function.Consumer<TrackRead> done) {
+            this.key = key; this.version = version; this.bytes = bytes; this.live = live; this.unsupported = unsupported; this.done = done;
+        }
+    }
     private long configRevision;
     private DistanceBands parsedBands;
     private List<? extends String> bandSettings=List.of();
@@ -292,8 +307,10 @@ public final class RemoteServer {
         if (instance!=null && e.getEntity() instanceof ServerPlayer p) instance.addPlayer(p);
     }
     private static void chunkLoaded(ChunkEvent.Load e) {
-        if (instance!=null && e.getLevel() instanceof ServerLevel l && e.getChunk() instanceof LevelChunk c)
+        if (instance!=null && e.getLevel() instanceof ServerLevel l && e.getChunk() instanceof LevelChunk c) {
             instance.missingChecks.add(new Key(l.dimension(),c.getPos().x,c.getPos().z));
+            dev.voxydistant.server.objects.StraightTrackSources.invalidate(new dev.voxydistant.objects.create.TrackData.ChunkKey(l.dimension().location(), c.getPos().x, c.getPos().z));
+        }
     }
     private void addPlayer(ServerPlayer p) {
         var channels=net.minecraftforge.network.NetworkHooks.getConnectionData(p.connection.connection);
@@ -463,9 +480,10 @@ public final class RemoteServer {
         if(DebugLog.verbose())DebugLog.log("SERVER revision player={} epoch={} x={} z={} request_id={} version={}",player.getUUID(),s.epoch,request.x(),request.z(),request.requestId(),version);
         Protocol.send(player,new Protocol.RevisionReply(request.epoch(),request.x(),request.z(),request.requestId(),version));
     }
-    public static void chunkSaved(ServerLevel level,int x,int z){var s=instance;if(s!=null&&!s.stopping)s.savedUnloads.add(new Key(level.dimension(),x,z));}
+    public static void chunkSaved(ServerLevel level,int x,int z){var s=instance;if(s!=null&&!s.stopping){s.savedUnloads.add(new Key(level.dimension(),x,z));dev.voxydistant.server.objects.StraightTrackSources.saved(new dev.voxydistant.objects.create.TrackData.ChunkKey(level.dimension().location(), x, z));}}
     private void tick() {
         ticks++;
+        processTrackQuery();
         for(int n=Math.min(128,savedUnloads.size());n>0;n--){
             Key k=savedUnloads.removeFirst();
             if(server.getLevel(k.dimension).getChunkSource().getChunkNow(k.x,k.z)==null&&!work.containsKey(k)&&!dirty.containsKey(k)&&dirtyWrites.get()==0)versions.remove(k);
@@ -714,6 +732,76 @@ public final class RemoteServer {
         if(!stopping)workers.execute(()->{try{database.retryPending(w.key.key(w.backgroundKind),w.backgroundVersion,retryAt);}
             catch(RuntimeException ex){complete(()->fail(ex));}});
         refreshCursor=missingCursor=null;
+    }
+    /** Dedicated static-track query: never adds a ticket or enters terrain generation. */
+    public static boolean readTrackChunk(dev.voxydistant.objects.create.TrackData.ChunkKey key, java.util.function.Consumer<TrackRead> done) {
+        var self = instance;
+        if (self == null || self.stopping || self.reopening || self.configChange != null || self.exclusiveImport()
+                || self.importStorageFailed || self.database == null || self.trackQuery != null
+                || self.workers.getQueue().size() >= DistantConfig.SERVER_QUEUE.get()) return false;
+        var dimension = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, key.dimension());
+        var level = self.server.getLevel(dimension);
+        if (level == null) return false;
+        var live = level.getChunkSource().getChunkNow(key.x(), key.z());
+        long bytes = level.getSectionsCount() * ChunkSnapshot.RESERVED_BYTES + (live == null ? 32L << 20 : 0);
+        if (self.memory + self.cacheReadMemory + bytes > DistantConfig.SERVER_MEMORY.get() * 1048576L) return false;
+        long version = dev.voxydistant.server.objects.StraightTrackSources.revision(key);
+        self.trackQuery = new TrackQuery(key, version, bytes, live, live == null ? Set.of() : StraightTrackReader.unsupported(live), done);
+        self.trackReadBytes += bytes; self.memory += bytes;
+        return true;
+    }
+    private void processTrackQuery() {
+        var query = this.trackQuery;
+        if (query == null || query.submitted) return;
+        var dimension = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, query.key.dimension());
+        var level = this.server.getLevel(dimension); var key = new Key(dimension, query.key.x(), query.key.z());
+        if (this.stopping || this.reopening || this.configChange != null || this.exclusiveImport() || this.importStorageFailed
+                || dev.voxydistant.server.objects.StraightTrackSources.revision(query.key) != query.version || level.getChunkSource().getChunkNow(key.x, key.z) != query.live) {
+            finishTrackQuery(query, null); return;
+        }
+        if (query.live != null && query.snapshots.size() < query.live.getSectionsCount()) {
+            int index = query.snapshots.size(); var section = query.live.getSections()[index];
+            query.snapshots.add(new ChunkSnapshot(key.x, query.live.getMinSection() + index, key.z,
+                    section.getStates().copy(), null, null, null));
+            if (query.snapshots.size() < query.live.getSectionsCount()) return;
+        }
+        query.submitted = true;
+        this.workers.execute(() -> {
+            try {
+                List<ChunkSnapshot> snapshots = query.snapshots;
+                boolean available = true;
+                if (query.live == null) {
+                    var position = new ChunkPos(key.x, key.z); var directory = regionPath(this.server, level);
+                    var path = directory.resolve("r." + position.getRegionX() + "." + position.getRegionZ() + ".mca");
+                    snapshots = List.of();
+                    if (Files.isRegularFile(path)) try (var region = new RegionFile(path, directory, false); var input = region.getChunkDataInputStream(position)) {
+                        if (input != null) snapshots = RegionNbtImporter.read(level.registryAccess(), level.getMinSection(), level.getSectionsCount(), key.x, key.z,
+                                RegionNbtImporter.readNbt(input, 32L << 20)).orElse(List.of());
+                    }
+                    available = !snapshots.isEmpty();
+                }
+                var chunk = available ? StraightTrackReader.read(query.key, query.version, snapshots, query.unsupported, query.live == null) : null;
+                boolean found = available;
+                complete(() -> finishTrackQuery(query, new TrackRead(chunk, found)));
+            } catch (IOException | RuntimeException error) {
+                complete(() -> { fail(new IllegalStateException("Track chunk read failed", error)); finishTrackQuery(query, new TrackRead(null, false)); });
+            }
+        });
+    }
+    private void finishTrackQuery(TrackQuery query, TrackRead result) {
+        if (this.trackQuery != query) return;
+        this.trackQuery = null; this.trackReadBytes -= query.bytes; this.memory -= query.bytes; query.snapshots.clear();
+        var dimension = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, query.key.dimension());
+        var level = this.server.getLevel(dimension); var key = new Key(dimension, query.key.x(), query.key.z());
+        if (result == null || this.stopping || this.reopening || this.configChange != null || this.exclusiveImport()
+                || dev.voxydistant.server.objects.StraightTrackSources.revision(query.key) != query.version || level.getChunkSource().getChunkNow(key.x, key.z) != query.live) {
+            this.trackStale++; query.done.accept(null); return;
+        }
+        this.trackReads++; query.done.accept(result);
+    }
+    public static Map<String, Object> trackDiagnostics() {
+        var self = instance;
+        return self == null ? Map.of() : Map.of("readBytes", self.trackReadBytes, "reading", self.trackQuery != null, "reads", self.trackReads, "stale", self.trackStale);
     }
     private void submitSavedChunk(Work w,ServerLevel level){
         if(w.backgroundReading)return;
@@ -1457,12 +1545,13 @@ public final class RemoteServer {
         }catch(IllegalArgumentException ex){done.accept(ex.getMessage());return;}
         var before=ServerSettings.current();
         configChange=new ConfigChange(before,next,allowed,done);
+        dev.voxydistant.server.objects.StraightTrackSources.reset();
         maintenancePaused = true;
         if(maintenance==null&&!importStorageFailed&&next.get(DistantConfig.SERVER_CACHE_MIB).equals(before.get(DistantConfig.SERVER_CACHE_MIB)))finishConfigChange(null);
     }
     private void advanceConfigChange() {
         if(exclusiveImport() && maintenance.importWorkers!=null && !maintenance.importWorkers.isTerminated())return;
-        if(!work.isEmpty()||dirtyWrites.get()!=0||workers.getActiveCount()!=0||!workers.getQueue().isEmpty()||batchMemory!=0||!completions.isEmpty())return;
+        if(trackQuery!=null||!work.isEmpty()||dirtyWrites.get()!=0||workers.getActiveCount()!=0||!workers.getQueue().isEmpty()||batchMemory!=0||!completions.isEmpty())return;
         var change=configChange;
         if(!change.allowed.getAsBoolean()){finishConfigChange("权限已撤销或连接已断开");return;}
         if(!importStorageFailed&&change.after.get(DistantConfig.SERVER_CACHE_MIB).equals(change.before.get(DistantConfig.SERVER_CACHE_MIB))){finishConfigChange(null);return;}
@@ -1527,6 +1616,7 @@ public final class RemoteServer {
         if(configChange!=null||database==null){source.sendFailure(Component.literal("正在初始化或应用配置，请稍后导入"));return;}
         if(importStorageFailed){source.sendFailure(Component.literal("LOD 数据库不可用，请先重开缓存"));return;}
         var task = new MaintenanceTask(MaintenanceType.IMPORT); task.source = source; maintenance = task;
+        dev.voxydistant.server.objects.StraightTrackSources.reset();
         for(Session s:players.values()){
             Protocol.send(s.player,new Protocol.Maintenance(true));
             s.pending.clear();s.latestRequestIds.clear();
@@ -1539,7 +1629,7 @@ public final class RemoteServer {
         if(maintenancePaused)return;
         if(task.cancelled&&task.phase.equals("准备")){completeMaintenance(task);return;}
         if(task.phase.equals("准备")){
-            if(!work.isEmpty()||workers.getActiveCount()!=0||!workers.getQueue().isEmpty()||batchMemory!=0||!completions.isEmpty())return;
+            if(trackQuery!=null||!work.isEmpty()||workers.getActiveCount()!=0||!workers.getQueue().isEmpty()||batchMemory!=0||!completions.isEmpty())return;
             for(Session s:players.values()){
                 s.pending.clear();s.latestRequestIds.clear();s.ready.clear();s.send.clear();s.sendOrder=null;s.inflight.clear();
                 s.bytes=s.reserved=s.batchCredit=s.encodingBytes=0;s.active=0;
@@ -1711,6 +1801,7 @@ public final class RemoteServer {
         if(scanner!=null)try{scanner.join();}catch(InterruptedException ex){Thread.currentThread().interrupt();throw new IllegalStateException(ex);}
         if(s.maintenance!=null){s.maintenance.queue.clear();s.maintenance.pending.clear();s.maintenance.active=0;}
         for(var w:s.work.values())w.snapshots.clear();s.work.clear();s.memory=0;
+        if(s.trackQuery!=null)s.trackQuery.snapshots.clear();s.trackQuery=null;s.trackReadBytes=0;
         try{if(s.database!=null)try{if(!finalDirty.isEmpty()||!finalChecks.isEmpty())s.database.invalidationsAndMissing(finalDirty,finalChecks);}finally{s.database.close();}}
         finally{PriorityState.clear();instance=null;}
     }

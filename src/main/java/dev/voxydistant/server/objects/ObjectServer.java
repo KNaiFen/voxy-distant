@@ -6,6 +6,7 @@ import dev.voxydistant.objects.ObjectProtocol;
 import dev.voxydistant.objects.PlayerArmor;
 import dev.voxydistant.objects.PoseTimeline;
 import dev.voxydistant.objects.TrainPackets;
+import dev.voxydistant.objects.TrackPackets;
 import dev.voxydistant.objects.TrainShapeCodec;
 import dev.voxydistant.objects.create.CarriageData;
 import dev.voxydistant.compat.create.CreateSources;
@@ -109,6 +110,7 @@ public final class ObjectServer {
         final Map<UUID, Known> known = new LinkedHashMap<>();
         final Map<CarriageData.Key,TrainKnown> trains=new LinkedHashMap<>();
         final Map<TrainShapes.Key,ShapeSend> shapes=new LinkedHashMap<>();
+        final TrackServer.View tracks = new TrackServer.View();
         boolean reset = true, enabled;
         int radius, capacity = 1, bandwidth, nextHandle, controls, shapeCursor;
         Observer(ServerPlayer player, int epoch) { this.player = player; this.epoch = epoch; }
@@ -118,8 +120,8 @@ public final class ObjectServer {
 
     public static void register() {
         var bus = MinecraftForge.EVENT_BUS;
-        bus.addListener((ServerStartedEvent event) -> instance = new ObjectServer(event.getServer()));
-        bus.addListener((ServerStoppingEvent event) -> {if(instance!=null)instance.trainShapes.close();instance = null;});
+        bus.addListener((ServerStartedEvent event) -> { StraightTrackSources.reset(); instance = new ObjectServer(event.getServer()); });
+        bus.addListener((ServerStoppingEvent event) -> {if(instance!=null)instance.trainShapes.close(); StraightTrackSources.reset(); instance = null;});
         bus.addListener((PlayerEvent.PlayerLoggedInEvent event) -> {
             if (instance != null && event.getEntity() instanceof ServerPlayer player) instance.add(player);
         });
@@ -187,6 +189,13 @@ public final class ObjectServer {
         observer.bandwidth = message.bandwidthKiB();
     }
 
+    public static void subscribeTracks(ServerPlayer player, TrackPackets.Subscription message) {
+        if (instance == null || player == null) return;
+        var observer = instance.observers.get(player.getUUID());
+        if (observer == null || observer.player != player || observer.reset || observer.epoch != message.epoch()) return;
+        TrackServer.subscribe(observer.tracks, message);
+    }
+
     private void tick() {
         this.tick=this.server.getTickCount();
         if(this.create){
@@ -198,7 +207,8 @@ public final class ObjectServer {
                 demands.addAll(observer.shapes.keySet());
             this.trainShapes.tick(demands,this.tick);
         }
-        if (this.observers.isEmpty()) return;
+        StraightTrackSources.begin();
+        if (this.observers.isEmpty()) { StraightTrackSources.tick(); return; }
         boolean sampling = DistantConfig.SERVER_OBJECTS.get() && this.observers.values().stream().anyMatch(observer -> observer.enabled);
         if (sampling && (this.tick & 3) == 0) {
             for (ServerPlayer player : this.server.getPlayerList().getPlayers()) {
@@ -270,6 +280,7 @@ public final class ObjectServer {
             int first = Math.floorMod(this.observerCursor++, active.size());
             for (int i = 0; i < active.size(); i++) this.send(active.get((first + i) % active.size()));
         }
+        StraightTrackSources.tick();
     }
 
     private void send(Observer observer) {
@@ -281,6 +292,7 @@ public final class ObjectServer {
                     observer.player.level().dimension().location().toString(), this.tick, DistantConfig.SERVER_OBJECT_LIMIT.get()), 320)) return;
             observer.reset = false;
         }
+        TrackServer.tick(observer.tracks, observer.player, observer.epoch, this.create, (message, bytes) -> this.trackControl(observer, message, bytes));
         boolean enabled = observer.enabled && DistantConfig.SERVER_OBJECTS.get();
         int radius = Math.min(observer.radius, DistantConfig.SERVER_OBJECT_RADIUS.get());
         int capacity = Math.min(observer.capacity, DistantConfig.SERVER_OBJECT_LIMIT.get());
@@ -516,9 +528,14 @@ public final class ObjectServer {
         ObjectProtocol.send(observer.player, message); observer.controls++; this.controlLeft--; this.sentControls++;
         return true;
     }
+    private boolean trackControl(Observer observer, Object message, int bytes) {
+        if (observer.controls >= 16 || this.controlLeft == 0 || !RemoteServer.tryObjectShapeSend(observer.player, bytes, observer.bandwidth)) return false;
+        ObjectProtocol.send(observer.player, message); observer.controls++; this.controlLeft--; this.sentControls++;
+        return true;
+    }
     private void resetObserver(Observer observer) {
         observer.epoch = this.nextEpoch = Math.incrementExact(this.nextEpoch);
-        observer.known.clear();observer.trains.clear();observer.shapes.clear(); observer.nextHandle = 0; observer.reset = true;
+        observer.known.clear();observer.trains.clear();observer.shapes.clear(); observer.tracks.reset(); observer.nextHandle = 0; observer.reset = true;
     }
     private boolean usableVehicle(UUID uuid) {
         VehicleSource source = this.vehicles.get(uuid);

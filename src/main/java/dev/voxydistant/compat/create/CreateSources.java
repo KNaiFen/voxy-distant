@@ -78,8 +78,9 @@ public final class CreateSources {
             if (!threaded && event.phase == TickEvent.Phase.END) afterRailTick(event.getServer());
         });
     }
-    public static void start(MinecraftServer active) { stop(); server = active; }
+    public static void start(MinecraftServer active) { stop(); server = active; TrackSources.start(active); }
     public static void stop() {
+        TrackSources.stop();
         sources.clear(); samples = List.of(); server = null;
         retainedBlocks = workLastTick = captures = rejected = 0;
         captureNanos = maxCaptureNanos = maxItemNanos = sampleNanos = maxSampleNanos = 0;
@@ -117,6 +118,7 @@ public final class CreateSources {
 
     public static void afterRailTick(MinecraftServer active) {
         if (active != server) return;
+        TrackSources.afterRailTick(active);
         long started = System.nanoTime();
         lastSampleThread = Thread.currentThread().getName(); ownerThread = active.isSameThread();
         var present = new HashSet<CarriageKey>();
