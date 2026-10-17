@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class LodBenchmark {
     public static final Path OUTPUT=Path.of(System.getProperty("voxyDistant.benchmarkOutput"));
     public LodBenchmark() {
+        if(TrackPerformanceProbe.ENABLED)new TrackPerformanceProbe();
         if(Boolean.getBoolean("voxyDistant.createTrackSmoke")&&net.minecraftforge.fml.ModList.get().isLoaded("create")) {
             try {Class.forName("dev.voxydistant.smoke.CreateTrackSmoke").getConstructor().newInstance();}
             catch(ReflectiveOperationException error){throw new IllegalStateException(error);}

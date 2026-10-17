@@ -38,6 +38,7 @@ public final class ObjectPerformanceProbe {
     private static long trackCaptureMax,trackCaptureTotal,trackUploadMax,trackUploadTotal,trackUploadBytesMax,trackUploadBytesTotal;
     private static long trackCaptureItemMax,trackBuildMax;
     private static boolean trackCaptureItemAvailable;
+    public static final float[] trackProjection = new float[4];
     private static int commandTicks;
     private static String lastCommand = "", reportId;
     private static Connection source;

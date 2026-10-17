@@ -72,8 +72,12 @@ public final class ObjectPerformanceMixin {
             ObjectPerformanceProbe.tickHead(); objectPerf$tick = ObjectPerformanceProbe.start();
         }
         @Inject(method = "tick", at = @At("RETURN")) private static void tickTail(CallbackInfo ci) { ObjectPerformanceProbe.tickEnd(objectPerf$tick); }
-        @Inject(method = "render", at = @At("HEAD")) private static void renderHead(CallbackInfo ci) { objectPerf$render = ObjectPerformanceProbe.start(); }
-        @Inject(method = "render", at = @At("RETURN")) private static void renderTail(CallbackInfo ci) { ObjectPerformanceProbe.clientEnd(objectPerf$render); }
+        @Inject(method = "render", at = @At("HEAD")) private static void renderHead(me.cortex.voxy.client.core.AbstractRenderPipeline pipeline, me.cortex.voxy.client.core.rendering.Viewport<?> view, CallbackInfo ci) {
+            ObjectPerformanceProbe.trackProjection[0]=view.projection.m00();ObjectPerformanceProbe.trackProjection[1]=view.projection.m11();
+            ObjectPerformanceProbe.trackProjection[2]=view.width;ObjectPerformanceProbe.trackProjection[3]=view.height;
+            objectPerf$render = ObjectPerformanceProbe.start();
+        }
+        @Inject(method = "render", at = @At("RETURN")) private static void renderTail(me.cortex.voxy.client.core.AbstractRenderPipeline pipeline, me.cortex.voxy.client.core.rendering.Viewport<?> view, CallbackInfo ci) { ObjectPerformanceProbe.clientEnd(objectPerf$render);dev.voxydistant.smoke.TrackTargetProbe.sample(view); }
     }
     @Mixin(value = DistantObjectRenderer.class, remap = false)
     public static class Renderer {

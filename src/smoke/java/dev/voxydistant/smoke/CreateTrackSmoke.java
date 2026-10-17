@@ -60,6 +60,17 @@ public final class CreateTrackSmoke {
                                     ((TrackBlockEntity)level.getBlockEntity(start)).addConnection(curve);((TrackBlockEntity)level.getBlockEntity(end)).addConnection(curve.secondary());
                                 }
                                 case "unforce" -> {for(int x=-3;x<=2;x++)for(int z=-1;z<=7;z++)level.setChunkForced(x,z,false);}
+                                case "state-matrix" -> {
+                                    // Real track blocks, with straight access lines so Create publishes their graph.
+                                    int lane=0;
+                                    for(var shape:new TrackShape[]{TrackShape.CR_O,TrackShape.CR_D,TrackShape.CR_PDX,TrackShape.CR_NDX,TrackShape.CR_PDZ,TrackShape.CR_NDZ,TrackShape.AE,TrackShape.AW,TrackShape.AN,TrackShape.AS}){
+                                        int z=160+lane++*16;
+                                        level.setChunkForced(0,z>>4,true);level.setChunkForced(-1,z>>4,true);
+                                        for(int x=-16;x<=16;x++)level.setBlock(new BlockPos(x,4,z),AllBlocks.TRACK.getDefaultState().setValue(TrackBlock.SHAPE,TrackShape.XO),3);
+                                        level.setBlock(new BlockPos(0,4,z),AllBlocks.TRACK.getDefaultState().setValue(TrackBlock.SHAPE,shape),3);
+                                        System.out.println("CREATE_TRACK_STATE_CASE shape="+shape+" pos=0,4,"+z);
+                                    }
+                                }
                                 case "scale100" -> {
                                     for(int row=0;row<10;row++)for(int column=0;column<10;column++){
                                         int x=column*32-160,z=row*32+256;
@@ -81,6 +92,7 @@ public final class CreateTrackSmoke {
                                     }
                                 }
                                 case "state" -> { }
+                                case "source-state-check" -> System.out.println("TRACK_SOURCE_STATE_CHECK "+TrackSourceStateCheck.run());
                                 default -> throw new IllegalArgumentException(action);
                             }
                             int straightEdges=0,curveEdges=0;

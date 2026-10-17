@@ -398,11 +398,24 @@ public final class LodClientBenchmark {
                         else if(command.equals("object-enabled")){DistantConfig.OBJECTS.set(request.get("enabled").getAsBoolean());}
                         else if(command.equals("track-enabled")){DistantConfig.TRACKS.set(request.get("enabled").getAsBoolean());}
                         else if(command.equals("track-simplify")){DistantConfig.TRACK_SIMPLIFY.set(request.get("enabled").getAsBoolean());}
+                        else if(command.equals("track-capacity")){DistantConfig.TRACK_LIMIT.set(request.get("curves").getAsInt());DistantConfig.TRACK_CHUNK_LIMIT.set(request.get("chunks").getAsInt());}
+                        else if(command.equals("track-target")){TrackTargetProbe.target=new net.minecraft.core.BlockPos(request.get("x").getAsInt(),request.get("y").getAsInt(),request.get("z").getAsInt());}
+                        else if(command.equals("track-pose-backlog")){
+                            var connection=mc.getConnection().getConnection();
+                            int epoch=((Number)dev.voxydistant.client.objects.ObjectClient.diagnostics().get("wireEpoch")).intValue();
+                            for(int n=0;n<128;n++){
+                                var key=new dev.voxydistant.objects.create.TrackData.ChunkKey(mc.level.dimension().location(),n-64,100);
+                                var block=new dev.voxydistant.objects.create.TrackData.Block(2048<<8,com.simibubi.create.AllBlocks.TRACK.getDefaultState());
+                                dev.voxydistant.client.objects.ObjectClient.receive(connection,new dev.voxydistant.objects.TrackPackets.StraightAdded(epoch,new dev.voxydistant.objects.create.TrackData.StraightChunk(key,1,java.util.List.of(block),0)));
+                            }
+                        }
                         else if(command.equals("track-rapid-toggle")){DistantConfig.TRACKS.set(false);dev.voxydistant.client.objects.ObjectClient.tick();DistantConfig.TRACKS.set(true);dev.voxydistant.client.objects.ObjectClient.tick();}
                         else if(command.equals("track-state")){
                             var tracks=new com.google.gson.JsonArray();
                             var manager=dev.engine_room.flywheel.api.visualization.VisualizationManager.get(mc.level);
-                            for(var pos:new net.minecraft.core.BlockPos[]{new net.minecraft.core.BlockPos(-16,0,0),new net.minecraft.core.BlockPos(-32,0,16),new net.minecraft.core.BlockPos(-16,12,64),new net.minecraft.core.BlockPos(-32,12,80)}){
+                            var positions=new java.util.ArrayList<net.minecraft.core.BlockPos>(java.util.List.of(new net.minecraft.core.BlockPos(-16,0,0),new net.minecraft.core.BlockPos(-32,0,16),new net.minecraft.core.BlockPos(-16,12,64),new net.minecraft.core.BlockPos(-32,12,80)));
+                            if(request.has("positions"))for(var entry:request.getAsJsonArray("positions")){var coordinates=entry.getAsJsonArray();positions.add(new net.minecraft.core.BlockPos(coordinates.get(0).getAsInt(),coordinates.get(1).getAsInt(),coordinates.get(2).getAsInt()));}
+                            for(var pos:positions){
                                 var item=new JsonObject();item.addProperty("position",pos.toShortString());
                                 boolean loaded=mc.level.hasChunk(pos.getX()>>4,pos.getZ()>>4);item.addProperty("chunkLoaded",loaded);
                                 var block=loaded?mc.level.getBlockEntity(pos):null;
@@ -412,7 +425,7 @@ public final class LodClientBenchmark {
                                 item.addProperty("activeVisual",manager!=null&&manager.blockEntities() instanceof dev.engine_room.flywheel.impl.visualization.VisualManagerImpl<?,?> visuals&&visuals.getStorage() instanceof dev.engine_room.flywheel.impl.visualization.storage.BlockEntityStorage storage&&storage.visualAtPos(pos.asLong())!=null);
                                 tracks.add(item);
                             }
-                            var details=state();details.add("trackEndpoints",tracks);ack(id,"ok",details);
+                            var details=state();details.add("trackEndpoints",tracks);details.add("trackProjection",new com.google.gson.Gson().toJsonTree(ObjectPerformanceProbe.trackProjection));details.add("trackTarget",TrackTargetProbe.latest);ack(id,"ok",details);
                         }
                         else if(command.equals("object-rapid-reentry")){DistantConfig.OBJECTS.set(false);dev.voxydistant.client.objects.ObjectClient.tick();DistantConfig.OBJECTS.set(true);dev.voxydistant.client.objects.ObjectClient.tick();}
                         else if(command.equals("render-distance")){mc.options.renderDistance().set(request.get("chunks").getAsInt());mc.levelRenderer.needsUpdate();}
