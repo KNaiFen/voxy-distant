@@ -76,7 +76,11 @@ final class ServerSettingsSmoke {
             Files.writeString(future,futureText);upgrade.invoke(null,future);check(Files.readString(future).equals(futureText),"newer schema is not downgraded");
             System.out.println("DISTANT_CONFIG_UPGRADE_PASS: missing/old/unreadable version, values, defaults, original backup, idempotence, newer version");
             send(false,0,List.of());rejected("权限不足");check(peer.result.values().isEmpty(),"non-OP receives no settings");
-            server.getPlayerList().op(peer.player.getGameProfile());send(false,0,List.of());ok();check(peer.result.values().equals(original.values()),"read all server fields");
+            server.getPlayerList().op(peer.player.getGameProfile());send(false,0,List.of());ok();check(peer.result.values().equals(original.values().subList(0,ServerSettings.LEGACY_FIELD_COUNT)),"legacy reads 47 fields");
+            send(false,0,ServerSettings.OBJECT_SETTINGS_REQUEST);ok();check(peer.result.values().equals(original.values()),"new reads all 54 server fields");
+            var legacy=new ArrayList<>(peer.result.values().subList(0,ServerSettings.LEGACY_FIELD_COUNT));legacy.set(ServerSettings.index(TOTAL_MBPS),"31.0");
+            send(true,revision,legacy);ok();check(ServerSettings.current().values().subList(ServerSettings.LEGACY_FIELD_COUNT,ServerSettings.FIELDS.size()).equals(original.values().subList(ServerSettings.LEGACY_FIELD_COUNT,ServerSettings.FIELDS.size())),"legacy save preserves object and track settings");
+            for(int count:new int[]{46,48,53,55}){var invalid=new ArrayList<>(Collections.nCopies(count,"false"));try{ServerSettings.fromWire(invalid).validate();throw new AssertionError("invalid field count accepted "+count);}catch(IllegalArgumentException expected){}}
             send(true,revision,changed(MAX_BATCH_COLUMNS,"129"));rejected("最大每批列数");
             send(true,revision,changed(TOTAL_MBPS,"NaN"));rejected("有限数字");
             send(true,revision,changed(BANDS,"64:1,32:2"));rejected("距离分档");

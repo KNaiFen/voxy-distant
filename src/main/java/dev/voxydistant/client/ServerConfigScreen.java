@@ -17,7 +17,8 @@ public final class ServerConfigScreen extends Screen {
     private final Screen parent;
     private final Connection connection;
     private final List<String> draft = new ArrayList<>();
-    private final List<String> groups = ServerSettings.FIELDS.stream().map(ServerSettings.Field::group).distinct().toList();
+    private List<String> groups = ServerSettings.FIELDS.stream().map(ServerSettings.Field::group).distinct().toList();
+    private int fieldCount = ServerSettings.FIELDS.size();
     private long request, revision;
     private int scroll, group = -1;
     private boolean pending, loaded;
@@ -98,7 +99,7 @@ public final class ServerConfigScreen extends Screen {
                 ? value : value.equals("true") ? "开启" : "关闭");
     }
     private void read() { pending = true; message = "正在读取服务器配置…"; request = ++nextRequest;
-        Protocol.CHANNEL.sendToServer(new Protocol.ConfigRequest(request, false, 0, List.of())); }
+        Protocol.CHANNEL.sendToServer(new Protocol.ConfigRequest(request, false, 0, ServerSettings.OBJECT_SETTINGS_REQUEST)); }
     private void save() {
         var snapshot = new ServerSettings.Snapshot(draft);
         try { snapshot.validate(); } catch (IllegalArgumentException ex) { message = ex.getMessage(); return; }
@@ -108,7 +109,7 @@ public final class ServerConfigScreen extends Screen {
             return;
         }
         pending = true; message = "正在保存并应用；修改缓存时请等待任务收尾…"; request = ++nextRequest; rebuild();
-        Protocol.CHANNEL.sendToServer(new Protocol.ConfigRequest(request, true, revision, snapshot.values()));
+        Protocol.CHANNEL.sendToServer(new Protocol.ConfigRequest(request, true, revision, snapshot.values().subList(0, fieldCount)));
     }
     public static void result(Connection source, Protocol.ConfigResult result) {
         var mc = Minecraft.getInstance();
@@ -116,11 +117,15 @@ public final class ServerConfigScreen extends Screen {
         screen.pending = false;
         if (result.success()) {
             screen.revision = result.revision();
-            var snapshot = new ServerSettings.Snapshot(result.values()); snapshot.validate();
-            screen.draft.clear(); screen.draft.addAll(snapshot.values()); screen.loaded = true; screen.message = "服务器配置已同步";
+            var snapshot = ServerSettings.fromWire(result.values()); snapshot.validate();
+            screen.fieldCount = result.values().size();
+            screen.groups = ServerSettings.FIELDS.subList(0, screen.fieldCount).stream().map(ServerSettings.Field::group).distinct().toList();
+            if (screen.group >= screen.groups.size()) { screen.group = -1; screen.scroll = 0; }
+            screen.draft.clear(); screen.draft.addAll(snapshot.values()); screen.loaded = true;
+            screen.message = screen.fieldCount == ServerSettings.LEGACY_FIELD_COUNT ? "服务器配置已同步；服务端更新 VD 后可设置 LOD 对象与轨道" : "服务器配置已同步";
         } else {
             screen.message = result.message();
-            if (result.values().size() != ServerSettings.FIELDS.size()) screen.loaded = false;
+            if (result.values().size() != screen.fieldCount) screen.loaded = false;
         }
         screen.rebuild();
     }

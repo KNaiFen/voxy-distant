@@ -55,8 +55,18 @@ public final class DistantScreen extends Screen {
             new Setting("开始变形速度（格/秒）","持续移动 6 tick 后开始变形，默认 2.15。",DistantConfig.MOVEMENT_START),
             new Setting("最大变形速度（格/秒）","默认 22，须大于开始速度；超过后形状不再变长，预测偏移仍使用实际速度。",DistantConfig.MOVEMENT_MAXIMUM),
             new Setting("预测时长（秒）","当前位置加水平速度乘时长，默认 0.5；不预测转弯。",DistantConfig.MOVEMENT_SECONDS));
-    private static final List<List<Setting>> PAGES = List.of(LOCAL, RECEIVE, MOVEMENT, DEBUG);
-    private static final String[] TITLES = {"本地生成", "服务端接收", "移动预测", "诊断日志"};
+    private static final List<Setting> OBJECTS = List.of(
+            new Setting("LOD 玩家、载具与火车", "显示远景玩家、支持的原版载具和 Create 火车。保存后生效，独立于地形接收和轨道开关。", DistantConfig.OBJECTS),
+            new Setting("对象半径（方块）", "实际范围同时受服务端上限约束。", DistantConfig.OBJECT_RADIUS),
+            new Setting("对象数量上限", "玩家、载具和车厢共用此上限。调高会增加同步与绘制开销。", DistantConfig.OBJECT_LIMIT));
+    private static final List<Setting> TRACKS = List.of(
+            new Setting("LOD 轨道", "显示支持的 Create 远景轨道。保存后生效，独立于玩家、火车和地形接收开关。", DistantConfig.TRACKS),
+            new Setting("简化远处曲轨", "根据屏幕大小减少曲轨分段，降低绘制开销；关闭保留完整曲轨。", DistantConfig.TRACK_SIMPLIFY),
+            new Setting("轨道半径（方块）", "实际范围同时受服务端上限约束。", DistantConfig.TRACK_RADIUS),
+            new Setting("曲轨连接上限", "曲轨两端只计一次；调高会增加同步和网格内存。", DistantConfig.TRACK_LIMIT),
+            new Setting("直轨区块上限", "真实直轨模型的区块数量上限；调高会增加同步和网格内存。", DistantConfig.TRACK_CHUNK_LIMIT));
+    private static final List<List<Setting>> PAGES = List.of(LOCAL, RECEIVE, MOVEMENT, DEBUG, OBJECTS, TRACKS);
+    private static final String[] TITLES = {"本地生成", "服务端接收", "移动预测", "诊断日志", "LOD 玩家与载具", "LOD 轨道"};
     private final Screen parent;
     private final Map<ForgeConfigSpec.ConfigValue<?>, String> draft = new LinkedHashMap<>();
     private int page = -1;
@@ -85,7 +95,7 @@ public final class DistantScreen extends Screen {
                 }).bounds(left + (i % 2) * (span / 2 + 4), 48 + (i / 2) * 32, span / 2 - 4, 24).build());
             }
             addRenderableWidget(Button.builder(Component.literal("服务端设置  ›"), button -> minecraft.setScreen(new ServerConfigScreen(this)))
-                    .bounds(left, 112, span, 24).build());
+                    .bounds(left, 48 + ((TITLES.length + 1) / 2) * 32, span, 24).build());
         } else {
             var settings = PAGES.get(page);
             int labelWidth = span * 3 / 5;
@@ -200,15 +210,16 @@ public final class DistantScreen extends Screen {
             }
         } else {
             var state = GenerationController.status();
-            if (height >= 235) {
-                graphics.drawString(font, String.format(Locale.ROOT, "生成 %d · 转换 %d · 已完成 %d · %.1f 列/秒", state.generating(), state.converting(), state.completed(), state.perSecond()), left, 145, 0xDDDDDD);
+            int statusY = 81 + ((TITLES.length + 1) / 2) * 32;
+            if (height >= statusY + 65) {
+                graphics.drawString(font, String.format(Locale.ROOT, "生成 %d · 转换 %d · 已完成 %d · %.1f 列/秒", state.generating(), state.converting(), state.completed(), state.perSecond()), left, statusY, 0xDDDDDD);
                 RemoteClient.requestCacheStats();
-                graphics.drawString(font, font.plainSubstrByWidth(RemoteClient.receiveSpeed(), span), left, 158, 0xDDDDDD);
-                graphics.drawString(font, font.plainSubstrByWidth(RemoteClient.cacheStatus(), span), left, 171, 0xDDDDDD);
-                if(height>=270){
-                    graphics.drawString(font,font.plainSubstrByWidth(RemoteClient.radiusStatus(),span),left,184,0xFFCC66);
-                    graphics.drawString(font,font.plainSubstrByWidth(RemoteClient.indexStatus(),span),left,197,0xDDDDDD);
-                    if(height>=290){RemoteClient.requestLocalCacheStats();graphics.drawString(font,font.plainSubstrByWidth(RemoteClient.localCacheStatus(),span),left,210,0xDDDDDD);}
+                graphics.drawString(font, font.plainSubstrByWidth(RemoteClient.receiveSpeed(), span), left, statusY + 13, 0xDDDDDD);
+                graphics.drawString(font, font.plainSubstrByWidth(RemoteClient.cacheStatus(), span), left, statusY + 26, 0xDDDDDD);
+                if(height>=statusY+100){
+                    graphics.drawString(font,font.plainSubstrByWidth(RemoteClient.radiusStatus(),span),left,statusY+39,0xFFCC66);
+                    graphics.drawString(font,font.plainSubstrByWidth(RemoteClient.indexStatus(),span),left,statusY+52,0xDDDDDD);
+                    if(height>=statusY+120){RemoteClient.requestLocalCacheStats();graphics.drawString(font,font.plainSubstrByWidth(RemoteClient.localCacheStatus(),span),left,statusY+65,0xDDDDDD);}
                 }
             }
         }

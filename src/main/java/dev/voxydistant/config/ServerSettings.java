@@ -6,6 +6,8 @@ import static dev.voxydistant.config.DistantConfig.*;
 
 /** Server-owned settings, including diagnostics and comment language, shared by screen and wire format. */
 public final class ServerSettings {
+    public static final int LEGACY_FIELD_COUNT = 47;
+    public static final List<String> OBJECT_SETTINGS_REQUEST = List.of("objects-tracks-v1");
     public record Field(String group, String label, ForgeConfigSpec.ConfigValue<?> value) {
         public String key() { return String.join(".", value.getPath()); }
         public String format(Object input) {
@@ -46,6 +48,9 @@ public final class ServerSettings {
             if (value == BANDS) return "半径:层级，逗号分隔；最后一档延伸至接收边界";
             if (value == SERVER_PRESET) return "CUSTOM 使用下方自定义参数";
             if (value == CONFIG_LANGUAGE) return "auto 跟随系统语言；zh_cn / en_us 在重启后更新配置注释";
+            if (value == SERVER_OBJECTS) return "同步 LOD 玩家、支持的原版载具与 Create 火车，包含单人房主；独立于地形接收和轨道开关";
+            if (value == SERVER_TRACKS) return "同步 Create 远景轨道；独立于玩家与火车开关";
+            if (value == SERVER_OBJECT_RADIUS || value == SERVER_TRACK_RADIUS) return "单位为方块；与客户端设置取较小范围，64～8192";
             if (value instanceof ForgeConfigSpec.BooleanValue) return "开启 / 关闭";
             ForgeConfigSpec.ValueSpec spec = SPEC.getSpec().get(value.getPath());
             return spec.getRange().toString();
@@ -98,8 +103,25 @@ public final class ServerSettings {
         new Field("诊断日志", "详细传输日志", DEBUG_VERBOSE),
         new Field("诊断日志", "逐项网格日志", DEBUG_MESH),
         new Field("诊断日志", "汇总间隔（秒）", DEBUG_INTERVAL),
-        new Field("诊断日志", "配置注释语言", CONFIG_LANGUAGE)
+        new Field("诊断日志", "配置注释语言", CONFIG_LANGUAGE),
+        // Append only: protocol 19 peers without these fields retain the original 47-value prefix.
+        new Field("LOD 玩家与载具", "同步 LOD 玩家、载具与火车", SERVER_OBJECTS),
+        new Field("LOD 玩家与载具", "对象半径（方块）", SERVER_OBJECT_RADIUS),
+        new Field("LOD 玩家与载具", "每人对象上限", SERVER_OBJECT_LIMIT),
+        new Field("LOD 轨道", "同步 LOD 轨道", SERVER_TRACKS),
+        new Field("LOD 轨道", "轨道半径（方块）", SERVER_TRACK_RADIUS),
+        new Field("LOD 轨道", "每人曲轨连接上限", SERVER_TRACK_LIMIT),
+        new Field("LOD 轨道", "每人直轨区块上限", SERVER_TRACK_CHUNK_LIMIT)
     );
+    /** Legacy clients edit only the prefix; preserve the server's current object/track settings. */
+    public static Snapshot fromWire(List<String> values) {
+        if (values.size() == LEGACY_FIELD_COUNT) {
+            var extended = new ArrayList<>(values);
+            extended.addAll(current().values().subList(LEGACY_FIELD_COUNT, FIELDS.size()));
+            return new Snapshot(extended);
+        }
+        return new Snapshot(values);
+    }
     public record Snapshot(List<String> values) {
         public Snapshot { values = List.copyOf(values); }
         public List<Object> validate() {

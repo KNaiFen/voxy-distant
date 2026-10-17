@@ -1573,13 +1573,17 @@ public final class RemoteServer {
         var self=instance;
         if(self==null || self.stopping)return;
         java.util.function.Consumer<String> reply=error -> {
+            boolean extended = request.save() ? request.values().size() == ServerSettings.FIELDS.size()
+                    : request.values().equals(ServerSettings.OBJECT_SETTINGS_REQUEST);
+            var values = player.hasPermissions(2) ? ServerSettings.current().values() : List.<String>of();
+            if (!extended && !values.isEmpty()) values = values.subList(0, ServerSettings.LEGACY_FIELD_COUNT);
             if(player.connection.isAcceptingMessages())Protocol.send(player,new Protocol.ConfigResult(request.id(),self.configRevision,error.isEmpty(),error,
-                    player.hasPermissions(2)?ServerSettings.current().values():List.of()));
+                    values));
         };
         if(!player.hasPermissions(2)){reply.accept("权限不足：需要 OP 等级 2");return;}
         if(!request.save()){reply.accept("");return;}
         if(request.revision()!=self.configRevision){reply.accept("配置已被其他管理员修改，请重新读取后保存");return;}
-        self.applyConfiguration(new ServerSettings.Snapshot(request.values()),()->player.hasPermissions(2)&&player.connection.isAcceptingMessages(),reply);
+        self.applyConfiguration(ServerSettings.fromWire(request.values()),()->player.hasPermissions(2)&&player.connection.isAcceptingMessages(),reply);
     }
     public static void cacheStats(ServerPlayer player) {
         var self=instance;

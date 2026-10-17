@@ -11,6 +11,26 @@ import java.lang.reflect.*;
 final class SettingsClientCheck {
     static void command(JsonObject request)throws ReflectiveOperationException {
         var mc=Minecraft.getInstance();String action=request.get("command").getAsString();
+        if(action.equals("settings-object-menu")){mc.setScreen(new DistantScreen(null));click("LOD 玩家与载具  ›");return;}
+        if(action.equals("settings-client-toggle")){
+            mc.setScreen(new DistantScreen(null));click(request.get("tracks").getAsBoolean()?"LOD 轨道  ›":"LOD 玩家与载具  ›");var button=(Button)mc.screen.children().getFirst();String wanted=request.get("enabled").getAsBoolean()?"开启":"关闭";if(!button.getMessage().getString().equals(wanted))button.onPress();click("保存");return;
+        }
+        if(action.equals("settings-object-check")){
+            boolean objects=dev.voxydistant.config.DistantConfig.OBJECTS.get(),tracks=dev.voxydistant.config.DistantConfig.TRACKS.get();
+            for(int h:new int[]{240,mc.getWindow().getGuiScaledHeight()}){
+                mc.setScreen(new DistantScreen(null));mc.screen.init(mc,640,h);layout();click("LOD 玩家与载具  ›");var screen=mc.screen;var boxes=screen.children().stream().filter(w->w instanceof EditBox).map(w->(EditBox)w).toList();boxes.getFirst().setValue("1");click("保存");if(mc.screen!=screen)throw new AssertionError("invalid object radius accepted");click("取消");if(dev.voxydistant.config.DistantConfig.OBJECTS.get()!=objects)throw new AssertionError("cancel changed objects");
+                mc.setScreen(new DistantScreen(null));mc.screen.init(mc,640,h);click("LOD 轨道  ›");layout();click("取消");
+            }
+            mc.setScreen(new DistantScreen(null));click("服务端设置  ›");var screen=(ServerConfigScreen)mc.screen;screen.init(mc,640,240);layout();
+            var connection=ServerConfigScreen.class.getDeclaredField("connection");connection.setAccessible(true);var pending=ServerConfigScreen.class.getDeclaredField("pending");pending.setAccessible(true);var id=ServerConfigScreen.class.getDeclaredField("request");id.setAccessible(true);var group=ServerConfigScreen.class.getDeclaredField("group");group.setAccessible(true);group.setInt(screen,8);pending.setBoolean(screen,true);
+            var values=ServerSettings.current().values().subList(0,ServerSettings.LEGACY_FIELD_COUNT);
+            ServerConfigScreen.result((net.minecraft.network.Connection)connection.get(screen),new dev.voxydistant.network.Protocol.ConfigResult(id.getLong(screen),1,true,"",values));
+            if(group.getInt(screen)!=-1||mc.screen.children().stream().filter(w->w instanceof Button b&&b.getMessage().getString().startsWith("LOD ")).count()!=0)throw new AssertionError("legacy pending category was not removed");layout();
+            var draftBefore=java.util.List.copyOf(draft(screen));pending.setBoolean(screen,true);ServerConfigScreen.result((net.minecraft.network.Connection)connection.get(screen),new dev.voxydistant.network.Protocol.ConfigResult(id.getLong(screen),1,false,"expected",ServerSettings.current().values()));if(!draft(screen).equals(draftBefore))throw new AssertionError("failed result changed draft");
+            var loaded=ServerConfigScreen.class.getDeclaredField("loaded");loaded.setAccessible(true);loaded.setBoolean(screen,true);pending.setBoolean(screen,true);ServerConfigScreen.result((net.minecraft.network.Connection)connection.get(screen),new dev.voxydistant.network.Protocol.ConfigResult(id.getLong(screen),1,false,"legacy expected",values));if(!loaded.getBoolean(screen)||!draft(screen).equals(draftBefore))throw new AssertionError("legacy failed result lost loaded draft");
+            var packet=new dev.voxydistant.network.Protocol.ConfigRequest(1,true,1,draft(screen).subList(0,47));var buffer=new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());try{dev.voxydistant.network.Protocol.writeConfigRequest(packet,buffer);buffer.readLong();buffer.readBoolean();buffer.readLong();int count=buffer.readVarInt();if(count!=47)throw new AssertionError("legacy packet field count");for(int i=0;i<count;i++)buffer.readUtf(1024);if(buffer.isReadable())throw new AssertionError("legacy payload trailing");}finally{buffer.release();}
+            screen.onClose();mc.setScreen(null);if(dev.voxydistant.config.DistantConfig.OBJECTS.get()!=objects||dev.voxydistant.config.DistantConfig.TRACKS.get()!=tracks)throw new AssertionError("menu check changed config");return;
+        }
         if(action.equals("settings-open")){
             mc.setScreen(new DistantScreen(null));click("服务端设置  ›");return;
         }
@@ -56,6 +76,7 @@ final class SettingsClientCheck {
         throw new IllegalArgumentException(action);
     }
     @SuppressWarnings("unchecked") private static java.util.List<String> draft(ServerConfigScreen screen)throws ReflectiveOperationException{var f=ServerConfigScreen.class.getDeclaredField("draft");f.setAccessible(true);return (java.util.List<String>)f.get(screen);}
+    private static void layout(){var widgets=Minecraft.getInstance().screen.children().stream().filter(w->w instanceof AbstractWidget).map(w->(AbstractWidget)w).toList();for(int i=0;i<widgets.size();i++)for(int j=i+1;j<widgets.size();j++){var a=widgets.get(i);var b=widgets.get(j);if(a.getX()<b.getX()+b.getWidth()&&b.getX()<a.getX()+a.getWidth()&&a.getY()<b.getY()+b.getHeight()&&b.getY()<a.getY()+a.getHeight())throw new AssertionError("settings widgets overlap");}}
     private static void click(String label){
         var button=Minecraft.getInstance().screen.children().stream().filter(w->w instanceof Button b&&b.getMessage().getString().equals(label)).map(w->(Button)w).findFirst().orElseThrow();
         if(!button.active)throw new IllegalStateException("Button disabled: "+label);button.onPress();
