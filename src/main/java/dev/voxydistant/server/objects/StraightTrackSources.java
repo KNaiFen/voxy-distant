@@ -14,6 +14,7 @@ public final class StraightTrackSources {
     private static final Map<TrackData.ChunkKey, Long> revisions = new HashMap<>();
     private static final SortedMap<UUID, List<TrackData.ChunkKey>> demands = new TreeMap<>();
     private static Set<TrackData.ChunkKey> active = Set.of();
+    private static final ArrayDeque<TrackData.ChunkKey> readOrder = new ArrayDeque<>();
     private static TrackData.ChunkKey pending;
     private static long epoch, generation, invalidations, evicted, rejected;
     private static long revision;
@@ -32,14 +33,24 @@ public final class StraightTrackSources {
             }
             if (!any) break;
         }
-        if (!selected.equals(active)) { capacityBlocked.clear(); active = selected; }
+        if (!selected.equals(active)) {
+            capacityBlocked.clear();
+            readOrder.removeIf(key -> !selected.contains(key));
+            for (var key : selected) if (!active.contains(key)) readOrder.addLast(key);
+            active = selected;
+        }
         unavailable.retainAll(active);
         revisions.keySet().removeIf(key -> !ready.containsKey(key) && !active.contains(key) && !key.equals(pending));
         if (pending != null) return;
-        for (var key : active) {
-            if (ready.containsKey(key) || unavailable.contains(key) || capacityBlocked.contains(key)) continue;
+        // Stable cache admission and fair read attempts are separate: a large disk read may not fit
+        // while a later live snapshot does. Keep our position across ticks and demand changes.
+        int attempts = 0;
+        for (int checked = readOrder.size(); checked > 0 && attempts < 8; checked--) {
+            var key = readOrder.removeFirst();
+            if (ready.containsKey(key) || unavailable.contains(key) || capacityBlocked.contains(key)) { readOrder.addLast(key); continue; }
+            attempts++;
             long requestEpoch = epoch;
-            if (RemoteServer.readTrackChunk(key, result -> {
+            var admission = RemoteServer.readTrackChunk(key, result -> {
                 if (requestEpoch != epoch) return;
                 pending = null;
                 if (!active.contains(key) || result == null) return;
@@ -51,8 +62,10 @@ public final class StraightTrackSources {
                     blocks -= ready.remove(victim).blocks().size(); sizes.remove(victim); evicted++;
                 }
                 ready.put(key, value); sizes.put(key, TrackPackets.straightBytes(value)); blocks += value.blocks().size(); generation++;
-            })) pending = key;
-            return;
+            });
+            if (admission == RemoteServer.TrackReadAdmission.BUSY) { readOrder.addFirst(key); return; }
+            readOrder.addLast(key);
+            if (admission == RemoteServer.TrackReadAdmission.ACCEPTED) { pending = key; return; }
         }
     }
     public static void invalidate(TrackData.ChunkKey key) {
@@ -71,7 +84,7 @@ public final class StraightTrackSources {
     static int bytes(TrackData.ChunkKey key) { return sizes.get(key); }
     static long generation() { return generation; }
     public static void reset() {
-        epoch++; ready.clear(); sizes.clear(); revisions.clear(); unavailable.clear(); capacityBlocked.clear(); demands.clear(); active = Set.of(); pending = null; blocks = 0; generation++;
+        epoch++; ready.clear(); sizes.clear(); revisions.clear(); unavailable.clear(); capacityBlocked.clear(); demands.clear(); active = Set.of(); readOrder.clear(); pending = null; blocks = 0; generation++;
     }
     public static Map<String, Object> diagnostics() {
         return Map.of("chunks", ready.size(), "blocks", blocks, "demand", active.size(), "reading", pending != null,

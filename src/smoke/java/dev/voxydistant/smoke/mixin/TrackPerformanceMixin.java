@@ -27,10 +27,10 @@ public final class TrackPerformanceMixin {
         @Inject(method = "processTrackQuery", at = @At("HEAD")) private void head(CallbackInfo ci) { trackPerf$wall = TrackPerformanceProbe.wallStart(); trackPerf$cpu = TrackPerformanceProbe.cpuStart(trackPerf$wall); }
         @Inject(method = "processTrackQuery", at = @At("RETURN")) private void tail(CallbackInfo ci) { TrackPerformanceProbe.end(2, trackPerf$wall, trackPerf$cpu); }
         @Inject(method = "readTrackChunk", at = @At("HEAD"), cancellable = true)
-        private static void stub(dev.voxydistant.objects.create.TrackData.ChunkKey key, java.util.function.Consumer<dev.voxydistant.server.RemoteServer.TrackRead> done, CallbackInfoReturnable<Boolean> ci) {
+        private static void stub(dev.voxydistant.objects.create.TrackData.ChunkKey key, java.util.function.Consumer<dev.voxydistant.server.RemoteServer.TrackRead> done, CallbackInfoReturnable<dev.voxydistant.server.RemoteServer.TrackReadAdmission> ci) {
             if (!dev.voxydistant.smoke.TrackReadStub.active) return;
             dev.voxydistant.smoke.TrackReadStub.key = key; dev.voxydistant.smoke.TrackReadStub.callback = done; dev.voxydistant.smoke.TrackReadStub.reads++;
-            ci.setReturnValue(true);
+            ci.setReturnValue(dev.voxydistant.server.RemoteServer.TrackReadAdmission.ACCEPTED);
         }
     }
     @Mixin(targets = "dev.voxydistant.server.StraightTrackReader", remap = false)

@@ -7,6 +7,42 @@ import dev.voxydistant.server.objects.StraightTrackSources;
 
 /** Synthetic capacity state machine; no proxy players, region files or generated chunks. */
 public final class TrackSourceStateCheck {
+    public static String admission(net.minecraft.server.level.ServerLevel level) {
+        var memory = dev.voxydistant.config.DistantConfig.SERVER_MEMORY;
+        int previous = memory.get();
+        try {
+            memory.set(32);
+            StraightTrackSources.reset();
+            var disk = new TrackData.ChunkKey(level.dimension().location(), 1_000_000, 1_000_000);
+            var spawn = level.getSharedSpawnPos();
+            var live = new TrackData.ChunkKey(level.dimension().location(), spawn.getX() >> 4, spawn.getZ() >> 4);
+            if (level.getChunkSource().getChunkNow(disk.x(), disk.z()) != null
+                    || level.getChunkSource().getChunkNow(live.x(), live.z()) == null) throw new AssertionError("fixture live/disk boundary");
+            var check = dev.voxydistant.server.RemoteServer.readTrackChunk(disk, ignored -> {});
+            if (check == dev.voxydistant.server.RemoteServer.TrackReadAdmission.BUSY)
+                return "{\"busy\":true}";
+            if (check != dev.voxydistant.server.RemoteServer.TrackReadAdmission.DEFERRED)
+                throw new AssertionError("disk admission at 32MiB: " + check);
+            var before = dev.voxydistant.server.RemoteServer.trackDiagnostics();
+            begin(); demand(List.of(disk, live)); tick();
+            var after = dev.voxydistant.server.RemoteServer.trackDiagnostics();
+            long liveBytes = level.getSectionsCount() * dev.voxydistant.generation.ChunkSnapshot.RESERVED_BYTES;
+            if (!Boolean.TRUE.equals(after.get("reading")) || ((Number)after.get("readBytes")).longValue() != liveBytes
+                    || ((Number)after.get("memoryDeferrals")).longValue() <= ((Number)before.get("memoryDeferrals")).longValue()
+                    || ((Number)after.get("lastDeferredBytes")).longValue() != liveBytes + (32L << 20))
+                throw new AssertionError("disk did not defer before live admission: " + after);
+            if (dev.voxydistant.server.RemoteServer.readTrackChunk(live, ignored -> {}) != dev.voxydistant.server.RemoteServer.TrackReadAdmission.BUSY)
+                throw new AssertionError("read reentered while pending");
+            return new com.google.gson.Gson().toJson(Map.of("before", before, "after", after, "memoryMiB", 32, "liveKey", live, "diskKey", disk));
+        } finally { memory.set(previous); StraightTrackSources.reset(); }
+    }
+    public static String admissionFinished() {
+        var reads = dev.voxydistant.server.RemoteServer.trackDiagnostics();
+        if (Boolean.TRUE.equals(reads.get("reading"))) return "{\"busy\":true}";
+        if (((Number)reads.get("readBytes")).longValue() != 0 || ((Number)StraightTrackSources.diagnostics().get("demand")).intValue() != 0)
+            throw new AssertionError("read reservation or fixture demand remains: " + reads);
+        return new com.google.gson.Gson().toJson(Map.of("reads", reads, "source", StraightTrackSources.diagnostics()));
+    }
     private static void begin() { invoke("begin"); }
     private static void demand(List<TrackData.ChunkKey> keys) { demand(new UUID(0,0), keys); }
     private static void demand(UUID observer, List<TrackData.ChunkKey> keys) { invoke("demand", observer, keys); }

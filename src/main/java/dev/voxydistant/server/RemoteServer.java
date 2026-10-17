@@ -66,8 +66,10 @@ public final class RemoteServer {
     private String world;
     private boolean stopping;
     public record TrackRead( dev.voxydistant.objects.create.TrackData.StraightChunk chunk, boolean available) {}
+    public enum TrackReadAdmission { ACCEPTED, BUSY, DEFERRED }
     private TrackQuery trackQuery;
     private long trackReadBytes, trackReads, trackStale;
+    private long trackMemoryDeferrals, trackLastDeferredBytes;
     private static final class TrackQuery {
         final dev.voxydistant.objects.create.TrackData.ChunkKey key;
         final java.util.function.Consumer<TrackRead> done;
@@ -735,22 +737,25 @@ public final class RemoteServer {
         refreshCursor=missingCursor=null;
     }
     /** Dedicated static-track query: never adds a ticket or enters terrain generation. */
-    public static boolean readTrackChunk(dev.voxydistant.objects.create.TrackData.ChunkKey key, java.util.function.Consumer<TrackRead> done) {
+    public static TrackReadAdmission readTrackChunk(dev.voxydistant.objects.create.TrackData.ChunkKey key, java.util.function.Consumer<TrackRead> done) {
         var self = instance;
         if (self == null || self.stopping || self.reopening || self.configChange != null || self.exclusiveImport()
                 || self.importStorageFailed || self.database == null || self.trackQuery != null
-                || self.workers.getQueue().size() >= DistantConfig.SERVER_QUEUE.get()) return false;
+                || self.workers.getQueue().size() >= DistantConfig.SERVER_QUEUE.get()) return TrackReadAdmission.BUSY;
         var dimension = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, key.dimension());
         var level = self.server.getLevel(dimension);
-        if (level == null) return false;
+        if (level == null) return TrackReadAdmission.DEFERRED;
         var live = level.getChunkSource().getChunkNow(key.x(), key.z());
         // Vanilla storage returns full NBT; the disk reservation estimates its allocation, not a hard read limit.
         long bytes = level.getSectionsCount() * ChunkSnapshot.RESERVED_BYTES + (live == null ? 32L << 20 : 0);
-        if (self.memory + self.cacheReadMemory + bytes > DistantConfig.SERVER_MEMORY.get() * 1048576L) return false;
+        if (self.memory + self.cacheReadMemory + bytes > DistantConfig.SERVER_MEMORY.get() * 1048576L) {
+            self.trackMemoryDeferrals++; self.trackLastDeferredBytes = bytes;
+            return TrackReadAdmission.DEFERRED;
+        }
         long version = dev.voxydistant.server.objects.StraightTrackSources.revision(key);
         self.trackQuery = new TrackQuery(key, version, bytes, live, live == null ? Set.of() : StraightTrackReader.unsupported(live), done);
         self.trackReadBytes += bytes; self.memory += bytes;
-        return true;
+        return TrackReadAdmission.ACCEPTED;
     }
     private void processTrackQuery() {
         var query = this.trackQuery;
@@ -810,7 +815,8 @@ public final class RemoteServer {
     }
     public static Map<String, Object> trackDiagnostics() {
         var self = instance;
-        return self == null ? Map.of() : Map.of("readBytes", self.trackReadBytes, "reading", self.trackQuery != null, "reads", self.trackReads, "stale", self.trackStale);
+        return self == null ? Map.of() : Map.of("readBytes", self.trackReadBytes, "reading", self.trackQuery != null, "reads", self.trackReads, "stale", self.trackStale,
+                "memoryDeferrals", self.trackMemoryDeferrals, "lastDeferredBytes", self.trackLastDeferredBytes);
     }
     private void submitSavedChunk(Work w,ServerLevel level){
         if(w.backgroundReading)return;
