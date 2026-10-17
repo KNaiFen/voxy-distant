@@ -1,0 +1,236 @@
+package dev.voxydistant.client.objects;
+
+import dev.voxydistant.compat.create.CreateTrackModels;
+import dev.voxydistant.config.DistantConfig;
+import dev.voxydistant.objects.ObjectProtocol;
+import dev.voxydistant.objects.TrackPackets;
+import dev.voxydistant.objects.create.TrackData;
+import me.cortex.voxy.client.core.rendering.Viewport;
+import me.cortex.voxy.client.core.rendering.objects.DistantObjectRenderer;
+import me.cortex.voxy.client.core.rendering.objects.ObjectMesh;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.world.level.block.state.BlockState;
+import org.joml.Matrix4f;
+import org.joml.Vector4f;
+import org.lwjgl.system.MemoryUtil;
+import java.util.*;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+
+/** Curves and straight sections share resource lifetime, one worker, upload budget and renderer. */
+final class TrackClient {
+    private static final long LIMIT = 64L << 20, JOB_BYTES = 16L << 20, TEMPLATE_RESERVE = 9L << 20;
+    private static final boolean CREATE = net.minecraftforge.fml.ModList.get().isLoaded("create");
+    private static final Matrix4f IDENTITY = new Matrix4f();
+    private static final Vector4f WHITE = new Vector4f(1);
+    private record SectionKey(TrackData.ChunkKey chunk, int y) {}
+    private static final class Entry {
+        final TrackData.Curve curve;
+        final List<TrackData.Block> blocks;
+        final Set<Object> templateKeys;
+        final BlockPos origin;
+        final List<ObjectMesh> meshes = new ArrayList<>();
+        Future<CreateTrackModels.Built> future;
+        CreateTrackModels.Built built;
+        int uploaded, gpuBytes;
+        long cpuReserved, gpuReserved, history = reserveHistory();
+        boolean ready, near;
+        float radius;
+        String failure;
+        Entry(TrackData.Curve curve) {
+            this.curve = curve; this.blocks = null; this.origin = BlockPos.of(curve.key().first());
+            this.templateKeys = Set.of(curve.material());
+            if (curve.unsupportedCasing()) this.failure = "unsupported-track-casing";
+        }
+        Entry(SectionKey key, List<TrackData.Block> blocks) {
+            this.curve = null; this.blocks = blocks; this.origin = new BlockPos(key.chunk.x() * 16, key.y * 16, key.chunk.z() * 16);
+            var states = new LinkedHashSet<Object>(); for (var block : blocks) states.add(block.state());
+            this.templateKeys = Set.copyOf(states);
+        }
+    }
+    private static final Map<Object, Entry> entries = new LinkedHashMap<>();
+    private static final Map<TrackData.ChunkKey, TrackData.StraightChunk> chunks = new LinkedHashMap<>();
+    private static final Map<Object, CreateTrackModels.Capture> templates = new LinkedHashMap<>();
+    private static final List<Entry> retired = new ArrayList<>(2);
+    private static TrackPackets.Subscription subscription;
+    private static int epoch, visible, vanilla, visibleSections, vanillaSections, uploads;
+    private static boolean templatesDirty;
+    private static long cpuReserved, gpuReserved, history = 1L << 56, buildNanos, captureNanos, uploadNanos;
+    private TrackClient() {}
+    private static long reserveHistory() { history += 256; return history; }
+    static void reset(int next) { close(); epoch = next; }
+    static boolean enabled() { return subscription != null && subscription.enabled(); }
+    static void add(TrackPackets.Added message) {
+        var data = message.curve(); var previous = entries.get(data.key());
+        if (previous != null && previous.curve.version() >= data.version()) return;
+        if (previous != null) release(previous);
+        entries.put(data.key(), new Entry(data)); templatesDirty = true;
+    }
+    static void remove(TrackPackets.Removed message) {
+        var entry = entries.get(message.key());
+        if (entry != null && entry.curve.version() <= message.version()) { entries.remove(message.key()); release(entry); templatesDirty = true; }
+    }
+    static void add(TrackPackets.StraightAdded message) {
+        var data = message.chunk(); var previous = chunks.get(data.key());
+        if (previous != null && previous.version() >= data.version()) return;
+        removeChunk(data.key()); chunks.put(data.key(), data);
+        var sections = new TreeMap<Integer, List<TrackData.Block>>();
+        for (var block : data.blocks()) sections.computeIfAbsent(((block.packedLocal() >>> 8) - 2048) >> 4, ignored -> new ArrayList<>()).add(block);
+        for (var section : sections.entrySet()) {
+            var key = new SectionKey(data.key(), section.getKey()); entries.put(key, new Entry(key, List.copyOf(section.getValue())));
+        }
+        templatesDirty = true;
+    }
+    static void remove(TrackPackets.StraightRemoved message) {
+        var previous = chunks.get(message.key());
+        if (previous != null && previous.version() <= message.version()) removeChunk(message.key());
+    }
+    private static void removeChunk(TrackData.ChunkKey key) {
+        chunks.remove(key);
+        for (var iterator = entries.entrySet().iterator(); iterator.hasNext();) {
+            var item = iterator.next();
+            if (item.getKey() instanceof SectionKey section && section.chunk.equals(key)) { release(item.getValue()); iterator.remove(); }
+        }
+        templatesDirty = true;
+    }
+    static void drainRetired() {
+        for (var iterator = retired.iterator(); iterator.hasNext();) {
+            var entry = iterator.next();
+            if (!entry.future.isDone()) continue;
+            result(entry.future); cpuReserved -= entry.cpuReserved; iterator.remove();
+        }
+    }
+    private static CreateTrackModels.Built result(Future<CreateTrackModels.Built> job) {
+        try { return job.get(); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException("Track build interrupted", e); }
+        catch (ExecutionException e) { throw new IllegalStateException("Track build failed", e.getCause()); }
+    }
+    static void tick(boolean rendering) {
+        drainRetired();
+        if (epoch == 0) return;
+        boolean enabled = CREATE && rendering && DistantConfig.TRACKS.get();
+        var next = new TrackPackets.Subscription(epoch, enabled, DistantConfig.TRACK_RADIUS.get(), DistantConfig.TRACK_LIMIT.get(), DistantConfig.TRACK_CHUNK_LIMIT.get());
+        // Keep metadata until ordered Removed arrives; a quick off/on need not trigger a server resend.
+        if (subscription != null && subscription.enabled() && !enabled) reload();
+        if (!next.equals(subscription)) { ObjectProtocol.CHANNEL.sendToServer(next); subscription = next; }
+        if (!enabled) { visible = vanilla = visibleSections = vanillaSections = 0; return; }
+        if (templatesDirty) {
+            var used = new HashSet<Object>(); for (var entry : entries.values()) used.addAll(entry.templateKeys);
+            templates.keySet().retainAll(used); templatesDirty = false;
+        }
+        int pending = retired.size();
+        for (var entry : entries.values()) {
+            if (entry.future != null && entry.future.isDone()) {
+                entry.built = result(entry.future); entry.future = null;
+                buildNanos = entry.built.nanos(); entry.failure = entry.built.failure(); entry.radius = entry.built.radius();
+                cpuReserved -= entry.cpuReserved - entry.built.bytes(); entry.cpuReserved = entry.built.bytes();
+                gpuReserved -= entry.gpuReserved - entry.built.bytes(); entry.gpuReserved = entry.built.bytes();
+            }
+            if (entry.future != null) pending++;
+        }
+        for (var entry : entries.values()) {
+            if (pending >= 2) break;
+            if (entry.ready || entry.built != null || entry.future != null || entry.failure != null) continue;
+            if (cpuReserved + JOB_BYTES > LIMIT - TEMPLATE_RESERVE || gpuReserved + CreateTrackModels.MAX_BYTES > LIMIT) break;
+            boolean ready = true;
+            for (var key : entry.templateKeys) {
+                var template = templates.get(key);
+                if (template == null || !template.ready()) ready = false;
+                if (template != null && template.failure() != null) entry.failure = template.failure();
+            }
+            if (!ready || entry.failure != null) continue;
+            Future<CreateTrackModels.Built> future;
+            if (entry.curve != null) {
+                var data = entry.curve; var models = templates.get(data.material()).models();
+                future = ObjectJobs.submit(() -> CreateTrackModels.build(data, models));
+            } else {
+                var models = new HashMap<BlockState, float[]>();
+                for (var key : entry.templateKeys) models.put((BlockState)key, templates.get(key).models()[0]);
+                var blocks = entry.blocks; int sectionY = entry.origin.getY() >> 4;
+                future = ObjectJobs.submit(() -> CreateTrackModels.buildStraight(blocks, sectionY, models));
+            }
+            if (future == null) break;
+            entry.future = future; entry.cpuReserved = JOB_BYTES; entry.gpuReserved = CreateTrackModels.MAX_BYTES;
+            cpuReserved += entry.cpuReserved; gpuReserved += entry.gpuReserved; pending++;
+        }
+    }
+    static boolean render(Viewport<?> view, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
+        visible = vanilla = visibleSections = vanillaSections = uploads = 0; captureNanos = uploadNanos = 0;
+        if (!enabled() || entries.isEmpty()) return false;
+        boolean captured = false;
+        if (allowCapture) capture: for (var entry : entries.values()) if (entry.failure == null && !entry.ready) {
+            for (var key : entry.templateKeys) {
+                var template = templates.get(key);
+                if (template == null) {
+                    boolean curve = key instanceof ResourceLocation;
+                    long count = templates.keySet().stream().filter(k -> (k instanceof ResourceLocation) == curve).count();
+                    if (count >= (curve ? 16 : 64)) { entry.failure = "track-material-limit"; break; }
+                    template = curve ? new CreateTrackModels.Capture((ResourceLocation)key) : new CreateTrackModels.Capture((BlockState)key);
+                    templates.put(key, template);
+                }
+                if (!template.ready() && template.failure() == null) {
+                    template.step(); captureNanos = template.lastNanos(); captured = true; break capture;
+                }
+            }
+        }
+        if (allowCapture && !captured) for (var entry : entries.values()) {
+            if (entry.built == null || entry.ready || entry.failure != null) continue;
+            if (entry.uploaded == entry.built.chunks().size()) { entry.ready = true; entry.built = null; continue; }
+            var data = entry.built.chunks().get(entry.uploaded); long start = System.nanoTime();
+            var buffer = MemoryUtil.memAllocFloat(data.length);
+            try { buffer.put(data).flip(); entry.meshes.add(new ObjectMesh(buffer)); }
+            finally { MemoryUtil.memFree(buffer); }
+            int bytes = data.length * Float.BYTES;
+            entry.gpuBytes += bytes; entry.cpuReserved -= bytes; cpuReserved -= bytes;
+            entry.built.chunks().set(entry.uploaded++, null); uploads = bytes; uploadNanos = System.nanoTime() - start; captured = true;
+            if (entry.uploaded == entry.built.chunks().size()) { entry.ready = true; entry.built = null; }
+            break;
+        }
+        var mc = Minecraft.getInstance();
+        int atlas = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
+        for (var entry : entries.values()) {
+            boolean near = entry.curve != null ? CreateTrackModels.near(entry.curve)
+                    : mc.level.hasChunkAt(entry.origin) && mc.levelRenderer.isChunkCompiled(entry.origin);
+            if (near) { entry.near = true; if (entry.curve != null) vanilla++; else vanillaSections++; continue; }
+            if (entry.near) { entry.near = false; entry.history = reserveHistory(); }
+            if (!entry.ready || entry.meshes.isEmpty()) continue;
+            var origin = entry.origin;
+            if (!view.frustum.testSphere((float)(origin.getX() - view.cameraX), (float)(origin.getY() - view.cameraY), (float)(origin.getZ() - view.cameraZ), entry.radius)) continue;
+            int index = 0;
+            for (var mesh : entry.meshes) output.add(new DistantObjectRenderer.Instance(mesh, origin.getX(), origin.getY(), origin.getZ(), IDENTITY, WHITE, atlas, 0, 1, 10000, entry.history + index++));
+            if (entry.curve != null) visible++; else visibleSections++;
+        }
+        return captured;
+    }
+    private static void release(Entry entry) {
+        for (var mesh : entry.meshes) mesh.free(); entry.meshes.clear(); gpuReserved -= entry.gpuReserved;
+        if (entry.future != null) retired.add(entry);
+        else cpuReserved -= entry.cpuReserved;
+    }
+    private static void clear() { for (var entry : entries.values()) release(entry); entries.clear(); chunks.clear(); templates.clear(); templatesDirty = false; }
+    static void close() { clear(); subscription = null; epoch = visible = vanilla = visibleSections = vanillaSections = 0; }
+    static void reload() {
+        for (var item : entries.entrySet()) {
+            var old = item.getValue(); release(old);
+            item.setValue(old.curve != null ? new Entry(old.curve) : new Entry((SectionKey)item.getKey(), old.blocks));
+        }
+        templates.clear(); templatesDirty = false;
+    }
+    static Map<String, Object> diagnostics() {
+        var out = new LinkedHashMap<String, Object>();
+        out.put("trackCurves", entries.values().stream().filter(e -> e.curve != null).count()); out.put("visibleTracks", visible); out.put("vanillaTracks", vanilla);
+        out.put("trackChunks", chunks.size()); out.put("visibleTrackSections", visibleSections); out.put("vanillaTrackSections", vanillaSections);
+        out.put("trackBlocks", chunks.values().stream().mapToInt(c -> c.blocks().size()).sum()); out.put("trackUnsupportedBlocks", chunks.values().stream().mapToInt(TrackData.StraightChunk::unsupported).sum());
+        out.put("trackCpuReserved", cpuReserved); out.put("trackGpuReserved", gpuReserved);
+        out.put("trackMeshBytes", entries.values().stream().mapToInt(e -> e.gpuBytes).sum());
+        out.put("trackReady", entries.values().stream().filter(e -> e.curve != null && e.ready).count());
+        out.put("trackReadySections", entries.values().stream().filter(e -> e.curve == null && e.ready).count());
+        out.put("trackTemplates", templates.size()); out.put("trackTemplateBytes", CREATE ? templates.values().stream().mapToInt(CreateTrackModels.Capture::bytes).sum() : 0);
+        out.put("trackBuildNanos", buildNanos); out.put("trackCaptureNanos", captureNanos); out.put("trackUploadNanos", uploadNanos); out.put("trackUploadBytes", uploads);
+        for (var entry : entries.values()) if (entry.failure != null) { out.put("trackFailure", entry.failure); break; }
+        return out;
+    }
+}

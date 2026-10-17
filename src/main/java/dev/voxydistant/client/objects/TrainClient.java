@@ -60,7 +60,6 @@ final class TrainClient {
     private static final Map<Integer, Train> trains = new LinkedHashMap<>();
     private static final Map<ShapeKey, Resource> resources = new LinkedHashMap<>();
     private static final ArrayList<Resource> retiredDecodes = new ArrayList<>(2);
-    private static ThreadPoolExecutor worker;
     private static final BogeyMeshes[] bogeyMeshes = new BogeyMeshes[2];
     private static int epoch, visible, vanilla, visibleBogeys, unsupportedBogeys, fallbackBogeys;
     private static long reservation, gpuReservation, nextRequestId, historyKey = 1L << 48;
@@ -148,13 +147,6 @@ final class TrainClient {
         if (resource.encoded == null || chunk.offset() != resource.offset || resource.offset + chunk.bytes().length > resource.encoded.length)
             throw new IllegalArgumentException("Train shape fragment is out of order");
         System.arraycopy(chunk.bytes(), 0, resource.encoded, resource.offset, chunk.bytes().length); resource.offset += chunk.bytes().length;
-        if (resource.offset != resource.encoded.length) return;
-        if (worker == null) worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(2), r -> {
-            var thread = new Thread(r, "Voxy Distant objects"); thread.setDaemon(true); thread.setPriority(Thread.MIN_PRIORITY); return thread;
-        });
-        var offer = resource.offer;
-        var payload = new ColumnCodec.Encoded(offer.compressed(), offer.rawBytes(), resource.encoded);
-        resource.decode = worker.submit(() -> new TrainMeshes.ShapeView(TrainShapeCodec.decode(resource.key.key, resource.key.version, payload, offer.blocks(), offer.unsupportedDataBlocks())));
     }
 
     static void tick(boolean enabled) {
@@ -169,6 +161,11 @@ final class TrainClient {
         }
         int pending = retiredDecodes.size();
         for (var resource : resources.values()) {
+            if (resource.decode == null && resource.encoded != null && resource.offset == resource.encoded.length) {
+                var offer = resource.offer;
+                var payload = new ColumnCodec.Encoded(offer.compressed(), offer.rawBytes(), resource.encoded);
+                resource.decode = ObjectJobs.submit(() -> new TrainMeshes.ShapeView(TrainShapeCodec.decode(resource.key.key, resource.key.version, payload, offer.blocks(), offer.unsupportedDataBlocks())));
+            }
             if (resource.decode != null && resource.decode.isDone()) {
                 resource.shape = decoded(resource);
                 resource.decode = null; resource.encoded = null;
@@ -200,11 +197,11 @@ final class TrainClient {
         catch (ExecutionException e) { throw new IllegalStateException("Object decode failed", e.getCause()); }
     }
 
-    static void render(Viewport<?> view, double displayTick, long localTick, List<DistantObjectRenderer.Instance> output) {
+    static boolean render(Viewport<?> view, double displayTick, long localTick, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
         visible = vanilla = visibleBogeys = unsupportedBogeys = fallbackBogeys = 0;
-        if (trains.isEmpty()) return;
+        if (trains.isEmpty()) return false;
         boolean captured = false;
-        for (var resource : resources.values()) if (resource.shape != null && resource.failure == null) {
+        if (allowCapture) for (var resource : resources.values()) if (resource.shape != null && resource.failure == null) {
             if (resource.meshes == null) {
                 if (gpuReservation + TrainMeshes.MAX_BYTES > GPU_LIMIT) continue;
                 resource.gpuReserved = TrainMeshes.MAX_BYTES; gpuReservation += resource.gpuReserved;
@@ -267,7 +264,7 @@ final class TrainClient {
                 if (kind < 0) { unsupportedBogeys++; continue; }
                 if (bogeyMeshes[kind] == null) bogeyMeshes[kind] = new BogeyMeshes(kind == 1);
                 var asset = bogeyMeshes[kind];
-                if (!asset.complete() && asset.failure() == null && !captured) { asset.step(); captured = true; }
+                if (!asset.complete() && asset.failure() == null && allowCapture && !captured) { asset.step(); captured = true; }
                 if (!asset.complete()) continue;
                 if (!bogey.orientationValid()) fallbackBogeys++;
                 var angles = train.bogeyAngles[i].sample(displayTick);
@@ -289,6 +286,7 @@ final class TrainClient {
             }
             if (output.size() != before) visible++;
         }
+        return captured;
     }
     static void reload() {
         for (var resource : resources.values()) {
