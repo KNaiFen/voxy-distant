@@ -9,9 +9,10 @@ import java.util.*;
 public final class StraightTrackSources {
     private static final LinkedHashMap<TrackData.ChunkKey, TrackData.StraightChunk> ready = new LinkedHashMap<>(16, .75f, true);
     private static final Set<TrackData.ChunkKey> unavailable = new HashSet<>();
+    private static final Set<TrackData.ChunkKey> capacityBlocked = new HashSet<>();
     private static final Map<TrackData.ChunkKey, Integer> sizes = new HashMap<>();
     private static final Map<TrackData.ChunkKey, Long> revisions = new HashMap<>();
-    private static final Set<TrackData.ChunkKey> demands = new LinkedHashSet<>();
+    private static final SortedMap<UUID, List<TrackData.ChunkKey>> demands = new TreeMap<>();
     private static Set<TrackData.ChunkKey> active = Set.of();
     private static TrackData.ChunkKey pending;
     private static long epoch, generation, invalidations, evicted, rejected;
@@ -19,13 +20,24 @@ public final class StraightTrackSources {
     private static int blocks;
     private StraightTrackSources() {}
     static void begin() { demands.clear(); }
-    static void demand(Collection<TrackData.ChunkKey> keys) { for (var key : keys) if (demands.size() < 256) demands.add(key); }
+    static void demand(UUID observer, List<TrackData.ChunkKey> keys) { demands.put(observer, keys); }
     static void tick() {
-        active = Set.copyOf(demands); unavailable.retainAll(active);
+        // Stable rank-by-rank admission gives each observer its nearest columns without tick-order churn.
+        var selected = new LinkedHashSet<TrackData.ChunkKey>();
+        for (int rank = 0; rank < 128 && selected.size() < 256; rank++) {
+            boolean any = false;
+            for (var keys : demands.values()) if (rank < keys.size()) {
+                any = true; selected.add(keys.get(rank));
+                if (selected.size() == 256) break;
+            }
+            if (!any) break;
+        }
+        if (!selected.equals(active)) { capacityBlocked.clear(); active = selected; }
+        unavailable.retainAll(active);
         revisions.keySet().removeIf(key -> !ready.containsKey(key) && !active.contains(key) && !key.equals(pending));
         if (pending != null) return;
         for (var key : active) {
-            if (ready.containsKey(key) || unavailable.contains(key)) continue;
+            if (ready.containsKey(key) || unavailable.contains(key) || capacityBlocked.contains(key)) continue;
             long requestEpoch = epoch;
             if (RemoteServer.readTrackChunk(key, result -> {
                 if (requestEpoch != epoch) return;
@@ -35,7 +47,7 @@ public final class StraightTrackSources {
                 var value = result.chunk();
                 while (blocks + value.blocks().size() > 32768 || ready.size() >= 256) {
                     var victim = ready.keySet().stream().filter(candidate -> !active.contains(candidate)).findFirst().orElse(null);
-                    if (victim == null) { rejected++; unavailable.add(key); return; }
+                    if (victim == null) { rejected++; capacityBlocked.add(key); return; }
                     blocks -= ready.remove(victim).blocks().size(); sizes.remove(victim); evicted++;
                 }
                 ready.put(key, value); sizes.put(key, TrackPackets.straightBytes(value)); blocks += value.blocks().size(); generation++;
@@ -45,7 +57,9 @@ public final class StraightTrackSources {
     }
     public static void invalidate(TrackData.ChunkKey key) {
         if (!ready.containsKey(key) && !unavailable.contains(key) && !active.contains(key) && !key.equals(pending)) return;
-        var old = ready.remove(key); if (old != null) blocks -= old.blocks().size();
+        var old = ready.remove(key);
+        if (old != null) { blocks -= old.blocks().size(); capacityBlocked.clear(); }
+        else capacityBlocked.remove(key);
         sizes.remove(key);
         revisions.put(key, ++revision);
         unavailable.remove(key); invalidations++; generation++;
@@ -57,10 +71,10 @@ public final class StraightTrackSources {
     static int bytes(TrackData.ChunkKey key) { return sizes.get(key); }
     static long generation() { return generation; }
     public static void reset() {
-        epoch++; ready.clear(); sizes.clear(); revisions.clear(); unavailable.clear(); demands.clear(); active = Set.of(); pending = null; blocks = 0; generation++;
+        epoch++; ready.clear(); sizes.clear(); revisions.clear(); unavailable.clear(); capacityBlocked.clear(); demands.clear(); active = Set.of(); pending = null; blocks = 0; generation++;
     }
     public static Map<String, Object> diagnostics() {
         return Map.of("chunks", ready.size(), "blocks", blocks, "demand", active.size(), "reading", pending != null,
-                "unavailable", unavailable.size(), "invalidations", invalidations, "evicted", evicted, "rejected", rejected);
+                "unavailable", unavailable.size(), "capacityBlocked", capacityBlocked.size(), "invalidations", invalidations, "evicted", evicted, "rejected", rejected);
     }
 }

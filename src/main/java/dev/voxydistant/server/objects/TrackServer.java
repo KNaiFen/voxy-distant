@@ -61,7 +61,7 @@ final class TrackServer {
             view.lastEnabled = enabled; view.lastRadius = radius; view.lastCapacity = capacity;
             view.lastChunkCapacity = chunkCapacity;
         }
-        StraightTrackSources.demand(view.desiredChunks);
+        StraightTrackSources.demand(player.getUUID(), view.desiredChunks);
         for (var iterator = view.known.entrySet().iterator(); iterator.hasNext();) {
             var item = iterator.next();
             if (view.desiredByKey.containsKey(item.getKey())) continue;
