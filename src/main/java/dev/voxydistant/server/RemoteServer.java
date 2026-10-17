@@ -744,6 +744,7 @@ public final class RemoteServer {
         var level = self.server.getLevel(dimension);
         if (level == null) return false;
         var live = level.getChunkSource().getChunkNow(key.x(), key.z());
+        // Vanilla storage returns full NBT; the disk reservation estimates its allocation, not a hard read limit.
         long bytes = level.getSectionsCount() * ChunkSnapshot.RESERVED_BYTES + (live == null ? 32L << 20 : 0);
         if (self.memory + self.cacheReadMemory + bytes > DistantConfig.SERVER_MEMORY.get() * 1048576L) return false;
         long version = dev.voxydistant.server.objects.StraightTrackSources.revision(key);
@@ -778,22 +779,20 @@ public final class RemoteServer {
                 Set<Integer> savedSupported = Set.of();
                 boolean available = true;
                 if (query.live == null) {
-                    var position = new ChunkPos(key.x, key.z); var directory = regionPath(this.server, level);
-                    var path = directory.resolve("r." + position.getRegionX() + "." + position.getRegionZ() + ".mca");
                     snapshots = List.of();
-                    if (Files.isRegularFile(path)) try (var region = new RegionFile(path, directory, false); var input = region.getChunkDataInputStream(position)) {
-                        if (input != null) {
-                            var tag = RegionNbtImporter.readNbt(input, 32L << 20, true);
-                            snapshots = RegionNbtImporter.read(level.registryAccess(), level.getMinSection(), level.getSectionsCount(), key.x, key.z, tag).orElse(List.of());
-                            savedSupported = StraightTrackReader.supportedSaved(query.key, tag);
-                        }
+                    // Waiting stays on this worker. Vanilla's IO queue includes saves not yet flushed to the region.
+                    var saved = level.getChunkSource().chunkMap.read(new ChunkPos(key.x, key.z)).join();
+                    if (saved.isPresent()) {
+                        var tag = saved.get();
+                        snapshots = RegionNbtImporter.read(level.registryAccess(), level.getMinSection(), level.getSectionsCount(), key.x, key.z, tag).orElse(List.of());
+                        savedSupported = StraightTrackReader.supportedSaved(query.key, tag);
                     }
                     available = !snapshots.isEmpty();
                 }
                 var chunk = available ? StraightTrackReader.read(query.key, query.version, snapshots, query.unsupported, savedSupported, query.live == null) : null;
                 boolean found = available;
                 complete(() -> finishTrackQuery(query, new TrackRead(chunk, found)));
-            } catch (IOException | RuntimeException error) {
+            } catch (RuntimeException error) {
                 complete(() -> { fail(new IllegalStateException("Track chunk read failed", error)); finishTrackQuery(query, new TrackRead(null, false)); });
             }
         });
