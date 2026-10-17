@@ -26,6 +26,8 @@ import java.util.*;
 public final class ObjectClient {
     private static final Object LOCK = new Object();
     private static final ArrayDeque<Object> controls = new ArrayDeque<>();
+    // Static track updates have no player/vehicle ordering dependency. Keep only the latest per key.
+    private static final Map<Object, Object> trackControls = new LinkedHashMap<>();
     private static final Map<Integer, ObjectPackets.Pose> poses = new LinkedHashMap<>();
     private static final Set<Integer> wireHandles = new HashSet<>();
     private static final Map<Integer, ObjectPackets.VehicleKind> wireVehicles = new HashMap<>();
@@ -34,7 +36,7 @@ public final class ObjectClient {
     private static final Map<TrackData.CurveKey, Long> wireTracks = new HashMap<>();
     private record TrackChunkWire(long version, int blocks) {}
     private static final Map<TrackData.ChunkKey, TrackChunkWire> wireTrackChunks = new HashMap<>();
-    private static int wireTrackBlocks, trackInboxBlocks;
+    private static int wireTrackBlocks;
     private static Connection wireConnection;
     private static volatile Connection connection;
     private static volatile int wireEpoch;
@@ -123,11 +125,11 @@ public final class ObjectClient {
         synchronized (LOCK) {
             if (!source.isConnected() || connection != null && source != connection && connection.isConnected()) return;
             if (source != wireConnection) {
-                controls.clear(); poses.clear(); trainPoses.clear(); wireHandles.clear(); wireVehicles.clear(); wireTrains.clear(); wireTracks.clear(); wireTrackChunks.clear(); wireTrackBlocks = trackInboxBlocks = 0; wireEpoch = 0; wireConnection = source;
+                clearWire(); wireEpoch = 0; wireConnection = source;
             }
             if (message instanceof ObjectPackets.Reset reset) {
                 if (reset.epoch() <= wireEpoch) return;
-                controls.clear(); poses.clear(); trainPoses.clear(); wireHandles.clear(); wireVehicles.clear(); wireTrains.clear(); wireTracks.clear(); wireTrackChunks.clear(); wireTrackBlocks = trackInboxBlocks = 0;
+                clearWire();
                 wireEpoch = reset.epoch(); wireCapacity = reset.capacity(); controls.add(reset);
             } else if (message instanceof ObjectPackets.PlayerAdded add) {
                 if (add.epoch() != wireEpoch) return;
@@ -177,30 +179,30 @@ public final class ObjectClient {
                 if (previous != null && previous >= add.curve().version()) return;
                 wireTracks.put(add.curve().key(), add.curve().version());
                 if (wireTracks.size() > 1024) throw new IllegalArgumentException("Track subscription exceeds capacity");
-                controls.add(add);
+                trackControls.put(add.curve().key(), add);
             } else if (message instanceof TrackPackets.Removed remove) {
                 if (remove.epoch() != wireEpoch) return;
                 Long previous = wireTracks.get(remove.key());
-                if (previous != null && previous <= remove.version()) wireTracks.remove(remove.key());
-                controls.add(remove);
+                if (previous != null && previous > remove.version()) return;
+                wireTracks.remove(remove.key()); trackControls.put(remove.key(), remove);
             } else if (message instanceof TrackPackets.StraightAdded add) {
                 if (add.epoch() != wireEpoch) return;
                 var previous = wireTrackChunks.get(add.chunk().key());
                 if (previous != null && previous.version() >= add.chunk().version()) return;
                 int blocks = add.chunk().blocks().size();
                 wireTrackBlocks += blocks - (previous == null ? 0 : previous.blocks());
-                trackInboxBlocks += blocks;
                 wireTrackChunks.put(add.chunk().key(), new TrackChunkWire(add.chunk().version(), blocks));
-                if (wireTrackChunks.size() > 128 || wireTrackBlocks > 32768 || trackInboxBlocks > 65536)
+                if (wireTrackChunks.size() > 128 || wireTrackBlocks > 32768)
                     throw new IllegalArgumentException("Straight track inbox exceeds capacity");
-                controls.add(add);
+                trackControls.put(add.chunk().key(), add);
             } else if (message instanceof TrackPackets.StraightRemoved remove) {
                 if (remove.epoch() != wireEpoch) return;
                 var previous = wireTrackChunks.get(remove.key());
-                if (previous != null && previous.version() <= remove.version()) {
+                if (previous != null && previous.version() > remove.version()) return;
+                if (previous != null) {
                     wireTrackChunks.remove(remove.key()); wireTrackBlocks -= previous.blocks();
                 }
-                controls.add(remove);
+                trackControls.put(remove.key(), remove);
             } else if (message instanceof ObjectPackets.Appearance appearance) {
                 if (appearance.epoch() != wireEpoch || !wireHandles.contains(appearance.handle())) return;
                 if (wireVehicles.containsKey(appearance.handle()) || wireTrains.containsKey(appearance.handle()))
@@ -217,7 +219,14 @@ public final class ObjectClient {
                 }
             }
             if (controls.size() > 1024) throw new IllegalArgumentException("Object control inbox overflow");
+            if (trackControls.size() > 2048) throw new IllegalArgumentException("Track control inbox overflow");
         }
+    }
+
+    /** Called under LOCK when the connection or epoch changes. */
+    private static void clearWire() {
+        controls.clear(); trackControls.clear(); poses.clear(); trainPoses.clear(); wireHandles.clear();
+        wireVehicles.clear(); wireTrains.clear(); wireTracks.clear(); wireTrackChunks.clear(); wireTrackBlocks = 0;
     }
 
     public static void tick() {
@@ -233,7 +242,7 @@ public final class ObjectClient {
             level = mc.level;
         }
         if (active == null) {
-            synchronized (LOCK) { if (wireConnection != null && !wireConnection.isConnected()) { controls.clear(); poses.clear(); trainPoses.clear(); wireHandles.clear(); wireVehicles.clear(); wireTrains.clear(); wireTracks.clear(); wireTrackChunks.clear(); wireTrackBlocks = trackInboxBlocks = 0; wireConnection = null; wireEpoch = 0; } }
+            synchronized (LOCK) { if (wireConnection != null && !wireConnection.isConnected()) { clearWire(); wireConnection = null; wireEpoch = 0; } }
             return;
         }
         if (mc.level == null) return;
@@ -244,16 +253,26 @@ public final class ObjectClient {
         var trainLatest = new ArrayList<TrainPackets.PoseItem>();
         synchronized (LOCK) {
             if (wireConnection == active) {
-                int straightUpdates = 0;
+                boolean sceneReady = epoch == wireEpoch && mc.level.dimension().location().toString().equals(dimension);
                 for (int n = 0; n < 64 && !controls.isEmpty(); n++) {
                     if (controls.peekFirst() instanceof ObjectPackets.Reset reset
                             && !reset.dimension().equals(mc.level.dimension().location().toString())) break;
-                    if (controls.peekFirst() instanceof TrackPackets.StraightAdded && straightUpdates == 1) break;
                     Object message = controls.removeFirst();
-                    if (message instanceof TrackPackets.StraightAdded add) { trackInboxBlocks -= add.chunk().blocks().size(); straightUpdates++; }
+                    if (message instanceof ObjectPackets.Reset) sceneReady = true;
                     ready.add(message);
                 }
                 if (controls.isEmpty()) { latest.addAll(poses.values()); poses.clear(); trainLatest.addAll(trainPoses.values()); trainPoses.clear(); }
+                if (sceneReady) {
+                    int count = 0, straightUpdates = 0;
+                    for (var iterator = trackControls.values().iterator(); iterator.hasNext() && count < 64;) {
+                        Object message = iterator.next();
+                        if (message instanceof TrackPackets.StraightAdded) {
+                            if (straightUpdates == 1) continue;
+                            straightUpdates++;
+                        }
+                        ready.add(message); iterator.remove(); count++;
+                    }
+                }
             }
         }
         for (Object message : ready) {

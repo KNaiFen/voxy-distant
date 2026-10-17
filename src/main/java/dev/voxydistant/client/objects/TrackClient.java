@@ -56,7 +56,7 @@ final class TrackClient {
     private static final Map<Object, CreateTrackModels.Capture> templates = new LinkedHashMap<>();
     private static final List<Entry> retired = new ArrayList<>(2);
     private static TrackPackets.Subscription subscription;
-    private static int epoch, visible, vanilla, visibleSections, vanillaSections, visibleCoarse, uploads;
+    private static int epoch, visible, vanilla, visibleSections, vanillaSections, visibleCoarse, uploads, waitingTemplates;
     private static boolean templatesDirty;
     private static long cpuReserved, gpuReserved, history = 1L << 56, buildNanos, captureNanos, uploadNanos;
     private TrackClient() {}
@@ -136,7 +136,7 @@ final class TrackClient {
             if (pending >= 2) break;
             if (entry.ready || entry.built != null || entry.future != null || entry.failure != null) continue;
             int gpuBytes = entry.curve != null ? CreateTrackModels.MAX_CURVE_BYTES : CreateTrackModels.MAX_BYTES;
-            if (cpuReserved + JOB_BYTES > LIMIT - TEMPLATE_RESERVE || gpuReserved + gpuBytes > LIMIT) break;
+            if (cpuReserved + JOB_BYTES > LIMIT - TEMPLATE_RESERVE || gpuReserved + gpuBytes > LIMIT) continue;
             boolean ready = true;
             for (var key : entry.templateKeys) {
                 var template = templates.get(key);
@@ -160,7 +160,7 @@ final class TrackClient {
         }
     }
     static boolean render(Viewport<?> view, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
-        visible = vanilla = visibleSections = vanillaSections = visibleCoarse = uploads = 0; captureNanos = uploadNanos = 0;
+        visible = vanilla = visibleSections = vanillaSections = visibleCoarse = uploads = waitingTemplates = 0; captureNanos = uploadNanos = 0;
         if (!enabled() || entries.isEmpty()) return false;
         boolean captured = false;
         if (allowCapture) capture: for (var entry : entries.values()) if (entry.failure == null && !entry.ready) {
@@ -169,7 +169,8 @@ final class TrackClient {
                 if (template == null) {
                     boolean curve = key instanceof ResourceLocation;
                     long count = templates.keySet().stream().filter(k -> (k instanceof ResourceLocation) == curve).count();
-                    if (count >= (curve ? 16 : 64)) { entry.failure = "track-material-limit"; break; }
+                    // Capacity is temporary: removed entries can release template slots next tick.
+                    if (count >= (curve ? 16 : 64)) { waitingTemplates++; break; }
                     template = curve ? new CreateTrackModels.Capture((ResourceLocation)key) : new CreateTrackModels.Capture((BlockState)key);
                     templates.put(key, template);
                 }
@@ -238,6 +239,7 @@ final class TrackClient {
         out.put("trackReadySections", entries.values().stream().filter(e -> e.curve == null && e.ready).count());
         out.put("visibleCoarseTracks", visibleCoarse); out.put("trackCoarseBytes", entries.values().stream().mapToInt(e -> e.coarseBytes).sum());
         out.put("trackTemplates", templates.size()); out.put("trackTemplateBytes", CREATE ? templates.values().stream().mapToInt(CreateTrackModels.Capture::bytes).sum() : 0);
+        out.put("trackWaitingTemplates", waitingTemplates);
         out.put("trackMaxCaptureItemNanos", CREATE ? templates.values().stream().mapToLong(CreateTrackModels.Capture::maxItemNanos).max().orElse(0) : 0);
         out.put("trackBuildNanos", buildNanos); out.put("trackCaptureNanos", captureNanos); out.put("trackUploadNanos", uploadNanos); out.put("trackUploadBytes", uploads);
         for (var entry : entries.values()) if (entry.failure != null) { out.put("trackFailure", entry.failure); break; }
