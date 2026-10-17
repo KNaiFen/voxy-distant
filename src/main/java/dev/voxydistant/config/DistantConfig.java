@@ -28,7 +28,7 @@ public final class DistantConfig {
     public static final ForgeConfigSpec.BooleanValue RECEIVE, SERVER_ENABLED, SERVER_GENERATE, AUTO_THROTTLE;
     public static final ForgeConfigSpec.BooleanValue OBJECTS, SERVER_OBJECTS;
     public static final ForgeConfigSpec.IntValue OBJECT_RADIUS, OBJECT_LIMIT, SERVER_OBJECT_RADIUS, SERVER_OBJECT_LIMIT;
-    public static final ForgeConfigSpec.BooleanValue TRACKS, SERVER_TRACKS;
+    public static final ForgeConfigSpec.BooleanValue TRACKS, SERVER_TRACKS, TRACK_SIMPLIFY;
     public static final ForgeConfigSpec.IntValue TRACK_RADIUS, TRACK_LIMIT, SERVER_TRACK_RADIUS, SERVER_TRACK_LIMIT;
     public static final ForgeConfigSpec.IntValue TRACK_CHUNK_LIMIT, SERVER_TRACK_CHUNK_LIMIT;
     public static final ForgeConfigSpec.IntValue RECEIVE_RADIUS, DOWNLOAD_KBPS, RECEIVE_MIB, INDEX_MIB, REQUEST_WINDOW,
@@ -64,6 +64,7 @@ public final class DistantConfig {
         b.pop();
         b.push("tracks");
         TRACKS = b.comment("显示支持的Create远景轨道，独立于玩家与火车开关。").define("enabled", true);
+        TRACK_SIMPLIFY = b.comment("按屏幕大小简化远处曲轨分段；关闭时保留完整曲轨模型。").define("simplifyCurves", true);
         TRACK_RADIUS = b.comment("远景轨道订阅半径，单位为方块。").defineInRange("radius", 2048, 64, 8192);
         TRACK_LIMIT = b.comment("最多订阅的曲轨连接数；两端只计一次。").defineInRange("maximumCurves", 256, 1, 1024);
         TRACK_CHUNK_LIMIT = b.comment("最多订阅的真实直轨区块数。").defineInRange("maximumChunks", 128, 1, 128);

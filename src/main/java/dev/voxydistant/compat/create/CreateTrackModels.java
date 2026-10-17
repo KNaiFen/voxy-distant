@@ -4,6 +4,8 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.simibubi.create.AllPartialModels;
 import com.simibubi.create.content.trains.track.BezierConnection;
 import com.simibubi.create.content.trains.track.TrackMaterial;
+import com.simibubi.create.content.trains.track.TrackRenderer;
+import dev.engine_room.flywheel.lib.transform.TransformStack;
 import dev.voxydistant.objects.create.TrackData;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import net.createmod.catnip.data.Couple;
@@ -30,6 +32,7 @@ import java.util.Map;
 /** Optional Create client adapter. Models stay on their owner; a worker sees only captured vertices. */
 public final class CreateTrackModels {
     public static final int MAX_BYTES = 8 << 20, CHUNK_FLOATS = 682 * 48;
+    public static final int MAX_CURVE_BYTES = 9 << 20;
     private static final Direction[] FACES = {Direction.DOWN, Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST, null};
     private static final int[] TRIANGLE = {0, 1, 2, 0, 2, 3};
     private CreateTrackModels() {}
@@ -119,7 +122,7 @@ public final class CreateTrackModels {
         public long maxItemNanos() { return this.maxItemNanos; }
     }
 
-    public record Built(List<float[]> chunks, int bytes, float radius, long nanos, String failure) {}
+    public record Built(List<float[]> chunks, int bytes, float radius, long nanos, String failure, int detailChunks, int coarseBytes) {}
     /** A section contains only real state snapshots; model evaluation has already finished on its owner. */
     public static Built buildStraight(List<TrackData.Block> blocks, int sectionY, Map<BlockState, float[]> templates) {
         long start = System.nanoTime();
@@ -129,10 +132,10 @@ public final class CreateTrackModels {
             int position = block.packedLocal();
             pose.setIdentity();
             pose.translate(position & 15, (position >>> 8) - 2048 - sectionY * 16, (position >>> 4) & 15);
-            if (!output.append(templates.get(block.state()), pose.last())) return new Built(List.of(), 0, 0, System.nanoTime() - start, "track-mesh-budget");
+            if (!output.append(templates.get(block.state()), pose.last())) return new Built(List.of(), 0, 0, System.nanoTime() - start, "track-mesh-budget", 0, 0);
         }
         output.flush();
-        return new Built(output.chunks, output.bytes, (float)Math.sqrt(output.radiusSquared), System.nanoTime() - start, null);
+        return new Built(output.chunks, output.bytes, (float)Math.sqrt(output.radiusSquared), System.nanoTime() - start, null, output.chunks.size(), 0);
     }
     /** Worker only: own Bezier instance and immutable template arrays, no world/model-manager/GL calls. */
     public static Built build(TrackData.Curve c, float[][] templates) {
@@ -147,7 +150,7 @@ public final class CreateTrackModels {
                 Couple.create(primary ? c.normal1() : c.normal2(), primary ? c.normal2() : c.normal1()),
                 true, c.girder(), TrackMaterial.ALL.get(c.material()));
         if (c.hasSmoothing()) curve.smoothing = Couple.create(primary ? c.smoothing1() : c.smoothing2(), primary ? c.smoothing2() : c.smoothing1());
-        if (!supportedLength(curve)) return new Built(List.of(), 0, 0, System.nanoTime() - start, "track-curve-length");
+        if (!supportedLength(curve)) return new Built(List.of(), 0, 0, System.nanoTime() - start, "track-curve-length", 0, 0);
         var segments = curve.getBakedSegments();
         var girders = c.girder() ? curve.getBakedGirders() : null;
         var offset = first.subtract(BlockPos.of(c.key().first()));
@@ -155,15 +158,91 @@ public final class CreateTrackModels {
         for (int i = 1; i < segments.length; i++) {
             if (!output.append(templates[0], segments.tieTransform[i])
                     || !output.append(templates[1], segments.railTransforms[i].getFirst())
-                    || !output.append(templates[2], segments.railTransforms[i].getSecond())) return new Built(List.of(), 0, 0, System.nanoTime() - start, "track-mesh-budget");
+                    || !output.append(templates[2], segments.railTransforms[i].getSecond())) return new Built(List.of(), 0, 0, System.nanoTime() - start, "track-mesh-budget", 0, 0);
             if (girders != null) for (boolean side : new boolean[]{true, false}) {
                 if (!output.append(templates[3], girders.beams[i].get(side))
                         || !output.append(templates[4], girders.beamCaps[i].getFirst().get(side))
-                        || !output.append(templates[5], girders.beamCaps[i].getSecond().get(side))) return new Built(List.of(), 0, 0, System.nanoTime() - start, "track-mesh-budget");
+                        || !output.append(templates[5], girders.beamCaps[i].getSecond().get(side))) return new Built(List.of(), 0, 0, System.nanoTime() - start, "track-mesh-budget", 0, 0);
             }
         }
         output.flush();
-        return new Built(output.chunks, output.bytes, (float)Math.sqrt(output.radiusSquared), System.nanoTime() - start, null);
+        int detailChunks = output.chunks.size(), coarseBytes = 0;
+        var coarse = coarse(curve, templates, segments, girders, new Vector3f(offset.getX(), offset.getY(), offset.getZ()));
+        if (coarse != null && coarse.bytes <= output.bytes / 2) {
+            coarseBytes = coarse.bytes; output.chunks.addAll(coarse.chunks); output.bytes += coarse.bytes;
+            output.radiusSquared = Math.max(output.radiusSquared, coarse.radiusSquared);
+        }
+        return new Built(output.chunks, output.bytes, (float)Math.sqrt(output.radiusSquared), System.nanoTime() - start, null, detailChunks, coarseBytes);
+    }
+    private record Sample(Vec3 position, Vec3 normal, Vec3 derivative) {
+        Vec3 rail(boolean side) { return position.add(normal.scale(side ? .9649999737739563 : -.9649999737739563)); }
+        Vec3 cap(boolean top, boolean side) {
+            var up = derivative.normalize().cross(normal);
+            return position.add(normal.scale(side ? 1 : -1)).add(up.scale(top ? -.5 : -1.125));
+        }
+    }
+    private static Builder coarse(BezierConnection curve, float[][] templates, BezierConnection.SegmentAngles segments,
+                                  BezierConnection.GirderAngles girders, Vector3f offset) {
+        var samples = new ArrayList<Sample>(segments.length);
+        for (var point : curve) samples.add(new Sample(point.position, point.normal, point.derivative));
+        var output = new Builder(offset, 1 << 20);
+        int last = samples.size() - 1;
+        for (int a = 0; a < last;) {
+            int b = Math.min(a + 4, last);
+            if (!fits(samples, a, b, girders != null)) {
+                b = Math.min(a + 2, last);
+                if (!fits(samples, a, b, girders != null)) b = a + 1;
+            }
+            if (!output.append(templates[0], segments.tieTransform[a + 1])) return null;
+            var current = samples.get(b); var previous = samples.get(a);
+            var before = samples.get(b - 1);
+            for (boolean side : new boolean[]{true, false}) {
+                var rail = b == a + 1 ? segments.railTransforms[b].get(side)
+                        : transform(previous.rail(side), current.rail(side), current.normal, -.12890625f,
+                        b == last ? 2.2f : 2.1f, before.rail(side).distanceTo(current.rail(side)));
+                if (!output.append(templates[side ? 1 : 2], rail)) return null;
+                if (girders == null) continue;
+                float y = .125f + (b % 2 == 0 ? 1 : -1) / 2048f - .0009765625f;
+                var beam = b == a + 1 ? girders.beams[b].get(side)
+                        : transform(previous.cap(true, side).add(previous.cap(false, side)).scale(.5),
+                        current.cap(true, side).add(current.cap(false, side)).scale(.5), current.normal, y, b == last ? 2.3f : 2.2f,
+                        before.cap(true, side).add(before.cap(false, side)).scale(.5).distanceTo(current.cap(true, side).add(current.cap(false, side)).scale(.5)));
+                if (!output.append(templates[3], beam)) return null;
+                for (boolean top : new boolean[]{true, false}) {
+                    var cap = b == a + 1 ? girders.beamCaps[b].get(top).get(side)
+                            : transform(previous.cap(top, side), current.cap(top, side), current.normal, y,
+                            b == last ? 2.3f : 2.2f, before.cap(top, side).distanceTo(current.cap(top, side)));
+                    if (!output.append(templates[top ? 4 : 5], cap)) return null;
+                }
+            }
+            a = b;
+        }
+        output.flush();
+        return output;
+    }
+    private static PoseStack.Pose transform(Vec3 from, Vec3 to, Vec3 normal, float y, float factor, double lastFineLength) {
+        var difference = to.subtract(from); var angles = TrackRenderer.getModelAngles(normal, difference); var pose = new PoseStack();
+        TransformStack.of(pose).translate(from).rotateY((float)angles.y).rotateX((float)angles.x).rotateZ((float)angles.z)
+                // Each real partial spans z=0..0.5. Preserve the final fine segment's absolute overlap.
+                .translate(0, y, -.03125f).scale(1, 1, (float)(2 * difference.length() + (factor - 2) * lastFineLength));
+        return pose.last();
+    }
+    /** Discrete bound at every original half-block sample, not a continuous Bezier error guarantee. */
+    private static boolean fits(List<Sample> samples, int a, int b, boolean girder) {
+        for (boolean side : new boolean[]{true, false}) {
+            Vec3 from = samples.get(a).rail(side), to = samples.get(b).rail(side);
+            for (int i = a + 1; i < b; i++) if (chordDistance(samples.get(i).rail(side), from, to) > 1.0 / 1024) return false;
+            if (girder) for (boolean top : new boolean[]{true, false}) {
+                from = samples.get(a).cap(top, side); to = samples.get(b).cap(top, side);
+                for (int i = a + 1; i < b; i++) if (chordDistance(samples.get(i).cap(top, side), from, to) > 1.0 / 1024) return false;
+            }
+        }
+        return true;
+    }
+    private static double chordDistance(Vec3 point, Vec3 from, Vec3 to) {
+        var difference = to.subtract(from); double length = difference.lengthSqr();
+        double t = length == 0 ? 0 : Mth.clamp(point.subtract(from).dot(difference) / length, 0, 1);
+        return point.distanceToSqr(from.add(difference.scale(t)));
     }
     /** Mirrors Create 6.0.8 Runtime before it allocates its length-dependent LUT and baked matrices. */
     private static boolean supportedLength(BezierConnection c) {
@@ -203,11 +282,13 @@ public final class CreateTrackModels {
         final FloatArrayList current = new FloatArrayList(CHUNK_FLOATS);
         final Vector3f position = new Vector3f(), normal = new Vector3f();
         final Vector3f offset;
+        final int limit;
         int bytes;
         float radiusSquared;
-        Builder(Vector3f offset) { this.offset = offset; }
+        Builder(Vector3f offset) { this(offset, MAX_BYTES); }
+        Builder(Vector3f offset, int limit) { this.offset = offset; this.limit = limit; }
         boolean append(float[] vertices, PoseStack.Pose transform) {
-            if ((long)this.bytes + (this.current.size() + vertices.length) * Float.BYTES > MAX_BYTES) return false;
+            if ((long)this.bytes + (this.current.size() + vertices.length) * Float.BYTES > this.limit) return false;
             for (int offset = 0; offset < vertices.length; offset += 8) {
                 transform.pose().transformPosition(vertices[offset], vertices[offset + 1], vertices[offset + 2], this.position);
                 this.position.add(this.offset);

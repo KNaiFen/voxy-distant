@@ -35,9 +35,9 @@ final class TrackClient {
         final List<ObjectMesh> meshes = new ArrayList<>();
         Future<CreateTrackModels.Built> future;
         CreateTrackModels.Built built;
-        int uploaded, gpuBytes;
+        int uploaded, gpuBytes, detailChunks, coarseBytes;
         long cpuReserved, gpuReserved, history = reserveHistory();
-        boolean ready, near;
+        boolean ready, near, coarse;
         float radius;
         String failure;
         Entry(TrackData.Curve curve) {
@@ -56,7 +56,7 @@ final class TrackClient {
     private static final Map<Object, CreateTrackModels.Capture> templates = new LinkedHashMap<>();
     private static final List<Entry> retired = new ArrayList<>(2);
     private static TrackPackets.Subscription subscription;
-    private static int epoch, visible, vanilla, visibleSections, vanillaSections, uploads;
+    private static int epoch, visible, vanilla, visibleSections, vanillaSections, visibleCoarse, uploads;
     private static boolean templatesDirty;
     private static long cpuReserved, gpuReserved, history = 1L << 56, buildNanos, captureNanos, uploadNanos;
     private TrackClient() {}
@@ -126,6 +126,7 @@ final class TrackClient {
             if (entry.future != null && entry.future.isDone()) {
                 entry.built = result(entry.future); entry.future = null;
                 buildNanos = entry.built.nanos(); entry.failure = entry.built.failure(); entry.radius = entry.built.radius();
+                entry.detailChunks = entry.built.detailChunks(); entry.coarseBytes = entry.built.coarseBytes();
                 cpuReserved -= entry.cpuReserved - entry.built.bytes(); entry.cpuReserved = entry.built.bytes();
                 gpuReserved -= entry.gpuReserved - entry.built.bytes(); entry.gpuReserved = entry.built.bytes();
             }
@@ -134,7 +135,8 @@ final class TrackClient {
         for (var entry : entries.values()) {
             if (pending >= 2) break;
             if (entry.ready || entry.built != null || entry.future != null || entry.failure != null) continue;
-            if (cpuReserved + JOB_BYTES > LIMIT - TEMPLATE_RESERVE || gpuReserved + CreateTrackModels.MAX_BYTES > LIMIT) break;
+            int gpuBytes = entry.curve != null ? CreateTrackModels.MAX_CURVE_BYTES : CreateTrackModels.MAX_BYTES;
+            if (cpuReserved + JOB_BYTES > LIMIT - TEMPLATE_RESERVE || gpuReserved + gpuBytes > LIMIT) break;
             boolean ready = true;
             for (var key : entry.templateKeys) {
                 var template = templates.get(key);
@@ -153,12 +155,12 @@ final class TrackClient {
                 future = ObjectJobs.submit(() -> CreateTrackModels.buildStraight(blocks, sectionY, models));
             }
             if (future == null) break;
-            entry.future = future; entry.cpuReserved = JOB_BYTES; entry.gpuReserved = CreateTrackModels.MAX_BYTES;
+            entry.future = future; entry.cpuReserved = JOB_BYTES; entry.gpuReserved = gpuBytes;
             cpuReserved += entry.cpuReserved; gpuReserved += entry.gpuReserved; pending++;
         }
     }
     static boolean render(Viewport<?> view, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
-        visible = vanilla = visibleSections = vanillaSections = uploads = 0; captureNanos = uploadNanos = 0;
+        visible = vanilla = visibleSections = vanillaSections = visibleCoarse = uploads = 0; captureNanos = uploadNanos = 0;
         if (!enabled() || entries.isEmpty()) return false;
         boolean captured = false;
         if (allowCapture) capture: for (var entry : entries.values()) if (entry.failure == null && !entry.ready) {
@@ -198,9 +200,15 @@ final class TrackClient {
             if (entry.near) { entry.near = false; entry.history = reserveHistory(); }
             if (!entry.ready || entry.meshes.isEmpty()) continue;
             var origin = entry.origin;
-            if (!view.frustum.testSphere((float)(origin.getX() - view.cameraX), (float)(origin.getY() - view.cameraY), (float)(origin.getZ() - view.cameraZ), entry.radius)) continue;
-            int index = 0;
-            for (var mesh : entry.meshes) output.add(new DistantObjectRenderer.Instance(mesh, origin.getX(), origin.getY(), origin.getZ(), IDENTITY, WHITE, atlas, 0, 1, 10000, entry.history + index++));
+            float dx = (float)(origin.getX() - view.cameraX), dy = (float)(origin.getY() - view.cameraY), dz = (float)(origin.getZ() - view.cameraZ);
+            if (!view.frustum.testSphere(dx, dy, dz, entry.radius)) continue;
+            // Nearest sphere depth bounds the projected size, including off-centre and long curves.
+            double depth = -(view.modelView.m02() * dx + view.modelView.m12() * dy + view.modelView.m22() * dz + view.modelView.m32());
+            double pixelsPerBlock = .5 * view.height * Math.abs(view.projection.m11()) / Math.max(1, depth - entry.radius);
+            entry.coarse = DistantConfig.TRACK_SIMPLIFY.get() && entry.coarseBytes > 0 && pixelsPerBlock < (entry.coarse ? 1.2 : 1.0);
+            int first = entry.coarse ? entry.detailChunks : 0, end = entry.coarse ? entry.meshes.size() : entry.detailChunks;
+            for (int index = first; index < end; index++) output.add(new DistantObjectRenderer.Instance(entry.meshes.get(index), origin.getX(), origin.getY(), origin.getZ(), IDENTITY, WHITE, atlas, 0, 1, 10000, entry.history + index));
+            if (entry.coarse) visibleCoarse++;
             if (entry.curve != null) visible++; else visibleSections++;
         }
         return captured;
@@ -228,7 +236,9 @@ final class TrackClient {
         out.put("trackMeshBytes", entries.values().stream().mapToInt(e -> e.gpuBytes).sum());
         out.put("trackReady", entries.values().stream().filter(e -> e.curve != null && e.ready).count());
         out.put("trackReadySections", entries.values().stream().filter(e -> e.curve == null && e.ready).count());
+        out.put("visibleCoarseTracks", visibleCoarse); out.put("trackCoarseBytes", entries.values().stream().mapToInt(e -> e.coarseBytes).sum());
         out.put("trackTemplates", templates.size()); out.put("trackTemplateBytes", CREATE ? templates.values().stream().mapToInt(CreateTrackModels.Capture::bytes).sum() : 0);
+        out.put("trackMaxCaptureItemNanos", CREATE ? templates.values().stream().mapToLong(CreateTrackModels.Capture::maxItemNanos).max().orElse(0) : 0);
         out.put("trackBuildNanos", buildNanos); out.put("trackCaptureNanos", captureNanos); out.put("trackUploadNanos", uploadNanos); out.put("trackUploadBytes", uploads);
         for (var entry : entries.values()) if (entry.failure != null) { out.put("trackFailure", entry.failure); break; }
         return out;
