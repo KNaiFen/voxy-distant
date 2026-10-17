@@ -1,6 +1,8 @@
 # Gradle outputs and caches
 /.gradle/
 /build/
+/railways-compat/build/
+/railways-compat/.gradle/
 
 # Local runtime, logs and analysis tools
 /.run/

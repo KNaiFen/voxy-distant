@@ -28,7 +28,11 @@ public final class CreateAssemblySmoke {
     private static final int BASE_Y=Integer.getInteger("voxyDistant.fixtureY",0);
     private static final BlockPos STATION=new BlockPos(0,BASE_Y+1,3), TARGET=new BlockPos(-1,BASE_Y,0);
     private static BlockPos worldPos(int x,int y,int z){return new BlockPos(x,BASE_Y+y,z);}
+    private static BlockPos bodyPos(int x,int y,int z){return worldPos(x,caseUpsideDown?-y:y,z);}
     private StationBlockEntity station;
+    private static CreateAssemblySmoke active;
+    private static String caseStyle,caseSize;
+    private static boolean caseUpsideDown;
     private int ticks;
     private boolean attempted;
     private int assembledTick;
@@ -36,6 +40,21 @@ public final class CreateAssemblySmoke {
     private static double riderTransformMaxError;
     private static int rootSamples,nonAxialSamples,pitchedSamples;
     public static void registerCommands(){
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->{
+            event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-settings-compat-check").executes(context->{try{
+                var type=dev.voxydistant.server.RemoteServer.class;var f=type.getDeclaredField("instance");f.setAccessible(true);var service=f.get(null);var check=new ServerSettingsSmoke(context.getSource().getServer(),service);var listener=new java.util.function.Consumer<TickEvent.ServerTickEvent>(){boolean done;public void accept(TickEvent.ServerTickEvent tick){if(done||tick.phase!=TickEvent.Phase.END)return;try{done=check.tick();if(done)System.out.println("SETTINGS_COMPAT_PASS");}catch(Exception error){throw new IllegalStateException(error);}}};MinecraftForge.EVENT_BUS.addListener(listener);return 1;
+            }catch(ReflectiveOperationException error){throw new IllegalStateException(error);}}));
+            event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-bogey-catalog").executes(context->{
+                var rows=new ArrayList<Map<String,Object>>();
+                com.simibubi.create.AllBogeyStyles.BOGEY_STYLES.values().stream().filter(style->style.id.getNamespace().equals("railways")).sorted(Comparator.comparing(style->style.id.toString())).forEach(style->{
+                    style.validSizes().stream().sorted(Comparator.comparing(size->size.id().toString())).forEach(size->{var block=style.getBlockForSize(size);rows.add(Map.of("style",style.id.toString(),"size",size.id().toString(),"block",BuiltInRegistries.BLOCK.getKey(block).toString(),"gauge",block.getTrackType(style).id.toString(),"upsideDown",block.canBeUpsideDown(),"invisible",style.id.getPath().contains("invisible")));});
+                });
+                System.out.println("BOGEY_CATALOG "+new com.google.gson.Gson().toJson(rows));return 1;
+            }));
+            event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-bogey-case").then(net.minecraft.commands.Commands.argument("style",com.mojang.brigadier.arguments.StringArgumentType.string()).then(net.minecraft.commands.Commands.argument("size",com.mojang.brigadier.arguments.StringArgumentType.string()).then(net.minecraft.commands.Commands.argument("upsideDown",com.mojang.brigadier.arguments.BoolArgumentType.bool()).executes(context->{
+                caseStyle=com.mojang.brigadier.arguments.StringArgumentType.getString(context,"style");caseSize=com.mojang.brigadier.arguments.StringArgumentType.getString(context,"size");caseUpsideDown=com.mojang.brigadier.arguments.BoolArgumentType.getBool(context,"upsideDown");active.ticks=0;active.attempted=false;active.assembledTick=0;active.setup(context.getSource().getServer());return 1;
+            })))));
+        });
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-station").then(net.minecraft.commands.Commands.argument("action",com.mojang.brigadier.arguments.StringArgumentType.word()).executes(context->{
             var level=context.getSource().getLevel();var station=(StationBlockEntity)level.getBlockEntity(STATION);String action=com.mojang.brigadier.arguments.StringArgumentType.getString(context,"action");
             if(action.equals("disassemble")){if(!station.tryDisassembleTrain(context.getSource().getServer().getPlayerList().getPlayerByName("ObjectActor")))throw new AssertionError("Normal station disassembly rejected");}
@@ -52,7 +71,7 @@ public final class CreateAssemblySmoke {
                     var transformed=root.transformPosition(new org.joml.Vector3f((float)local.x,(float)local.y,(float)local.z));var actual=entity.position().add(transformed.x,transformed.y,transformed.z);double error=expected.distanceTo(actual);rootMaxError=Math.max(rootMaxError,error);rootSamples++;if(Math.abs(entity.getViewYRot(1)%90)>1)nonAxialSamples++;if(Math.abs(entity.getViewXRot(1))>1)pitchedSamples++;
                     if(error>.01)throw new AssertionError("Create root differs from toGlobalVector: "+error+" yaw="+entity.getViewYRot(1)+" local="+local);
                 }
-                for(var passenger:entity.getPassengers())if(passenger instanceof net.minecraft.server.level.ServerPlayer player){var rider=dev.voxydistant.compat.create.CreateSources.rider(player);if(rider==null)throw new AssertionError("Mounted player lacks Create rider source");var expected=entity.toGlobalVector(new net.minecraft.world.phys.Vec3(rider.x(),rider.y(),rider.z()),1).add(0,rider.worldYOffset(),0);var root=new org.joml.Matrix4f().translation(0,.5f,0).rotateY((float)Math.toRadians(entity.getViewYRot(1))).rotateZ((float)Math.toRadians(entity.getViewXRot(1))).rotateY((float)Math.toRadians(entity.getInitialYaw())).translate(-.5f,-.5f,-.5f);var p=root.transformPosition(new org.joml.Vector3f((float)rider.x(),(float)rider.y(),(float)rider.z()));var actual=entity.position().add(p.x,p.y+rider.worldYOffset(),p.z);double error=expected.distanceTo(actual);riderTransformMaxError=Math.max(riderTransformMaxError,error);if(error>.01)throw new AssertionError("Rider worldYOffset transformed incorrectly: "+error);}
+                for(var passenger:entity.getPassengers())if(!Boolean.getBoolean("voxyDistant.bogeyMotionSmoke")&&passenger instanceof net.minecraft.server.level.ServerPlayer player){var rider=dev.voxydistant.compat.create.CreateSources.rider(player);if(rider==null)throw new AssertionError("Mounted player lacks Create rider source");var expected=entity.toGlobalVector(new net.minecraft.world.phys.Vec3(rider.x(),rider.y(),rider.z()),1).add(0,rider.worldYOffset(),0);var root=new org.joml.Matrix4f().translation(0,.5f,0).rotateY((float)Math.toRadians(entity.getViewYRot(1))).rotateZ((float)Math.toRadians(entity.getViewXRot(1))).rotateY((float)Math.toRadians(entity.getInitialYaw())).translate(-.5f,-.5f,-.5f);var p=root.transformPosition(new org.joml.Vector3f((float)rider.x(),(float)rider.y(),(float)rider.z()));var actual=entity.position().add(p.x,p.y+rider.worldYOffset(),p.z);double error=expected.distanceTo(actual);riderTransformMaxError=Math.max(riderTransformMaxError,error);if(error>.01)throw new AssertionError("Rider worldYOffset transformed incorrectly: "+error);}
             }
         });
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-rider").then(net.minecraft.commands.Commands.argument("player",com.mojang.brigadier.arguments.StringArgumentType.word()).then(net.minecraft.commands.Commands.argument("seat",com.mojang.brigadier.arguments.IntegerArgumentType.integer(-1,1)).executes(context->{
@@ -61,7 +80,7 @@ public final class CreateAssemblySmoke {
             System.out.println("CREATE_RIDER player="+player.getGameProfile().getName()+" vehicle="+(player.getVehicle()==null?null:player.getVehicle().getUUID())+" seat="+entity.getContraption().getSeatMapping().get(player.getUUID())+" seats="+entity.getContraption().getSeats()+" position="+player.position());return 1;
         })))));
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-drive").then(net.minecraft.commands.Commands.argument("ticks",com.mojang.brigadier.arguments.IntegerArgumentType.integer(1,200)).executes(context->{
-            var player=context.getSource().getServer().getPlayerList().getPlayerByName("ObjectActor");var carriage=Create.RAILWAYS.trains.values().iterator().next().carriages.getFirst();var entity=carriage.anyAvailableEntity();
+            var player=context.getSource().getServer().getPlayerList().getPlayerByName(System.getProperty("voxyDistant.driverName","ObjectActor"));var carriage=Create.RAILWAYS.trains.values().iterator().next().carriages.getFirst();var entity=carriage.anyAvailableEntity();
             var controls=entity.getContraption().getBlocks().entrySet().stream().filter(entry->entry.getValue().state().is(AllBlocks.TRAIN_CONTROLS.get())).findFirst().orElseThrow().getKey();
             entity.addSittingPassenger(player,0);if(player.getVehicle()!=entity||!Objects.equals(entity.getContraption().getSeatMapping().get(player.getUUID()),0))throw new AssertionError("Driver did not mount Create seat");if(!entity.startControlling(controls,player))throw new AssertionError("Normal Create driving rejected");entity.setControllingPlayer(player.getUUID());
             final int[] remaining={com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(context,"ticks")};
@@ -112,6 +131,7 @@ public final class CreateAssemblySmoke {
         }finally{observers.put(player.getUUID(),original);dev.voxydistant.server.RemoteServer.clearObjectSends(player.getUUID());}
     }
     public CreateAssemblySmoke(){
+        active=this;
         MinecraftForge.EVENT_BUS.addListener((ServerStartedEvent event)->setup(event.getServer()));
         MinecraftForge.EVENT_BUS.addListener((TickEvent.ServerTickEvent event)->{if(event.phase==TickEvent.Phase.END&&station!=null)tick(event.getServer());});
     }
@@ -122,10 +142,15 @@ public final class CreateAssemblySmoke {
         for(int x=-2;x<=4;x++)for(int z=-1;z<=1;z++)level.setChunkForced(x,z,true);
         level.removeBlock(STATION,false);
         int trackEnd=Integer.getInteger("voxyDistant.trackEnd",64);
-        for(int x=-16;x<=trackEnd;x++){level.setChunkForced(x>>4,0,true);for(int y=0;y<=4;y++)for(int z=-2;z<=2;z++)level.removeBlock(worldPos(x,y,z),false);}
-        var material=com.simibubi.create.content.trains.track.TrackMaterial.deserialize(System.getProperty("voxyDistant.trackMaterial","create:andesite"));
+        for(int x=-16;x<=trackEnd;x++){level.setChunkForced(x>>4,0,true);for(int y=-4;y<=4;y++)for(int z=-2;z<=2;z++)level.removeBlock(worldPos(x,y,z),false);}
+        String styleId=caseStyle!=null?caseStyle:System.getProperty("voxyDistant.bogeyStyle");
+        var style=styleId==null?null:com.simibubi.create.AllBogeyStyles.BOGEY_STYLES.get(new net.minecraft.resources.ResourceLocation(styleId));
+        var size=caseSize==null?(Boolean.getBoolean("voxyDistant.largeBogey")?com.simibubi.create.content.trains.bogey.BogeySizes.LARGE:com.simibubi.create.content.trains.bogey.BogeySizes.SMALL):com.simibubi.create.content.trains.bogey.BogeySizes.all().get(new net.minecraft.resources.ResourceLocation(caseSize));
+        var selected=style==null?null:style.getBlockForSize(size);
+        var material=selected==null?com.simibubi.create.content.trains.track.TrackMaterial.deserialize(System.getProperty("voxyDistant.trackMaterial","create:andesite")):com.simibubi.create.content.trains.track.TrackMaterial.ALL.values().stream().filter(m->m.trackType==selected.getTrackType(style)).sorted(Comparator.comparing(m->m.id.toString())).findFirst().orElseThrow();
+        System.out.println("BOGEY_CASE_BEGIN "+new com.google.gson.Gson().toJson(Map.of("style",styleId==null?"create:standard":styleId,"size",size.id().toString(),"material",material.id.toString(),"upsideDown",caseUpsideDown)));
         var track=material.getBlock().defaultBlockState().setValue(TrackBlock.SHAPE,TrackShape.XO);
-        for(int x=-16;x<=trackEnd;x++){for(int z=-2;z<=2;z++)level.setBlock(worldPos(x,-1,z),Blocks.WHITE_CONCRETE.defaultBlockState(),3);level.setBlock(worldPos(x,0,0),track,3);}
+        for(int x=-16;x<=trackEnd;x++){if(!caseUpsideDown)for(int z=-2;z<=2;z++)level.setBlock(worldPos(x,-1,z),Blocks.WHITE_CONCRETE.defaultBlockState(),3);level.setBlock(worldPos(x,0,0),track,3);}
         if(Boolean.getBoolean("voxyDistant.curvedTrack")){
             int rise=Integer.getInteger("voxyDistant.trackRise",0);var start=worldPos(-16,0,0);var end=worldPos(-32,rise,16);
             for(int x=-3;x<=-1;x++)for(int z=0;z<=4;z++)level.setChunkForced(x,z,true);
@@ -139,19 +164,18 @@ public final class CreateAssemblySmoke {
         }
         level.setBlock(STATION,AllBlocks.TRACK_STATION.getDefaultState(),3);station=(StationBlockEntity)level.getBlockEntity(STATION);
         var target=new CompoundTag();target.put("TargetTrack",NbtUtils.writeBlockPos(TARGET.subtract(STATION)));target.putBoolean("TargetDirection",true);target.putBoolean("Ortho",true);station.edgePoint.read(target,false);
-        var bogey=(Boolean.getBoolean("voxyDistant.largeBogey")?AllBlocks.LARGE_BOGEY:AllBlocks.SMALL_BOGEY).getDefaultState().setValue(AbstractBogeyBlock.AXIS,Direction.Axis.X);
-        String styleId=System.getProperty("voxyDistant.bogeyStyle");var style=styleId==null?null:com.simibubi.create.AllBogeyStyles.BOGEY_STYLES.get(new net.minecraft.resources.ResourceLocation(styleId));
-        if(styleId!=null)bogey=style.getBlockForSize(Boolean.getBoolean("voxyDistant.largeBogey")?com.simibubi.create.content.trains.bogey.BogeySizes.LARGE:com.simibubi.create.content.trains.bogey.BogeySizes.SMALL).defaultBlockState().setValue(AbstractBogeyBlock.AXIS,Direction.Axis.X);
-        level.setBlock(worldPos(0,1,0),bogey,3);level.setBlock(worldPos(8,1,0),bogey,3);
-        if(style!=null)for(int x:new int[]{0,8})((com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity)level.getBlockEntity(worldPos(x,1,0))).setBogeyStyle(style);
-        for(int x=0;x<=8;x++)level.setBlock(worldPos(x,2,0),Blocks.STONE.defaultBlockState(),3);
-        level.setBlock(worldPos(1,3,0),AllBlocks.TRAIN_CONTROLS.getDefaultState().setValue(ControlsBlock.FACING,Direction.EAST),3);
-        if(Boolean.getBoolean("voxyDistant.driverSeat")){level.setBlock(worldPos(2,3,0),AllBlocks.SEATS.get(net.minecraft.world.item.DyeColor.WHITE).getDefaultState(),3);level.setBlock(worldPos(6,3,0),AllBlocks.SEATS.get(net.minecraft.world.item.DyeColor.WHITE).getDefaultState(),3);}
-        level.addFreshEntity(new SuperGlueEntity(level,new AABB(0,BASE_Y+1,0,9,BASE_Y+4,1)));
+        var bogey=(selected==null?(Boolean.getBoolean("voxyDistant.largeBogey")?AllBlocks.LARGE_BOGEY.get():AllBlocks.SMALL_BOGEY.get()):selected).defaultBlockState().setValue(AbstractBogeyBlock.AXIS,Direction.Axis.X);
+        if(caseUpsideDown)bogey=((AbstractBogeyBlock<?>)bogey.getBlock()).getVersion(bogey,true);
+        level.setBlock(bodyPos(0,1,0),bogey,3);level.setBlock(bodyPos(8,1,0),bogey,3);
+        if(style!=null)for(int x:new int[]{0,8})((com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity)level.getBlockEntity(bodyPos(x,1,0))).setBogeyStyle(style);
+        for(int x=0;x<=8;x++)level.setBlock(bodyPos(x,2,0),Blocks.STONE.defaultBlockState(),3);
+        level.setBlock(bodyPos(1,3,0),AllBlocks.TRAIN_CONTROLS.getDefaultState().setValue(ControlsBlock.FACING,Direction.EAST),3);
+        if(Boolean.getBoolean("voxyDistant.driverSeat")){level.setBlock(bodyPos(2,3,0),AllBlocks.SEATS.get(net.minecraft.world.item.DyeColor.WHITE).getDefaultState(),3);level.setBlock(bodyPos(6,3,0),AllBlocks.SEATS.get(net.minecraft.world.item.DyeColor.WHITE).getDefaultState(),3);}
+        level.addFreshEntity(new SuperGlueEntity(level,new AABB(0,BASE_Y+(caseUpsideDown?-3:1),0,9,BASE_Y+(caseUpsideDown?0:4),1)));
         if(Boolean.getBoolean("voxyDistant.twoCarriages")){
-            level.setBlock(worldPos(14,1,0),bogey,3);level.setBlock(worldPos(22,1,0),bogey,3);for(int x=14;x<=22;x++)level.setBlock(worldPos(x,2,0),Blocks.STONE.defaultBlockState(),3);
-            if(style!=null)for(int x:new int[]{14,22})((com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity)level.getBlockEntity(worldPos(x,1,0))).setBogeyStyle(style);
-            level.addFreshEntity(new SuperGlueEntity(level,new AABB(14,BASE_Y+1,0,23,BASE_Y+4,1)));
+            level.setBlock(bodyPos(14,1,0),bogey,3);level.setBlock(bodyPos(22,1,0),bogey,3);for(int x=14;x<=22;x++)level.setBlock(bodyPos(x,2,0),Blocks.STONE.defaultBlockState(),3);
+            if(style!=null)for(int x:new int[]{14,22})((com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity)level.getBlockEntity(bodyPos(x,1,0))).setBogeyStyle(style);
+            level.addFreshEntity(new SuperGlueEntity(level,new AABB(14,BASE_Y+(caseUpsideDown?-3:1),0,23,BASE_Y+(caseUpsideDown?0:4),1)));
         }
         System.out.println("CREATE_ASSEMBLY_PLACED station="+STATION+" target="+station.edgePoint.getGlobalPosition());
     }
@@ -160,7 +184,7 @@ public final class CreateAssemblySmoke {
         if(!attempted){
             if(station.getStation()==null||station.edgePoint.determineGraphLocation()==null){if(ticks>200)throw new AssertionError("Station graph not ready "+station.edgePoint.getGlobalPosition());return;}
             if(!station.tryEnterAssemblyMode())throw new AssertionError("Track cannot enter assembly mode");
-            server.overworld().setBlock(worldPos(1,3,0),AllBlocks.TRAIN_CONTROLS.getDefaultState().setValue(ControlsBlock.FACING,station.getAssemblyDirection()),3);
+            server.overworld().setBlock(bodyPos(1,3,0),AllBlocks.TRAIN_CONTROLS.getDefaultState().setValue(ControlsBlock.FACING,station.getAssemblyDirection()),3);
             server.overworld().setBlock(STATION,station.getBlockState().setValue(StationBlock.ASSEMBLING,true),3);station.refreshAssemblyInfo();
             System.out.println("CREATE_ASSEMBLY_ATTEMPT direction="+station.getAssemblyDirection());station.assemble(UUID.randomUUID());attempted=true;assembledTick=ticks;
         }

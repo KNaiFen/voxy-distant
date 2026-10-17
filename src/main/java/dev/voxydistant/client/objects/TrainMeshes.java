@@ -10,7 +10,7 @@ import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
+import dev.voxydistant.api.client.BogeyModels;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.BlockGetter;
@@ -75,12 +75,8 @@ final class TrainMeshes implements AutoCloseable {
 
     private static boolean stateOnly(CarriageData.Block block) {
         if (!block.requiresData()) return true;
-        // These four blocks have a fixed state-only top model; their NBT selects the separately drawn bogey animation.
-        var id = BuiltInRegistries.BLOCK.getKey(block.state().getBlock());
-        return switch (id.toString()) {
-            case "create:small_bogey", "create:large_bogey", "railways:wide_doubleaxle_bogey", "railways:wide_scotch_bogey" -> true;
-            default -> false;
-        };
+        // The patch declares only blocks whose static top is independent of style NBT.
+        return BogeyModels.stateOnlyTop(block.state().getBlock());
     }
 
     void step() {

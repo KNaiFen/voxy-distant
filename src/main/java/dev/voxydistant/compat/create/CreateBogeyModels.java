@@ -11,45 +11,27 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.createmod.ponder.render.VirtualRenderHelper;
 import net.minecraftforge.client.model.data.ModelData;
-import net.minecraft.resources.ResourceLocation;
+import dev.voxydistant.api.client.BogeyModel;
+import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 
-/** Fixed standard bogey assets; resource models are read only by their render owner. */
-public final class CreateBogeyModels {
-    private CreateBogeyModels() {}
-    public static ModelData data() { return VirtualRenderHelper.VIRTUAL_DATA; }
-    public static float[] beltUv() {
-        var shift = AllSpriteShifts.BOGEY_BELT;
-        return new float[]{shift.getTarget().getU0() - shift.getOriginal().getU0(), shift.getTarget().getV0() - shift.getOriginal().getV0(),
-                (shift.getTarget().getV1() - shift.getTarget().getV0()) * .5f};
-    }
-    public static float beltU(float u) { return AllSpriteShifts.BOGEY_BELT.getTargetU(u); }
-    public static float beltV(float v) { return AllSpriteShifts.BOGEY_BELT.getTargetV(v); }
-    public static int parts(boolean large) { return large ? 9 : 5; }
-    public static int parts(int kind) { return kind == 3 ? 11 : parts(kind == 1); }
-    public static int beltPart(int kind) { return kind == 1 ? 5 : kind == 3 ? 7 : -1; }
-    public static BlockState state(int kind, int part) { return kind < 2 ? state(kind == 1, part) : Blocks.AIR.defaultBlockState(); }
-    public static BakedModel model(int kind, int part) {
-        if (kind < 2) return model(kind == 1, part);
-        if (part < (kind == 2 ? 2 : 6)) return AllPartialModels.SHAFT.get();
-        String path = kind == 2 ? (part == 2 ? "default/frame" : "wheels") : switch (part) {
-            case 6 -> "scotch_yoke/frame";
-            case 7 -> "scotch_yoke/belt";
-            case 8 -> "scotch_yoke/pistons";
-            case 9 -> "scotch_yoke/wheels";
-            case 10 -> "scotch_yoke/pins";
-            default -> throw new IllegalArgumentException("Unknown wide bogey part");
-        };
-        // Railways registers these partials before baking; read the existing model, never register a late partial.
-        return Minecraft.getInstance().getModelManager().getModel(new ResourceLocation("railways", "block/bogey/wide/" + path));
-    }
-    public static BlockState state(boolean large, int part) {
+/** Create standard palettes. Add-on models belong to separately installed patches. */
+public final class CreateBogeyModels implements BogeyModel {
+    private final boolean large;
+    public CreateBogeyModels(boolean large) { this.large = large; }
+    public ModelData data() { return VirtualRenderHelper.VIRTUAL_DATA; }
+    public int parts() { return this.large ? 9 : 5; }
+    public float radius() { return 3; }
+    public float u(int part, float u) { return this.large && part == 5 ? u - AllSpriteShifts.BOGEY_BELT.getOriginal().getU0() + AllSpriteShifts.BOGEY_BELT.getTarget().getU0() : u; }
+    public float v(int part, float v) { return this.large && part == 5 ? v - AllSpriteShifts.BOGEY_BELT.getOriginal().getV0() + AllSpriteShifts.BOGEY_BELT.getTarget().getV0() : v; }
+    public BlockState state(int part) {
         return part < 2 || large && part < 4
                 ? AllBlocks.SHAFT.getDefaultState().setValue(RotatedPillarBlock.AXIS, part < 2 ? Direction.Axis.Z : Direction.Axis.X)
                 : Blocks.AIR.defaultBlockState();
     }
-    public static BakedModel model(boolean large, int part) {
+    public BakedModel model(int part) {
         if (part < 2 || large && part < 4) {
-            return Minecraft.getInstance().getBlockRenderer().getBlockModel(state(large, part));
+            return Minecraft.getInstance().getBlockRenderer().getBlockModel(this.state(part));
         }
         if (!large) return (part == 2 ? AllPartialModels.BOGEY_FRAME : AllPartialModels.SMALL_BOGEY_WHEELS).get();
         return switch (part) {
@@ -60,5 +42,29 @@ public final class CreateBogeyModels {
             case 8 -> AllPartialModels.BOGEY_PIN.get();
             default -> throw new IllegalArgumentException("Unknown standard bogey part");
         };
+    }
+    public Pose pose(double phase) {
+        float radians = (float)(phase % (Math.PI * 2));
+        var parts = new Matrix4fc[this.parts()];
+        for (int i = 0; i < 2; i++) parts[i] = new Matrix4f().translation(-.5f, .25f, -i).translate(.5f, .5f, .5f).rotateZ(radians).translate(-.5f, -.5f, -.5f);
+        if (!large) {
+            parts[2] = new Matrix4f().scaling(.9980469f);
+            parts[3] = new Matrix4f().translation(0, .75f, 1).rotateX(radians);
+            parts[4] = new Matrix4f().translation(0, .75f, -1).rotateX(radians);
+        } else {
+            for (int i = 0; i < 2; i++) parts[2 + i] = new Matrix4f().translation(-.5f, .25f, .5f - 2*i).translate(.5f, .5f, .5f).rotateX(radians).translate(-.5f, -.5f, -.5f);
+            parts[4] = new Matrix4f().scaling(.9980469f); parts[5] = parts[4];
+            parts[6] = new Matrix4f().translation(0, 0, .25f * (float)Math.sin(radians));
+            parts[7] = new Matrix4f().translation(0, 1, 0).rotateX(radians);
+            parts[8] = new Matrix4f().translation(0, 1, 0).rotateX(radians).translate(0, .25f, 0).rotateX(-radians);
+        }
+        float[] offsets = null;
+        if (this.large) {
+            offsets = new float[this.parts() * 2];
+            double scroll = .0054541538 * Math.toDegrees(phase);
+            var sprite = AllSpriteShifts.BOGEY_BELT.getTarget();
+            offsets[11] = (float)(scroll - Math.floor(scroll)) * (sprite.getV1() - sprite.getV0()) * .5f;
+        }
+        return new Pose(parts, offsets);
     }
 }

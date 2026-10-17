@@ -6,6 +6,7 @@ import dev.voxydistant.objects.TrainPackets;
 import dev.voxydistant.objects.TrainShapeCodec;
 import dev.voxydistant.objects.create.CarriageData;
 import dev.voxydistant.data.ColumnCodec;
+import dev.voxydistant.api.client.BogeyModels;
 import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.client.core.rendering.objects.DistantObjectRenderer;
 import net.minecraft.client.Minecraft;
@@ -19,6 +20,7 @@ import java.util.concurrent.*;
 /** The train part of the object scene. Network offers/chunks arrive through ObjectClient's bounded inbox. */
 final class TrainClient {
     private static final long RECEIVE_LIMIT = 64L << 20, GPU_LIMIT = 64L << 20;
+    private static final long BOGEY_GPU_LIMIT = 16L << 20;
     private static final Vector4f WHITE = new Vector4f(1);
     private static final boolean CREATE = ModList.get().isLoaded("create");
     private record ShapeKey(CarriageData.CarriageKey key, int version) {}
@@ -27,6 +29,7 @@ final class TrainClient {
         final PoseTimeline poses = new PoseTimeline();
         final PoseTimeline[] bogeyAngles = {new PoseTimeline(), new PoseTimeline()};
         final double[] wheelPhase = new double[2];
+        final BogeyModels.Entry[] models = new BogeyModels.Entry[2];
         PoseTimeline.Sample lastDraw;
         PoseTimeline.Sample anchor;
         Matrix4f root;
@@ -38,6 +41,7 @@ final class TrainClient {
         void bogeys(CarriageData.Pose pose) {
             for (int i = 0; i < pose.bogeys().size(); i++) {
                 var bogey = pose.bogeys().get(i);
+                this.models[i] = BogeyModels.find(bogey.type(), bogey.style(), bogey.size());
                 this.bogeyAngles[i].add(new PoseTimeline.Sample(pose.tick(), pose.tick(), 0, 0, 0, bogey.yaw(), 0, bogey.pitch(), 0));
             }
         }
@@ -60,7 +64,8 @@ final class TrainClient {
     private static final Map<Integer, Train> trains = new LinkedHashMap<>();
     private static final Map<ShapeKey, Resource> resources = new LinkedHashMap<>();
     private static final ArrayList<Resource> retiredDecodes = new ArrayList<>(2);
-    private static final BogeyMeshes[] bogeyMeshes = new BogeyMeshes[4];
+    private static final Map<BogeyModels.Entry, BogeyMeshes> bogeyMeshes = new LinkedHashMap<>();
+    private static long bogeyReservation;
     private static int epoch, visible, vanilla, visibleBogeys, unsupportedBogeys, fallbackBogeys;
     private static long reservation, gpuReservation, nextRequestId, historyKey = 1L << 48;
     private TrainClient() {}
@@ -152,6 +157,16 @@ final class TrainClient {
     static void tick(boolean enabled) {
         drainRetired();
         if (!enabled) { clearResources(); clearBogeyMeshes(); visible = vanilla = visibleBogeys = unsupportedBogeys = fallbackBogeys = 0; return; }
+        var usedBogeys = new HashSet<BogeyModels.Entry>();
+        for (var train : trains.values()) for (int i = 0; i < train.state.bogeys().size(); i++) usedBogeys.add(train.models[i]);
+        for (var iterator = bogeyMeshes.entrySet().iterator(); iterator.hasNext();) {
+            var entry = iterator.next();
+            if (!usedBogeys.contains(entry.getKey())) {
+                var asset = entry.getValue();
+                bogeyReservation -= asset.complete() || asset.failure() != null ? asset.bytes() : BogeyMeshes.MAX_BYTES;
+                asset.close(); iterator.remove();
+            }
+        }
         var used = new HashSet<ShapeKey>();
         for (var train : trains.values()) if (train.state.shapeVersion() > 0)
             used.add(new ShapeKey(train.state.key().carriage(), train.state.shapeVersion()));
@@ -253,18 +268,32 @@ final class TrainClient {
             }
             train.lastDraw = pose;
             float x = (float)(pose.x() - view.cameraX), y = (float)(pose.y() - view.cameraY), z = (float)(pose.z() - view.cameraZ);
-            float radius = Math.max(resource.meshes.radius(), train.state.bogeys().isEmpty() ? 0 : train.state.bogeySpacing() + 3);
+            float radius = resource.meshes.radius();
+            for (int i = 0; i < train.state.bogeys().size(); i++) if (train.models[i] != null) {
+                var asset = bogeyMeshes.get(train.models[i]);
+                radius = Math.max(radius, (i == 0 ? 0 : train.state.bogeySpacing()) + (asset == null ? 16 : asset.model.radius()) + 2);
+            }
             if (!view.frustum.testSphere(x, y, z, radius)) continue;
             var root = train.root;
             int before = output.size();
             int part = 0;
             for (var mesh : resource.meshes.meshes()) output.add(new DistantObjectRenderer.Instance(mesh, pose.x(), pose.y(), pose.z(), root, WHITE, atlas, 0, 1, 10000, train.history + part++));
             for (int i = 0; i < train.state.bogeys().size(); i++) {
-                var bogey = train.state.bogeys().get(i); int kind = BogeyMeshes.kind(bogey);
-                if (kind < 0) { unsupportedBogeys++; continue; }
-                if (bogeyMeshes[kind] == null) bogeyMeshes[kind] = new BogeyMeshes(kind);
-                var asset = bogeyMeshes[kind];
-                if (!asset.complete() && asset.failure() == null && allowCapture && !captured) { asset.step(); captured = true; }
+                var bogey = train.state.bogeys().get(i); var entry = train.models[i];
+                if (entry == null) { unsupportedBogeys++; continue; }
+                var asset = bogeyMeshes.get(entry);
+                boolean created = false;
+                if (asset == null) {
+                    if (!allowCapture || captured || bogeyReservation + BogeyMeshes.MAX_BYTES > BOGEY_GPU_LIMIT) continue;
+                    asset = new BogeyMeshes(entry); bogeyMeshes.put(entry, asset);
+                    created = true;
+                    if (!asset.complete()) bogeyReservation += BogeyMeshes.MAX_BYTES;
+                }
+                if (!asset.complete() && asset.failure() == null && allowCapture && !captured) {
+                    asset.step(); captured = true;
+                    if (asset.complete() || asset.failure() != null) bogeyReservation -= BogeyMeshes.MAX_BYTES - asset.bytes();
+                }
+                captured |= created;
                 if (!asset.complete()) continue;
                 if (!bogey.orientationValid()) fallbackBogeys++;
                 var angles = train.bogeyAngles[i].sample(displayTick);
@@ -279,10 +308,15 @@ final class TrainClient {
                         .rotateY(-(float)Math.PI).rotateX(pitch).rotateY(-yaw).rotateY((float)Math.toRadians(bogeyYaw)).rotateX((float)Math.toRadians(bogeyPitch))
                         .translate(0, .5f, 0).rotateZ(bogey.upsideDown() ? (float)Math.PI : 0).translate(0, bogey.upsideDown() != train.state.bogeys().get(0).upsideDown() ? 2 : 0, 0)
                         .translate(0, -1.5f - 1 / 128f, 0); // BogeyStyle.render's shared local origin, after the upside-down transform.
-                var palette = BogeyMeshes.parts(kind, (float)(phase % (Math.PI * 2)));
-                var uvOffsets = asset.uvOffsets(phase); int chunk = 0;
-                for (var mesh : asset.meshes()) output.add(new DistantObjectRenderer.Instance(mesh, pose.x(), pose.y(), pose.z(), transform, WHITE, atlas, 0, 1, 10000,
-                        train.history + 512 + i * 16 + chunk++, palette, uvOffsets));
+                var animation = asset.model.pose(phase); int chunk = 0;
+                for (var mesh : asset.meshes()) {
+                    int first = mesh.firstPart(), end = first + mesh.mesh().parts;
+                    var palette = first == 0 && end == animation.transforms().length ? animation.transforms() : Arrays.copyOfRange(animation.transforms(), first, end);
+                    var offsets = animation.uvOffsets();
+                    if (offsets != null && (first != 0 || end * 2 != offsets.length)) offsets = Arrays.copyOfRange(offsets, first * 2, end * 2);
+                    output.add(new DistantObjectRenderer.Instance(mesh.mesh(), pose.x(), pose.y(), pose.z(), transform, WHITE, atlas, 0, 1, 10000,
+                            train.history + 512 + i * 32 + chunk++, palette, offsets));
+                }
                 visibleBogeys++;
             }
             if (output.size() != before) visible++;
@@ -306,7 +340,7 @@ final class TrainClient {
         else reservation -= resource.reserved;
     }
     private static void clearResources() { for (var resource : resources.values()) release(resource); resources.clear(); }
-    private static void clearBogeyMeshes() { for (int i = 0; i < bogeyMeshes.length; i++) { if (bogeyMeshes[i] != null) bogeyMeshes[i].close(); bogeyMeshes[i] = null; } }
+    private static void clearBogeyMeshes() { for (var asset : bogeyMeshes.values()) asset.close(); bogeyMeshes.clear(); bogeyReservation = 0; }
     static void close() { epoch = 0; clearResources(); clearBogeyMeshes(); trains.clear(); visible = vanilla = visibleBogeys = 0; }
     static Map<String, Object> diagnostics(long localTick) {
         var out = new LinkedHashMap<String, Object>();
@@ -332,11 +366,15 @@ final class TrainClient {
         out.put("trainReceivedBytes", receivedBytes); out.put("trainExpectedBytes", expectedBytes);
         out.put("visibleBogeys", visibleBogeys); out.put("unsupportedBogeys", unsupportedBogeys); out.put("fallbackBogeys", fallbackBogeys);
         int bogeyBytes = 0;
-        for (var asset : bogeyMeshes) if (asset != null) {
+        var assets = new ArrayList<Map<String, Object>>();
+        for (var asset : bogeyMeshes.values()) {
             bogeyBytes += asset.bytes();
             if (asset.failure() != null) out.put("bogeyFailure", asset.failure());
             out.put("bogeyCaptureNanos", asset.stepNanos()); out.put("bogeyMaxItemNanos", asset.maxItemNanos());
+            assets.add(Map.of("type", asset.key.type(), "style", asset.key.style(), "size", asset.key.size(), "parts", asset.model.parts(),
+                    "state", asset.failure() != null ? asset.failure() : asset.complete() ? "ready" : "capturing", "bytes", asset.bytes()));
         }
+        out.put("bogeyAssets", assets); out.put("bogeyGpuReservedBytes", bogeyReservation);
         out.put("bogeyMeshBytes", bogeyBytes);
         out.put("trainReservedBytes", reservation); out.put("trainResources", resources.size());
         out.put("trainGpuReservedBytes", gpuReservation);
