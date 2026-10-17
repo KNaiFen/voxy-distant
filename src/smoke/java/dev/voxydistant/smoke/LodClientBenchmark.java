@@ -354,6 +354,13 @@ public final class LodClientBenchmark {
                         else if(command.equals("fullscreen")){mc.getWindow().toggleFullScreen();}
                         else if(command.equals("shadow-mask-check")){ShadowMaskCheck.run();}
                         else if(command.equals("resource-reload")){mc.reloadResourcePacks();}
+                        else if(command.equals("track-range-check")){
+                            var type=Class.forName("dev.voxydistant.client.objects.TrackClient");var method=type.getDeclaredMethod("inNearRange",net.minecraft.core.BlockPos.class,me.jellysquid.mods.sodium.client.render.viewport.CameraTransform.class,float.class);method.setAccessible(true);int checks=0;
+                            for(int sign:new int[]{-1,1})for(double offset:new double[]{31.99,32,32.01}){
+                                double x=sign>0?16+offset:-offset;var camera=new me.jellysquid.mods.sodium.client.render.viewport.CameraTransform(x,8,-.125);boolean actual=(boolean)method.invoke(null,net.minecraft.core.BlockPos.ZERO,camera,32f);
+                                float dx=sign>0?(float)(x-16):(float)-x;boolean expected=org.embeddedt.embeddium.api.render.chunk.RenderSectionDistanceFilter.DEFAULT.isWithinDistance(dx,0,0,32f);if(actual!=expected)throw new AssertionError("near boundary differs sign="+sign+" offset="+offset);checks++;
+                            }var details=state();details.addProperty("rangeChecks",checks);ack(id,"ok",details);
+                        }
                         else if(command.equals("actor-flight")){mc.player.getAbilities().flying=request.get("enabled").getAsBoolean();mc.player.onUpdateAbilities();}
                         else if(command.equals("player-mode")){var details=new JsonObject();details.addProperty("mode",mc.gameMode.getPlayerMode().getName());ack(id,"ok",details);}
                         else if(command.equals("disconnect")){if(mc.level==null)throw new IllegalStateException("Not in a world");mc.level.disconnect();mc.clearLevel();mc.setScreen(new TitleScreen());}

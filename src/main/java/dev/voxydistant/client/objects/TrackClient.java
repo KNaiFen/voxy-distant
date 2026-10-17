@@ -193,10 +193,19 @@ final class TrackClient {
             break;
         }
         var mc = Minecraft.getInstance();
+        var camera = mc.gameRenderer.getMainCamera().getPosition();
+        var terrainCamera = new me.jellysquid.mods.sodium.client.render.viewport.CameraTransform(camera.x, camera.y, camera.z);
+        float nearDistance = mc.options.getEffectiveRenderDistance() * 16.0f;
+        // Match Embeddium's search radius, including its optional non-shader fog culling.
+        if (me.jellysquid.mods.sodium.client.SodiumClientMod.options().performance.useFogOcclusion
+                && !org.embeddedt.embeddium.render.ShaderModBridge.areShadersEnabled()
+                && net.minecraft.util.Mth.equal(com.mojang.blaze3d.systems.RenderSystem.getShaderFogColor()[3], 1.0f))
+            nearDistance = Math.min(nearDistance, com.mojang.blaze3d.systems.RenderSystem.getShaderFogEnd() + .5f);
         int atlas = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
         for (var entry : entries.values()) {
             boolean near = entry.curve != null ? CreateTrackModels.near(entry.curve)
-                    : mc.level.hasChunkAt(entry.origin) && mc.levelRenderer.isChunkCompiled(entry.origin);
+                    : mc.level.hasChunkAt(entry.origin) && mc.levelRenderer.isChunkCompiled(entry.origin)
+                        && inNearRange(entry.origin, terrainCamera, nearDistance);
             if (near) { entry.near = true; if (entry.curve != null) vanilla++; else vanillaSections++; continue; }
             if (entry.near) { entry.near = false; entry.history = reserveHistory(); }
             if (!entry.ready || entry.meshes.isEmpty()) continue;
@@ -213,6 +222,18 @@ final class TrackClient {
             if (entry.curve != null) visible++; else visibleSections++;
         }
         return captured;
+    }
+    private static boolean inNearRange(BlockPos origin, me.jellysquid.mods.sodium.client.render.viewport.CameraTransform camera, float distance) {
+        // A built section may still be cached outside the terrain renderer's draw distance.
+        // Use its AABB, not its origin, and do not turn occlusion rejection into LOD ownership.
+        float dx = sectionDistance(origin.getX() - camera.intX, camera.fracX);
+        float dy = sectionDistance(origin.getY() - camera.intY, camera.fracY);
+        float dz = sectionDistance(origin.getZ() - camera.intZ, camera.fracZ);
+        return org.embeddedt.embeddium.api.render.chunk.RenderSectionDistanceFilter.DEFAULT.isWithinDistance(dx, dy, dz, distance);
+    }
+    private static float sectionDistance(int min, float fraction) {
+        int nearest = min > 0 ? min : min + 16 < 0 ? min + 16 : 0;
+        return nearest - fraction;
     }
     private static void release(Entry entry) {
         for (var mesh : entry.meshes) mesh.free(); entry.meshes.clear(); gpuReserved -= entry.gpuReserved;

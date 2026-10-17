@@ -10,6 +10,7 @@ import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.BlockGetter;
@@ -39,7 +40,7 @@ final class TrainMeshes implements AutoCloseable {
         ShapeView(CarriageData.Shape shape) {
             this.shape = shape;
             this.states = new Long2ObjectOpenHashMap<>(shape.blocks().size());
-            for (var block : shape.blocks()) if (!block.requiresData()) this.states.put(block.pos(), block.state());
+            for (var block : shape.blocks()) if (stateOnly(block)) this.states.put(block.pos(), block.state());
             this.states.defaultReturnValue(Blocks.AIR.defaultBlockState());
         }
         public BlockState getBlockState(BlockPos pos) { return this.states.get(pos.asLong()); }
@@ -72,6 +73,16 @@ final class TrainMeshes implements AutoCloseable {
         this.shape = shape;
     }
 
+    private static boolean stateOnly(CarriageData.Block block) {
+        if (!block.requiresData()) return true;
+        // These four blocks have a fixed state-only top model; their NBT selects the separately drawn bogey animation.
+        var id = BuiltInRegistries.BLOCK.getKey(block.state().getBlock());
+        return switch (id.toString()) {
+            case "create:small_bogey", "create:large_bogey", "railways:wide_doubleaxle_bogey", "railways:wide_scotch_bogey" -> true;
+            default -> false;
+        };
+    }
+
     void step() {
         if (this.complete || this.failure != null) return;
         this.steps++; this.lastUploadBytes = 0;
@@ -82,7 +93,7 @@ final class TrainMeshes implements AutoCloseable {
             if (this.model == null) {
                 if (this.cursor == this.shape.shape.blocks().size() || work++ == 32) break;
                 var block = this.shape.shape.blocks().get(this.cursor++);
-                if (block.requiresData()) { this.unsupported++; continue; }
+                if (!stateOnly(block)) { this.unsupported++; continue; }
                 this.state = block.state();
                 if (this.state.getRenderShape() != RenderShape.MODEL) {
                     if (this.state.getRenderShape() != RenderShape.INVISIBLE) this.unsupported++;

@@ -25,7 +25,9 @@ import java.util.*;
 
 /** Places actual track, station and glued body, then calls Create's station assembly entry point. */
 public final class CreateAssemblySmoke {
-    private static final BlockPos STATION=new BlockPos(0,1,3), TARGET=new BlockPos(-1,0,0);
+    private static final int BASE_Y=Integer.getInteger("voxyDistant.fixtureY",0);
+    private static final BlockPos STATION=new BlockPos(0,BASE_Y+1,3), TARGET=new BlockPos(-1,BASE_Y,0);
+    private static BlockPos worldPos(int x,int y,int z){return new BlockPos(x,BASE_Y+y,z);}
     private StationBlockEntity station;
     private int ticks;
     private boolean attempted;
@@ -68,13 +70,14 @@ public final class CreateAssemblySmoke {
         }))));
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-source").executes(context->{
             var level=context.getSource().getLevel();var report=new LinkedHashMap<String,Object>();int entities=0,active=0,readyBlocks=0;
-            for(var train:Create.RAILWAYS.trains.values())for(var carriage:train.carriages){var entity=carriage.anyAvailableEntity();if(entity!=null){entities++;if(com.simibubi.create.content.trains.entity.CarriageEntityHandler.isActiveChunk(level,entity.blockPosition()))active++;}}
+            var bodyPositions=new ArrayList<Map<String,Object>>();
+            for(var train:Create.RAILWAYS.trains.values())for(var carriage:train.carriages){var entity=carriage.anyAvailableEntity();if(entity!=null){entities++;if(com.simibubi.create.content.trains.entity.CarriageEntityHandler.isActiveChunk(level,entity.blockPosition()))active++;var blocks=new ArrayList<Map<String,Object>>();for(var entry:entity.getContraption().getBlocks().entrySet())if(entry.getValue().state().is(Blocks.STONE)&&blocks.size()<3)blocks.add(Map.of("local",entry.getKey().toShortString(),"world",entity.toGlobalVector(net.minecraft.world.phys.Vec3.atLowerCornerOf(entry.getKey()),1).toString()));bodyPositions.add(Map.of("entity",entity.position().toString(),"blocks",blocks));}}
             var poses=dev.voxydistant.compat.create.CreateSources.samples();for(var pose:poses){var shape=dev.voxydistant.compat.create.CreateSources.readyShape(pose.key().carriage(),pose.shapeVersion());if(shape!=null)readyBlocks+=shape.blocks().size();}
-            report.put("trains",Create.RAILWAYS.trains.size());report.put("entities",entities);report.put("activeEntities",active);report.put("poses",poses);report.put("readyBlocks",readyBlocks);report.put("rootSamples",rootSamples);report.put("nonAxialSamples",nonAxialSamples);report.put("pitchedSamples",pitchedSamples);report.put("rootMaxError",rootMaxError);report.put("riderTransformMaxError",riderTransformMaxError);report.put("sampleThread",Thread.currentThread().getName());report.put("source",dev.voxydistant.compat.create.CreateSources.diagnostics());
+            report.put("trains",Create.RAILWAYS.trains.size());report.put("entities",entities);report.put("activeEntities",active);report.put("poses",poses);report.put("bodyPositions",bodyPositions);report.put("readyBlocks",readyBlocks);report.put("rootSamples",rootSamples);report.put("nonAxialSamples",nonAxialSamples);report.put("pitchedSamples",pitchedSamples);report.put("rootMaxError",rootMaxError);report.put("riderTransformMaxError",riderTransformMaxError);report.put("sampleThread",Thread.currentThread().getName());report.put("source",dev.voxydistant.compat.create.CreateSources.diagnostics());
             try{var f=dev.voxydistant.server.objects.ObjectServer.class.getDeclaredField("instance");f.setAccessible(true);var service=f.get(null);var summaries=new ArrayList<Map<String,Object>>();for(var observer:((Map<?,?>)LodMetrics.field(service,"observers")).values())summaries.add(Map.of("trains",((Map<?,?>)LodMetrics.field(observer,"trains")).size(),"shapes",((Map<?,?>)LodMetrics.field(observer,"shapes")).size(),"enabled",LodMetrics.field(observer,"enabled"),"reset",LodMetrics.field(observer,"reset")));report.put("objectObservers",summaries);report.put("shapeCache",dev.voxydistant.server.objects.ObjectServer.trainDiagnostics());}catch(ReflectiveOperationException error){throw new IllegalStateException(error);}
             System.out.println("CREATE_SOURCE_STATE "+new com.google.gson.Gson().toJson(report));return 1;
         })));
-        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-unforce").executes(context->{var level=context.getSource().getLevel();for(int x=-3;x<=4;x++)for(int z=-1;z<=4;z++)level.setChunkForced(x,z,false);System.out.println("CREATE_UNFORCED");return 1;})));
+        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-unforce").executes(context->{var level=context.getSource().getLevel();for(int x=-3;x<=Math.max(4,Integer.getInteger("voxyDistant.trackEnd",64)>>4);x++)for(int z=-1;z<=4;z++)level.setChunkForced(x,z,false);System.out.println("CREATE_UNFORCED");return 1;})));
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-race").executes(context->{try{shapeRace(context.getSource().getServer());return 1;}catch(ReflectiveOperationException error){throw new IllegalStateException(error);}})));
         MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event)->event.getDispatcher().register(net.minecraft.commands.Commands.literal("distant-train-shape").then(net.minecraft.commands.Commands.argument("scene",com.mojang.brigadier.arguments.StringArgumentType.word()).executes(context->{
             var level=context.getSource().getLevel();String scene=com.mojang.brigadier.arguments.StringArgumentType.getString(context,"scene");var carriage=Create.RAILWAYS.trains.values().iterator().next().carriages.getFirst();
@@ -118,14 +121,15 @@ public final class CreateAssemblySmoke {
         Create.RAILWAYS.trains.clear();
         for(int x=-2;x<=4;x++)for(int z=-1;z<=1;z++)level.setChunkForced(x,z,true);
         level.removeBlock(STATION,false);
-        for(int x=-16;x<=64;x++)level.removeBlock(new BlockPos(x,0,0),false);
+        int trackEnd=Integer.getInteger("voxyDistant.trackEnd",64);
+        for(int x=-16;x<=trackEnd;x++){level.setChunkForced(x>>4,0,true);for(int y=0;y<=4;y++)for(int z=-2;z<=2;z++)level.removeBlock(worldPos(x,y,z),false);}
         var material=com.simibubi.create.content.trains.track.TrackMaterial.deserialize(System.getProperty("voxyDistant.trackMaterial","create:andesite"));
         var track=material.getBlock().defaultBlockState().setValue(TrackBlock.SHAPE,TrackShape.XO);
-        for(int x=-16;x<=64;x++){level.setBlock(new BlockPos(x,-1,0),Blocks.STONE.defaultBlockState(),3);level.setBlock(new BlockPos(x,0,0),track,3);}
+        for(int x=-16;x<=trackEnd;x++){for(int z=-2;z<=2;z++)level.setBlock(worldPos(x,-1,z),Blocks.WHITE_CONCRETE.defaultBlockState(),3);level.setBlock(worldPos(x,0,0),track,3);}
         if(Boolean.getBoolean("voxyDistant.curvedTrack")){
-            int rise=Integer.getInteger("voxyDistant.trackRise",0);var start=new BlockPos(-16,0,0);var end=new BlockPos(-32,rise,16);
+            int rise=Integer.getInteger("voxyDistant.trackRise",0);var start=worldPos(-16,0,0);var end=worldPos(-32,rise,16);
             for(int x=-3;x<=-1;x++)for(int z=0;z<=4;z++)level.setChunkForced(x,z,true);
-            for(int z=16;z<=64;z++){for(int y=0;y<=8;y++)level.removeBlock(new BlockPos(-32,y,z),false);level.setBlock(new BlockPos(-32,rise-1,z),Blocks.STONE.defaultBlockState(),3);level.setBlock(new BlockPos(-32,rise,z),track.setValue(TrackBlock.SHAPE,TrackShape.ZO),3);}
+            for(int z=16;z<=64;z++){for(int y=0;y<=8;y++)level.removeBlock(worldPos(-32,y,z),false);for(int x=-34;x<=-30;x++)level.setBlock(worldPos(x,rise-1,z),Blocks.WHITE_CONCRETE.defaultBlockState(),3);level.setBlock(worldPos(-32,rise,z),track.setValue(TrackBlock.SHAPE,TrackShape.ZO),3);}
             level.setBlock(start,track.setValue(TrackBlock.HAS_BE,true),3);level.setBlock(end,track.setValue(TrackBlock.SHAPE,TrackShape.ZO).setValue(TrackBlock.HAS_BE,true),3);
             var a=((com.simibubi.create.content.trains.track.ITrackBlock)track.getBlock()).getCurveStart(level,start,level.getBlockState(start),new net.minecraft.world.phys.Vec3(-1,0,0));var b=((com.simibubi.create.content.trains.track.ITrackBlock)track.getBlock()).getCurveStart(level,end,level.getBlockState(end),new net.minecraft.world.phys.Vec3(0,0,-1));
             var curve=new com.simibubi.create.content.trains.track.BezierConnection(net.createmod.catnip.data.Couple.create(start,end),net.createmod.catnip.data.Couple.create(a,b),net.createmod.catnip.data.Couple.create(new net.minecraft.world.phys.Vec3(-1,0,0),new net.minecraft.world.phys.Vec3(0,0,-1)),net.createmod.catnip.data.Couple.create(new net.minecraft.world.phys.Vec3(0,1,0),new net.minecraft.world.phys.Vec3(0,1,0)),true,false,material);
@@ -137,16 +141,17 @@ public final class CreateAssemblySmoke {
         var target=new CompoundTag();target.put("TargetTrack",NbtUtils.writeBlockPos(TARGET.subtract(STATION)));target.putBoolean("TargetDirection",true);target.putBoolean("Ortho",true);station.edgePoint.read(target,false);
         var bogey=(Boolean.getBoolean("voxyDistant.largeBogey")?AllBlocks.LARGE_BOGEY:AllBlocks.SMALL_BOGEY).getDefaultState().setValue(AbstractBogeyBlock.AXIS,Direction.Axis.X);
         String styleId=System.getProperty("voxyDistant.bogeyStyle");var style=styleId==null?null:com.simibubi.create.AllBogeyStyles.BOGEY_STYLES.get(new net.minecraft.resources.ResourceLocation(styleId));
-        if(styleId!=null)bogey=style.getBlockForSize(com.simibubi.create.content.trains.bogey.BogeySizes.SMALL).defaultBlockState().setValue(AbstractBogeyBlock.AXIS,Direction.Axis.X);
-        level.setBlock(new BlockPos(0,1,0),bogey,3);level.setBlock(new BlockPos(8,1,0),bogey,3);
-        if(style!=null)for(int x:new int[]{0,8})((com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity)level.getBlockEntity(new BlockPos(x,1,0))).setBogeyStyle(style);
-        for(int x=0;x<=8;x++)level.setBlock(new BlockPos(x,2,0),Blocks.STONE.defaultBlockState(),3);
-        level.setBlock(new BlockPos(1,3,0),AllBlocks.TRAIN_CONTROLS.getDefaultState().setValue(ControlsBlock.FACING,Direction.EAST),3);
-        if(Boolean.getBoolean("voxyDistant.driverSeat")){level.setBlock(new BlockPos(2,3,0),AllBlocks.SEATS.get(net.minecraft.world.item.DyeColor.WHITE).getDefaultState(),3);level.setBlock(new BlockPos(6,3,0),AllBlocks.SEATS.get(net.minecraft.world.item.DyeColor.WHITE).getDefaultState(),3);}
-        level.addFreshEntity(new SuperGlueEntity(level,new AABB(0,1,0,9,4,1)));
+        if(styleId!=null)bogey=style.getBlockForSize(Boolean.getBoolean("voxyDistant.largeBogey")?com.simibubi.create.content.trains.bogey.BogeySizes.LARGE:com.simibubi.create.content.trains.bogey.BogeySizes.SMALL).defaultBlockState().setValue(AbstractBogeyBlock.AXIS,Direction.Axis.X);
+        level.setBlock(worldPos(0,1,0),bogey,3);level.setBlock(worldPos(8,1,0),bogey,3);
+        if(style!=null)for(int x:new int[]{0,8})((com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity)level.getBlockEntity(worldPos(x,1,0))).setBogeyStyle(style);
+        for(int x=0;x<=8;x++)level.setBlock(worldPos(x,2,0),Blocks.STONE.defaultBlockState(),3);
+        level.setBlock(worldPos(1,3,0),AllBlocks.TRAIN_CONTROLS.getDefaultState().setValue(ControlsBlock.FACING,Direction.EAST),3);
+        if(Boolean.getBoolean("voxyDistant.driverSeat")){level.setBlock(worldPos(2,3,0),AllBlocks.SEATS.get(net.minecraft.world.item.DyeColor.WHITE).getDefaultState(),3);level.setBlock(worldPos(6,3,0),AllBlocks.SEATS.get(net.minecraft.world.item.DyeColor.WHITE).getDefaultState(),3);}
+        level.addFreshEntity(new SuperGlueEntity(level,new AABB(0,BASE_Y+1,0,9,BASE_Y+4,1)));
         if(Boolean.getBoolean("voxyDistant.twoCarriages")){
-            level.setBlock(new BlockPos(14,1,0),bogey,3);level.setBlock(new BlockPos(22,1,0),bogey,3);for(int x=14;x<=22;x++)level.setBlock(new BlockPos(x,2,0),Blocks.STONE.defaultBlockState(),3);
-            level.addFreshEntity(new SuperGlueEntity(level,new AABB(14,1,0,23,4,1)));
+            level.setBlock(worldPos(14,1,0),bogey,3);level.setBlock(worldPos(22,1,0),bogey,3);for(int x=14;x<=22;x++)level.setBlock(worldPos(x,2,0),Blocks.STONE.defaultBlockState(),3);
+            if(style!=null)for(int x:new int[]{14,22})((com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity)level.getBlockEntity(worldPos(x,1,0))).setBogeyStyle(style);
+            level.addFreshEntity(new SuperGlueEntity(level,new AABB(14,BASE_Y+1,0,23,BASE_Y+4,1)));
         }
         System.out.println("CREATE_ASSEMBLY_PLACED station="+STATION+" target="+station.edgePoint.getGlobalPosition());
     }
@@ -155,7 +160,7 @@ public final class CreateAssemblySmoke {
         if(!attempted){
             if(station.getStation()==null||station.edgePoint.determineGraphLocation()==null){if(ticks>200)throw new AssertionError("Station graph not ready "+station.edgePoint.getGlobalPosition());return;}
             if(!station.tryEnterAssemblyMode())throw new AssertionError("Track cannot enter assembly mode");
-            server.overworld().setBlock(new BlockPos(1,3,0),AllBlocks.TRAIN_CONTROLS.getDefaultState().setValue(ControlsBlock.FACING,station.getAssemblyDirection()),3);
+            server.overworld().setBlock(worldPos(1,3,0),AllBlocks.TRAIN_CONTROLS.getDefaultState().setValue(ControlsBlock.FACING,station.getAssemblyDirection()),3);
             server.overworld().setBlock(STATION,station.getBlockState().setValue(StationBlock.ASSEMBLING,true),3);station.refreshAssemblyInfo();
             System.out.println("CREATE_ASSEMBLY_ATTEMPT direction="+station.getAssemblyDirection());station.assemble(UUID.randomUUID());attempted=true;assembledTick=ticks;
         }

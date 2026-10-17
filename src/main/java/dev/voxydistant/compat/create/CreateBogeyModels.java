@@ -11,6 +11,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.createmod.ponder.render.VirtualRenderHelper;
 import net.minecraftforge.client.model.data.ModelData;
+import net.minecraft.resources.ResourceLocation;
 
 /** Fixed standard bogey assets; resource models are read only by their render owner. */
 public final class CreateBogeyModels {
@@ -21,7 +22,26 @@ public final class CreateBogeyModels {
         return new float[]{shift.getTarget().getU0() - shift.getOriginal().getU0(), shift.getTarget().getV0() - shift.getOriginal().getV0(),
                 (shift.getTarget().getV1() - shift.getTarget().getV0()) * .5f};
     }
+    public static float beltU(float u) { return AllSpriteShifts.BOGEY_BELT.getTargetU(u); }
+    public static float beltV(float v) { return AllSpriteShifts.BOGEY_BELT.getTargetV(v); }
     public static int parts(boolean large) { return large ? 9 : 5; }
+    public static int parts(int kind) { return kind == 3 ? 11 : parts(kind == 1); }
+    public static int beltPart(int kind) { return kind == 1 ? 5 : kind == 3 ? 7 : -1; }
+    public static BlockState state(int kind, int part) { return kind < 2 ? state(kind == 1, part) : Blocks.AIR.defaultBlockState(); }
+    public static BakedModel model(int kind, int part) {
+        if (kind < 2) return model(kind == 1, part);
+        if (part < (kind == 2 ? 2 : 6)) return AllPartialModels.SHAFT.get();
+        String path = kind == 2 ? (part == 2 ? "default/frame" : "wheels") : switch (part) {
+            case 6 -> "scotch_yoke/frame";
+            case 7 -> "scotch_yoke/belt";
+            case 8 -> "scotch_yoke/pistons";
+            case 9 -> "scotch_yoke/wheels";
+            case 10 -> "scotch_yoke/pins";
+            default -> throw new IllegalArgumentException("Unknown wide bogey part");
+        };
+        // Railways registers these partials before baking; read the existing model, never register a late partial.
+        return Minecraft.getInstance().getModelManager().getModel(new ResourceLocation("railways", "block/bogey/wide/" + path));
+    }
     public static BlockState state(boolean large, int part) {
         return part < 2 || large && part < 4
                 ? AllBlocks.SHAFT.getDefaultState().setValue(RotatedPillarBlock.AXIS, part < 2 ? Direction.Axis.Z : Direction.Axis.X)

@@ -60,7 +60,7 @@ final class TrainClient {
     private static final Map<Integer, Train> trains = new LinkedHashMap<>();
     private static final Map<ShapeKey, Resource> resources = new LinkedHashMap<>();
     private static final ArrayList<Resource> retiredDecodes = new ArrayList<>(2);
-    private static final BogeyMeshes[] bogeyMeshes = new BogeyMeshes[2];
+    private static final BogeyMeshes[] bogeyMeshes = new BogeyMeshes[4];
     private static int epoch, visible, vanilla, visibleBogeys, unsupportedBogeys, fallbackBogeys;
     private static long reservation, gpuReservation, nextRequestId, historyKey = 1L << 48;
     private TrainClient() {}
@@ -262,7 +262,7 @@ final class TrainClient {
             for (int i = 0; i < train.state.bogeys().size(); i++) {
                 var bogey = train.state.bogeys().get(i); int kind = BogeyMeshes.kind(bogey);
                 if (kind < 0) { unsupportedBogeys++; continue; }
-                if (bogeyMeshes[kind] == null) bogeyMeshes[kind] = new BogeyMeshes(kind == 1);
+                if (bogeyMeshes[kind] == null) bogeyMeshes[kind] = new BogeyMeshes(kind);
                 var asset = bogeyMeshes[kind];
                 if (!asset.complete() && asset.failure() == null && allowCapture && !captured) { asset.step(); captured = true; }
                 if (!asset.complete()) continue;
@@ -277,8 +277,9 @@ final class TrainClient {
                 float yaw = (float)Math.toRadians(90 - pose.bodyYaw()), pitch = (float)Math.toRadians(pose.pitch());
                 var transform = new Matrix4f().rotateY(yaw).rotateX(-pitch).rotateY((float)Math.PI).translate(0, 0, i == 0 ? 0 : -train.state.bogeySpacing())
                         .rotateY(-(float)Math.PI).rotateX(pitch).rotateY(-yaw).rotateY((float)Math.toRadians(bogeyYaw)).rotateX((float)Math.toRadians(bogeyPitch))
-                        .translate(0, .5f, 0).rotateZ(bogey.upsideDown() ? (float)Math.PI : 0).translate(0, bogey.upsideDown() != train.state.bogeys().get(0).upsideDown() ? 2 : 0, 0);
-                var palette = BogeyMeshes.parts(kind == 1, (float)(phase % (Math.PI * 2)));
+                        .translate(0, .5f, 0).rotateZ(bogey.upsideDown() ? (float)Math.PI : 0).translate(0, bogey.upsideDown() != train.state.bogeys().get(0).upsideDown() ? 2 : 0, 0)
+                        .translate(0, -1.5f - 1 / 128f, 0); // BogeyStyle.render's shared local origin, after the upside-down transform.
+                var palette = BogeyMeshes.parts(kind, (float)(phase % (Math.PI * 2)));
                 var uvOffsets = asset.uvOffsets(phase); int chunk = 0;
                 for (var mesh : asset.meshes()) output.add(new DistantObjectRenderer.Instance(mesh, pose.x(), pose.y(), pose.z(), transform, WHITE, atlas, 0, 1, 10000,
                         train.history + 512 + i * 16 + chunk++, palette, uvOffsets));
