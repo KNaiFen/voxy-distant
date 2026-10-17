@@ -76,6 +76,7 @@ public final class RemoteServer {
         final LevelChunk live;
         final Set<Integer> unsupported;
         boolean submitted;
+        int sectionCursor;
         TrackQuery(dev.voxydistant.objects.create.TrackData.ChunkKey key, long version, long bytes, LevelChunk live, Set<Integer> unsupported, java.util.function.Consumer<TrackRead> done) {
             this.key = key; this.version = version; this.bytes = bytes; this.live = live; this.unsupported = unsupported; this.done = done;
         }
@@ -759,28 +760,37 @@ public final class RemoteServer {
                 || dev.voxydistant.server.objects.StraightTrackSources.revision(query.key) != query.version || level.getChunkSource().getChunkNow(key.x, key.z) != query.live) {
             finishTrackQuery(query, null); return;
         }
-        if (query.live != null && query.snapshots.size() < query.live.getSectionsCount()) {
-            int index = query.snapshots.size(); var section = query.live.getSections()[index];
-            query.snapshots.add(new ChunkSnapshot(key.x, query.live.getMinSection() + index, key.z,
-                    section.getStates().copy(), null, null, null));
-            if (query.snapshots.size() < query.live.getSectionsCount()) return;
+        if (query.live != null && query.sectionCursor < query.live.getSectionsCount()) {
+            long deadline = System.nanoTime() + 500_000;
+            for (int checks = 0; checks < 8 && query.sectionCursor < query.live.getSectionsCount() && System.nanoTime() < deadline; checks++) {
+                int index = query.sectionCursor++; var section = query.live.getSections()[index];
+                if (!StraightTrackReader.mayHaveTracks(section)) continue;
+                query.snapshots.add(new ChunkSnapshot(key.x, query.live.getMinSection() + index, key.z,
+                        section.getStates().copy(), null, null, null));
+                break;
+            }
+            if (query.sectionCursor < query.live.getSectionsCount()) return;
         }
         query.submitted = true;
         this.workers.execute(() -> {
             try {
                 List<ChunkSnapshot> snapshots = query.snapshots;
+                Set<Integer> savedSupported = Set.of();
                 boolean available = true;
                 if (query.live == null) {
                     var position = new ChunkPos(key.x, key.z); var directory = regionPath(this.server, level);
                     var path = directory.resolve("r." + position.getRegionX() + "." + position.getRegionZ() + ".mca");
                     snapshots = List.of();
                     if (Files.isRegularFile(path)) try (var region = new RegionFile(path, directory, false); var input = region.getChunkDataInputStream(position)) {
-                        if (input != null) snapshots = RegionNbtImporter.read(level.registryAccess(), level.getMinSection(), level.getSectionsCount(), key.x, key.z,
-                                RegionNbtImporter.readNbt(input, 32L << 20)).orElse(List.of());
+                        if (input != null) {
+                            var tag = RegionNbtImporter.readNbt(input, 32L << 20, true);
+                            snapshots = RegionNbtImporter.read(level.registryAccess(), level.getMinSection(), level.getSectionsCount(), key.x, key.z, tag).orElse(List.of());
+                            savedSupported = StraightTrackReader.supportedSaved(query.key, tag);
+                        }
                     }
                     available = !snapshots.isEmpty();
                 }
-                var chunk = available ? StraightTrackReader.read(query.key, query.version, snapshots, query.unsupported, query.live == null) : null;
+                var chunk = available ? StraightTrackReader.read(query.key, query.version, snapshots, query.unsupported, savedSupported, query.live == null) : null;
                 boolean found = available;
                 complete(() -> finishTrackQuery(query, new TrackRead(chunk, found)));
             } catch (IOException | RuntimeException error) {

@@ -51,6 +51,10 @@ final class RegionNbtImporter {
 
     /** Retain only LOD input; scheduled ticks, block entities and mod attachments need no allocation. */
     static CompoundTag readNbt(DataInput input, long budget) throws IOException {
+        return readNbt(input, budget, false);
+    }
+    /** Track-only callers also inspect saved BE appearance flags; normal terrain reads still skip them. */
+    static CompoundTag readNbt(DataInput input, long budget, boolean trackEntities) throws IOException {
         if (input.readUnsignedByte() != Tag.TAG_COMPOUND) throw new IOException("Chunk NBT root must be a compound");
         var accounter = new NbtAccounter(budget);
         accounter.accountBytes(53); // Root type, object and compound allocation, as in NbtIo/CompoundTag.
@@ -59,7 +63,8 @@ final class RegionNbtImporter {
         int type;
         while ((type = input.readUnsignedByte()) != Tag.TAG_END) {
             String name = input.readUTF();
-            if (name.equals("Status") || name.equals("xPos") || name.equals("zPos") || name.equals(ChunkSerializer.SECTIONS_TAG)) {
+            if (name.equals("Status") || name.equals("xPos") || name.equals("zPos") || name.equals(ChunkSerializer.SECTIONS_TAG)
+                    || trackEntities && name.equals("block_entities")) {
                 accounter.accountBytes(1);
                 accounter.readUTF(name);
                 accounter.accountBytes(68L + 2L * name.length());
