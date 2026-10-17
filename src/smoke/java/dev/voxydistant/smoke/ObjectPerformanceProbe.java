@@ -35,6 +35,9 @@ public final class ObjectPerformanceProbe {
     private static String scene = "players";
     private static long tick, startTime, stopTime;
     private static long pendingTickNanos;
+    private static long trackCaptureMax,trackCaptureTotal,trackUploadMax,trackUploadTotal,trackUploadBytesMax,trackUploadBytesTotal;
+    private static long trackCaptureItemMax,trackBuildMax;
+    private static boolean trackCaptureItemAvailable;
     private static int commandTicks;
     private static String lastCommand = "", reportId;
     private static Connection source;
@@ -77,6 +80,8 @@ public final class ObjectPerformanceProbe {
                         case "start" -> {
                             if (finishing) throw new IllegalStateException("Previous GPU queries are still draining");
                             TICK.reset(); CLIENT.reset(); FRAME.reset(); SUBMIT.reset(); GPU.reset(); TEXTURES.clear(); pendingTickNanos = 0;
+                            trackCaptureMax=trackCaptureTotal=trackUploadMax=trackUploadTotal=trackUploadBytesMax=trackUploadBytesTotal=trackCaptureItemMax=trackBuildMax=0;
+                            trackCaptureItemAvailable=false;
                             queryDrops = 0; visibleMin = drawMin = Integer.MAX_VALUE; visibleMax = drawMax = 0;
                             visibleVehicleMin = Integer.MAX_VALUE; visibleVehicleMax = 0;
                             startTime = System.nanoTime(); recording = true;
@@ -151,6 +156,12 @@ public final class ObjectPerformanceProbe {
         CLIENT.add(elapsed); FRAME.add(elapsed + pendingTickNanos); pendingTickNanos = 0;
         int visible = ObjectClient.visible(); visibleMin = Math.min(visibleMin, visible); visibleMax = Math.max(visibleMax, visible);
         int vehicles = ObjectClient.visibleVehicles(); visibleVehicleMin = Math.min(visibleVehicleMin, vehicles); visibleVehicleMax = Math.max(visibleVehicleMax, vehicles);
+        var tracks=ObjectClient.diagnostics();
+        long capture=((Number)tracks.get("trackCaptureNanos")).longValue(),upload=((Number)tracks.get("trackUploadNanos")).longValue(),bytes=((Number)tracks.get("trackUploadBytes")).longValue();
+        trackCaptureMax=Math.max(trackCaptureMax,capture);trackCaptureTotal+=capture;
+        trackUploadMax=Math.max(trackUploadMax,upload);trackUploadTotal+=upload;trackUploadBytesMax=Math.max(trackUploadBytesMax,bytes);trackUploadBytesTotal+=bytes;
+        trackBuildMax=Math.max(trackBuildMax,((Number)tracks.get("trackBuildNanos")).longValue());
+        if(tracks.containsKey("trackMaxCaptureItemNanos")){trackCaptureItemAvailable=true;trackCaptureItemMax=Math.max(trackCaptureItemMax,((Number)tracks.get("trackMaxCaptureItemNanos")).longValue());}
     }
 
     public static long rendererStart(List<me.cortex.voxy.client.core.rendering.objects.DistantObjectRenderer.Instance> instances) {
@@ -200,6 +211,10 @@ public final class ObjectPerformanceProbe {
         out.addProperty("skin_scope", "Distinct synthetic player UUIDs use Minecraft default skins; unique texture IDs include vehicles and do not imply independent custom skins");
         out.add("client_tick", TICK.json()); out.add("client_render", CLIENT.json()); out.add("client_tick_plus_render", FRAME.json()); out.add("renderer_submit", SUBMIT.json());
         out.add("renderer_gpu", GPU.json());
+        var trackWork=new JsonObject();trackWork.addProperty("capture_step_max_ms",trackCaptureMax/1e6);trackWork.addProperty("capture_step_total_ms",trackCaptureTotal/1e6);
+        if(trackCaptureItemAvailable)trackWork.addProperty("capture_item_max_ms",trackCaptureItemMax/1e6);trackWork.addProperty("worker_build_observed_max_ms",trackBuildMax/1e6);
+        trackWork.addProperty("upload_step_max_ms",trackUploadMax/1e6);trackWork.addProperty("upload_step_total_ms",trackUploadTotal/1e6);
+        trackWork.addProperty("upload_step_max_bytes",trackUploadBytesMax);trackWork.addProperty("upload_total_bytes",trackUploadBytesTotal);out.add("track_work",trackWork);
         write("object-perf-result.json", out); finishing = false; release();
     }
 

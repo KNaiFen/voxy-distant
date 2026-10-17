@@ -25,6 +25,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class LodBenchmark {
     public static final Path OUTPUT=Path.of(System.getProperty("voxyDistant.benchmarkOutput"));
     public LodBenchmark() {
+        if(Boolean.getBoolean("voxyDistant.createTrackSmoke")&&net.minecraftforge.fml.ModList.get().isLoaded("create")) {
+            try {Class.forName("dev.voxydistant.smoke.CreateTrackSmoke").getConstructor().newInstance();}
+            catch(ReflectiveOperationException error){throw new IllegalStateException(error);}
+        }
         if(Boolean.getBoolean("voxyDistant.createSourceMetrics"))MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.TickEvent.ServerTickEvent event)->{
             if(event.phase!=net.minecraftforge.event.TickEvent.Phase.END)return;
             try {java.nio.file.Files.writeString(OUTPUT.resolve("create-source-samples.jsonl"),new com.google.gson.Gson().toJson(dev.voxydistant.compat.create.CreateSources.diagnostics())+"\n",java.nio.file.StandardOpenOption.CREATE,java.nio.file.StandardOpenOption.APPEND);}

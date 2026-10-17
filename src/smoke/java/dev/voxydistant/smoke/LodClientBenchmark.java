@@ -396,6 +396,24 @@ public final class LodClientBenchmark {
                         else if(command.equals("entity-distance")){mc.options.entityDistanceScaling().set(request.get("scale").getAsDouble());}
                         else if(command.equals("object-capacity")){DistantConfig.OBJECT_LIMIT.set(request.get("count").getAsInt());}
                         else if(command.equals("object-enabled")){DistantConfig.OBJECTS.set(request.get("enabled").getAsBoolean());}
+                        else if(command.equals("track-enabled")){DistantConfig.TRACKS.set(request.get("enabled").getAsBoolean());}
+                        else if(command.equals("track-simplify")){DistantConfig.TRACK_SIMPLIFY.set(request.get("enabled").getAsBoolean());}
+                        else if(command.equals("track-rapid-toggle")){DistantConfig.TRACKS.set(false);dev.voxydistant.client.objects.ObjectClient.tick();DistantConfig.TRACKS.set(true);dev.voxydistant.client.objects.ObjectClient.tick();}
+                        else if(command.equals("track-state")){
+                            var tracks=new com.google.gson.JsonArray();
+                            var manager=dev.engine_room.flywheel.api.visualization.VisualizationManager.get(mc.level);
+                            for(var pos:new net.minecraft.core.BlockPos[]{new net.minecraft.core.BlockPos(-16,0,0),new net.minecraft.core.BlockPos(-32,0,16),new net.minecraft.core.BlockPos(-16,12,64),new net.minecraft.core.BlockPos(-32,12,80)}){
+                                var item=new JsonObject();item.addProperty("position",pos.toShortString());
+                                boolean loaded=mc.level.hasChunk(pos.getX()>>4,pos.getZ()>>4);item.addProperty("chunkLoaded",loaded);
+                                var block=loaded?mc.level.getBlockEntity(pos):null;
+                                item.addProperty("trackBlockEntity",block instanceof com.simibubi.create.content.trains.track.TrackBlockEntity);
+                                if(block instanceof com.simibubi.create.content.trains.track.TrackBlockEntity track)item.addProperty("connections",track.getConnections().size());
+                                item.addProperty("flywheelSupported",dev.engine_room.flywheel.api.visualization.VisualizationManager.supportsVisualization(mc.level));
+                                item.addProperty("activeVisual",manager!=null&&manager.blockEntities() instanceof dev.engine_room.flywheel.impl.visualization.VisualManagerImpl<?,?> visuals&&visuals.getStorage() instanceof dev.engine_room.flywheel.impl.visualization.storage.BlockEntityStorage storage&&storage.visualAtPos(pos.asLong())!=null);
+                                tracks.add(item);
+                            }
+                            var details=state();details.add("trackEndpoints",tracks);ack(id,"ok",details);
+                        }
                         else if(command.equals("object-rapid-reentry")){DistantConfig.OBJECTS.set(false);dev.voxydistant.client.objects.ObjectClient.tick();DistantConfig.OBJECTS.set(true);dev.voxydistant.client.objects.ObjectClient.tick();}
                         else if(command.equals("render-distance")){mc.options.renderDistance().set(request.get("chunks").getAsInt());mc.levelRenderer.needsUpdate();}
                         else if(command.equals("scoping")){boolean enabled=request.get("enabled").getAsBoolean();mc.options.keyUse.setDown(enabled);if(enabled)mc.gameMode.useItem(mc.player,net.minecraft.world.InteractionHand.MAIN_HAND);else mc.gameMode.releaseUsingItem(mc.player);}
@@ -467,7 +485,7 @@ public final class LodClientBenchmark {
                         else if(command.equals("screenshot")){capture=request;}
                         else if(command.startsWith("settings-")){try{SettingsClientCheck.command(request);}catch(ReflectiveOperationException ex){throw new IllegalStateException(ex);}}
                         else throw new IllegalArgumentException("Unknown acceptance command "+command);
-                        if(!command.equals("objects")&&!command.equals("player-mode")&&!command.equals("rebuild-ui")&&!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("perf-probe")&&!command.equals("missing-version-check")&&!command.equals("loaded-audit")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance")&&!command.equals("worker-allocation-check"))ack(id,"ok",state());
+                        if(!command.equals("track-state")&&!command.equals("objects")&&!command.equals("player-mode")&&!command.equals("rebuild-ui")&&!command.equals("screenshot")&&!command.equals("request-check")&&!command.equals("perf-probe")&&!command.equals("missing-version-check")&&!command.equals("loaded-audit")&&!command.equals("discovery-state")&&!command.equals("local-cache-check")&&!command.equals("model-resources")&&!command.equals("identity-cache")&&!command.equals("identity-performance")&&!command.equals("worker-allocation-check"))ack(id,"ok",state());
                     }catch(RuntimeException ex){com.mojang.logging.LogUtils.getLogger().error("Client acceptance command failed: "+id,ex);var details=state();details.addProperty("error",ex.toString());ack(id,"error",details);}
                 }
             }
