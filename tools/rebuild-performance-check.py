@@ -6,6 +6,7 @@ p.add_argument('--preflight','--dry-run',dest='preflight',action='store_true',he
 p.add_argument('--launch-build',type=Path,default=Path(__file__).resolve().parents[1]/'build')
 p.add_argument('--server-home',type=Path,help='Existing shared benchmark server; required for preflight')
 p.add_argument('--expected-noxy-version',help='Exact Noxy mods.toml version required for preflight')
+p.add_argument('--sample-contract',choices=['season-60','a10-260'],default='season-60',help='Season uses the existing 60 FPS rebuild command; A10 rejects that cap until its live fixture is updated')
 a=p.parse_args();b=a.environment.resolve();o=b/'out/client'
 if a.preflight:
  if a.server_home is None or a.expected_noxy_version is None:p.error('--preflight requires --server-home and --expected-noxy-version')
@@ -80,13 +81,15 @@ if a.preflight:
  if audit(client/'options.txt'):
   options=dict(line.split(':',1) for line in (client/'options.txt').read_text(encoding='utf8').splitlines() if ':' in line)
   if options['enableVsync']!='false':errors.append('fixed sample requires vsync false')
-  if options['maxFps']!='260':errors.append('A10 uncapped sample requires maxFps 260; current='+options['maxFps']+' and rebuild-options currently resets it to 60 (no configuration changed)')
+  expected_fps='60' if a.sample_contract=='season-60' else '260'
+  if options['maxFps']!=expected_fps:errors.append(a.sample_contract+' requires maxFps '+expected_fps+'; current='+options['maxFps']+' (no configuration changed)')
+  if a.sample_contract=='a10-260':errors.append('A10 fixture unresolved: rebuild-options resets maxFps to 60; model-burst and model metrics need a distinct live sampling window')
  if audit(client/'config/oculus.properties'):
   props=dict(line.split('=',1) for line in (client/'config/oculus.properties').read_text(encoding='utf8').splitlines() if '=' in line and not line.startswith('#'))
   if props['enableShaders']=='true':audit(client/'shaderpacks'/props['shaderPack'])
  report=dict(preflight_passed=not errors,errors=errors,launches=launches,versions=versions,inputs=fingerprints,
   scene=dict(world_regions=len(regions),client_cache=str(client/'.voxy'),client_cache_files=len(cache_files),client_cache_bytes=sum(path.stat().st_size for path in cache_files),camera=[0,85.62,32,15,0],dimension='minecraft:overworld',season_order=['mid_winter','mid_spring'],rounds=[True,False,False,True,True,False],idle_before_seconds=5,idle_after_seconds=2,timeout=a.timeout),
-  sampling=dict(required=['owner P95/P99/max','worker CPU core-seconds','GPU stages','drain seconds','heap/direct/GPU peak','identical input hashes'],scope='Existing stationary season harness; A10 model burst and A22 fixed object route/three-ledger metrics still need explicit fixtures'),
+  sampling=dict(contract=a.sample_contract,required=['owner P95/P99/max','worker CPU core-seconds','GPU stages','drain seconds','heap/direct/GPU peak','identical input hashes'],scope='Existing stationary season harness; A10 model burst and A22 fixed object route/three-ledger metrics still need explicit fixtures'),
   not_run=['No games/processes started','No world/cache copied','No instance configuration changed'],
   remaining=['Explicit authorization to launch and mutate the shared benchmark world/client','Freeze active time/weather/season and fixed camera from live acknowledgements','A10/A22 fixture and metric readiness before claiming their baseline'])
  print(json.dumps(report,ensure_ascii=False,indent=2));raise SystemExit(0 if not errors else 2)
