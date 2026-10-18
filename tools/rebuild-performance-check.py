@@ -6,8 +6,10 @@ p.add_argument('--preflight','--dry-run',dest='preflight',action='store_true',he
 p.add_argument('--launch-build',type=Path,default=Path(__file__).resolve().parents[1]/'build')
 p.add_argument('--server-home',type=Path,help='Existing shared benchmark server; required for preflight')
 p.add_argument('--expected-noxy-version',help='Exact Noxy mods.toml version required for preflight')
-p.add_argument('--sample-contract',choices=['season-60','a10-260'],default='season-60',help='Season uses the existing 60 FPS rebuild command; A10 rejects that cap until its live fixture is updated')
+p.add_argument('--sample-contract',choices=['season-60','a10-260'],default='season-60',help='Explicit FPS contract; --mode model-burst selects a10-260')
+p.add_argument('--mode',choices=['season','model-burst'],default='season')
 a=p.parse_args();b=a.environment.resolve();o=b/'out/client'
+if a.mode=='model-burst':a.sample_contract='a10-260'
 if a.preflight:
  if a.server_home is None or a.expected_noxy_version is None:p.error('--preflight requires --server-home and --expected-noxy-version')
  build=a.launch_build.resolve();server=a.server_home.resolve();client=b/'client';errors=[];fingerprints={};launches={};versions={}
@@ -61,7 +63,9 @@ if a.preflight:
   command=[value for value in args if not value.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
   command[1:1]=['-Xmx8G','-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.rebuildBench=true','-DvoxyDistant.benchmarkOutput='+str(b/'out'/side),'-Dfml.modFolders='+folders]
   command+=['--mixin.config','distant_benchmark.mixins.json']
-  if side=='client':command[1:1]=['-DvoxyDistant.fixedCamera=true'];command+=['--username','LodBench','--width','1280','--height','720']
+  if side=='client':
+   command[1:1]=['-DvoxyDistant.fixedCamera=true']+(['-DvoxyDistant.modelMetrics=true'] if a.mode=='model-burst' else [])
+   command+=['--username','LodBench','--width','1280','--height','720']
   launches[side]=dict(cwd=str(home),MOD_CLASSES=folders,argv=command,windows_command=subprocess.list2cmdline(command))
   for path in sorted((home/'mods').glob('*.jar')):audit(path)
  for path in [server/'world/level.dat',server/'server.properties',server/'config/sereneseasons/seasons.toml',client/'config/sereneseasons/seasons.toml',client/'options.txt',client/'config/noxy-config.json',client/'config/noxy-render.json',client/'config/voxy_distant.toml',client/'config/oculus.properties']:
@@ -83,20 +87,23 @@ if a.preflight:
   if options['enableVsync']!='false':errors.append('fixed sample requires vsync false')
   expected_fps='60' if a.sample_contract=='season-60' else '260'
   if options['maxFps']!=expected_fps:errors.append(a.sample_contract+' requires maxFps '+expected_fps+'; current='+options['maxFps']+' (no configuration changed)')
-  if a.sample_contract=='a10-260':errors.append('A10 fixture unresolved: rebuild-options resets maxFps to 60; model-burst and model metrics need a distinct live sampling window')
+  if a.sample_contract=='a10-260' and a.mode!='model-burst':errors.append('a10-260 requires explicit --mode model-burst; season rebuild-options resets FPS to 60')
  if audit(client/'config/oculus.properties'):
   props=dict(line.split('=',1) for line in (client/'config/oculus.properties').read_text(encoding='utf8').splitlines() if '=' in line and not line.startswith('#'))
   if props['enableShaders']=='true':audit(client/'shaderpacks'/props['shaderPack'])
  report=dict(preflight_passed=not errors,errors=errors,launches=launches,versions=versions,inputs=fingerprints,
   scene=dict(world_regions=len(regions),client_cache=str(client/'.voxy'),client_cache_files=len(cache_files),client_cache_bytes=sum(path.stat().st_size for path in cache_files),camera=[0,85.62,32,15,0],dimension='minecraft:overworld',season_order=['mid_winter','mid_spring'],rounds=[True,False,False,True,True,False],idle_before_seconds=5,idle_after_seconds=2,timeout=a.timeout),
-  sampling=dict(contract=a.sample_contract,required=['owner P95/P99/max','worker CPU core-seconds','GPU stages','drain seconds','heap/direct/GPU peak','identical input hashes'],scope='Existing stationary season harness; A10 model burst and A22 fixed object route/three-ledger metrics still need explicit fixtures'),
+  sampling=dict(contract=a.sample_contract,mode=a.mode,workload='One full Block.BLOCK_STATE_REGISTRY request after renderer reset; live count/SHA256 captured' if a.mode=='model-burst' else 'Six season ABBA rounds',required=['owner P95/P99/max','worker CPU core-seconds','GPU stages','drain seconds','heap/direct/GPU peak','identical input hashes'],scope='Model burst captures frame tails/process CPU/model queues/resources; exact direct/GPU ledger, worker core-seconds and A22 object route remain incomplete'),
   not_run=['No games/processes started','No world/cache copied','No instance configuration changed'],
-  remaining=['Explicit authorization to launch and mutate the shared benchmark world/client','Freeze active time/weather/season and fixed camera from live acknowledgements','A10/A22 fixture and metric readiness before claiming their baseline'])
+  remaining=['Explicit authorization to launch the shared benchmark world/client','Freeze active time/weather/season and fixed camera from live acknowledgements','A10 exact worker/direct/GPU accounting and A22 object fixture before claiming complete baseline'])
  print(json.dumps(report,ensure_ascii=False,indent=2));raise SystemExit(0 if not errors else 2)
 def state():return json.loads((o/'states.jsonl').read_text(encoding='utf8').splitlines()[-1])
 def command(name,**fields):
  identity=name+str(time.time_ns());(o/'client-command.json').write_text(json.dumps(dict(id=identity,command=name,**fields)));reply=o/'acks'/f'{identity}.json'
- while not reply.exists():time.sleep(.05)
+ deadline=time.monotonic()+a.timeout
+ while not reply.exists():
+  if time.monotonic()>deadline:raise TimeoutError(name)
+  time.sleep(.05)
  value=json.loads(reply.read_text(encoding='utf8'))
  if value['result']!='ok':raise RuntimeError(value)
  return value
@@ -116,6 +123,31 @@ def wait_idle():
   if time.monotonic()>deadline:raise TimeoutError(s)
   time.sleep(.2)
 results=[]
+if a.mode=='model-burst':
+ # One fresh renderer and one registry burst per process. Repeated hot bursts would mostly deduplicate.
+ command('cpu-view');command('renderer');wait_idle()
+ before=state()
+ if not before['in_world'] or before['max_fps']!=260 or before['vsync']:raise RuntimeError('model burst requires in-world uncapped fixed camera')
+ for key,expected in [('camera_x',0),('camera_y',85.62),('camera_z',32),('camera_pitch',15),('camera_yaw',0)]:
+  if abs(before[key]-expected)>.02:raise RuntimeError('fixed camera mismatch: '+key)
+ cpu_before=int(sample()['process_cpu_ns']);trigger=command('model-burst');start=trigger['nano_time'];deadline=time.monotonic()+a.timeout;stable=None;first_idle=None
+ peaks={key:0 for key in ['model_pending','model_parked','model_upload_queue']}
+ while True:
+  s=state()
+  for key in peaks:peaks[key]=max(peaks[key],s[key])
+  if s['nano_time']>start and idle(s) and all(s[key]==0 for key in peaks):
+   if stable is None:stable=s['nano_time'];first_idle=stable
+   if s['nano_time']-stable>=2_000_000_000:break
+  else:stable=None;first_idle=None
+  if time.monotonic()>deadline:raise TimeoutError(s)
+  time.sleep(.2)
+ if s['model_failures']!=before['model_failures']:raise RuntimeError('model burst increased mesh failures')
+ frames=sorted(int(r['frame_ns'])/1e6 for r in csv.DictReader((o/'frames.csv').open(encoding='utf8')) if start<=int(r['time_ns'])<=first_idle and r['in_world']=='true')
+ if not frames:raise RuntimeError('empty model burst frame window')
+ q=lambda percent:frames[math.ceil(len(frames)*percent)-1]
+ resources=command('model-resources')
+ result=dict(mode='model-burst',workload_count=s['model_burst_requested'],workload_sha256=s['model_burst_sha256'],trigger_ns=start,complete_ns=first_idle,drain_seconds=(first_idle-start)/1e9,cpu_core_seconds=(int(sample()['process_cpu_ns'])-cpu_before)/1e9,frames=dict(n=len(frames),p95=q(.95),p99=q(.99),maximum=frames[-1]),peaks=peaks,before=before,after=s,resources=resources,limitations=['No exact model direct/GPU ledger yet','CPU includes confirmation interval','One process yields one cold renderer burst; repeat via separate matched launches'])
+ (b/'model-burst-results.json').write_text(json.dumps(result,indent=2),encoding='utf8');print(json.dumps(result),flush=True);raise SystemExit(0)
 # Alternate full/inc pairs in ABBA order, winter and spring transitions identical.
 for index,incremental in enumerate([True,False,False,True,True,False]):
  command('rebuild-options',incremental=incremental,models=False)

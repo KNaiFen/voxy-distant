@@ -11,6 +11,8 @@ import java.util.Collection;
 public final class NoxyModelMetrics {
     public static final boolean ENABLED=Boolean.getBoolean("voxyDistant.modelMetrics");
     private static long uploadCalls,uploadNanos,uploadMax,overBudget;
+    private static int burstRequested;
+    private static String burstSha256;
     public static void uploaded(long nanos) {
         uploadCalls++;uploadNanos+=nanos;uploadMax=Math.max(uploadMax,nanos);
         if(nanos>900_000)overBudget++;
@@ -29,6 +31,8 @@ public final class NoxyModelMetrics {
         state.addProperty("model_upload_ns",uploadNanos);
         state.addProperty("model_upload_max_ns",uploadMax);
         state.addProperty("model_upload_over_budget",overBudget);
+        state.addProperty("model_burst_requested",burstRequested);
+        state.addProperty("model_burst_sha256",burstSha256);
         var config=me.cortex.voxy.common.config.NoxyRenderConfig.CONFIG;
         state.addProperty("model_wait_enabled",config.waitForModels);
         state.addProperty("model_budget_enabled",config.budgetModelUploads);
@@ -38,7 +42,14 @@ public final class NoxyModelMetrics {
         var renderer=IGetVoxyRenderSystem.getNullable();
         var models=(ModelBakerySubsystem)LodMetrics.field(renderer,"modelService");
         var mapper=renderer.getEngine().getMapper();
-        for(var state:Block.BLOCK_STATE_REGISTRY)models.requestBlockBake(mapper.getIdForBlockState(state));
+        try {
+            var digest=java.security.MessageDigest.getInstance("SHA-256");burstRequested=0;
+            for(var state:Block.BLOCK_STATE_REGISTRY){
+                digest.update((net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock())+" "+state+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                models.requestBlockBake(mapper.getIdForBlockState(state));burstRequested++;
+            }
+            burstSha256=java.util.HexFormat.of().formatHex(digest.digest());
+        } catch(java.security.NoSuchAlgorithmException e) {throw new IllegalStateException(e);}
     }
     public static void biomes() {
         var mapper=IGetVoxyRenderSystem.getNullable().getEngine().getMapper();
