@@ -65,6 +65,18 @@ public final class NoxyModelMetrics {
         result.add("secondary_sections",new com.google.gson.Gson().toJsonTree(totals));
         result.add("secondary_uniform",new com.google.gson.Gson().toJsonTree(uniform));
         result.addProperty("active_sections",tracker.getLoadedCacheCount());
+        result.addProperty("secondary_dense_payload_bytes",java.util.Arrays.stream(totals).asLongStream().sum()*32768*Long.BYTES);
+        result.addProperty("secondary_uniform_payload_upper_bound",java.util.Arrays.stream(uniform).asLongStream().sum()*32768*Long.BYTES);
+        java.util.concurrent.ConcurrentLinkedDeque<?> pool;
+        try {
+            var field=me.cortex.voxy.common.world.WorldSection.class.getDeclaredField("ARRAY_REUSE_CACHE");field.setAccessible(true);
+            pool=(java.util.concurrent.ConcurrentLinkedDeque<?>)field.get(null);
+        } catch(ReflectiveOperationException e) {throw new IllegalStateException(e);}
+        int poolArrays=pool.size();
+        result.addProperty("section_pool_arrays",poolArrays);
+        result.addProperty("section_pool_payload_bytes",(long)poolArrays*32768*Long.BYTES);
+        // Active sections can be written concurrently. Do not classify their live arrays under an LRU-only lock.
+        result.addProperty("active_uniform_sampled",false);
         result.addProperty("heap_used",java.lang.management.ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed());
         result.addProperty("heap_max",Runtime.getRuntime().maxMemory());
         try(var output=new java.io.DataOutputStream(java.nio.file.Files.newOutputStream(LodBenchmark.OUTPUT.resolve("mesh-inputs.bin")))){
