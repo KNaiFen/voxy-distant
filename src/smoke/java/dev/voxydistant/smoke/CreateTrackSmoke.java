@@ -19,6 +19,8 @@ import net.minecraftforge.event.server.ServerStartedEvent;
 
 /** Two actual curve connections, one above stone and one floating, without a train. */
 public final class CreateTrackSmoke {
+    private static final java.util.Set<Long> highForced = new java.util.HashSet<>();
+    private static boolean highFixture;
     public CreateTrackSmoke() {
         MinecraftForge.EVENT_BUS.addListener((ServerStartedEvent event) -> {
             if(Boolean.getBoolean("voxyDistant.trackFixtureReadOnly"))return;
@@ -83,6 +85,47 @@ public final class CreateTrackSmoke {
                                         var curve=new BezierConnection(Couple.create(start,end),Couple.create(block.getCurveStart(level,start,level.getBlockState(start),incoming),block.getCurveStart(level,end,level.getBlockState(end),outgoing)),Couple.create(incoming,outgoing),Couple.create(up,up),true,false,TrackMaterial.ANDESITE);
                                         ((TrackBlockEntity)level.getBlockEntity(start)).addConnection(curve);((TrackBlockEntity)level.getBlockEntity(end)).addConnection(curve.secondary());
                                     }
+                                }
+                                case "scale100-high" -> {
+                                    if(highFixture)throw new IllegalStateException("High fixture already active");
+                                    for(int row=0;row<10;row++)for(int column=0;column<10;column++){
+                                        int x=column*32-160,z=row*32+256;
+                                        for(var pos:new BlockPos[]{new BlockPos(x,300,z),new BlockPos(x-16,300,z+16)}){
+                                            if(level.isOutsideBuildHeight(pos)||!level.getWorldBorder().isWithinBounds(pos)||!level.isEmptyBlock(pos)||level.getBlockEntity(pos)!=null)throw new IllegalStateException("High fixture requires empty endpoints: "+pos);
+                                        }
+                                    }
+                                    highForced.addAll(level.getForcedChunks());highFixture=true;
+                                    for(int row=0;row<10;row++)for(int column=0;column<10;column++){
+                                        int x=column*32-160,z=row*32+256;var start=new BlockPos(x,300,z);var end=new BlockPos(x-16,300,z+16);
+                                        for(var pos:new BlockPos[]{start,end})level.setChunkForced(pos.getX()>>4,pos.getZ()>>4,true);
+                                        var track=AllBlocks.TRACK.getDefaultState();
+                                        level.setBlock(start,track.setValue(TrackBlock.SHAPE,TrackShape.XO).setValue(TrackBlock.HAS_BE,true),3);
+                                        level.setBlock(end,track.setValue(TrackBlock.SHAPE,TrackShape.ZO).setValue(TrackBlock.HAS_BE,true),3);
+                                        var incoming=new Vec3(-1,0,0);var outgoing=new Vec3(0,0,-1);var up=new Vec3(0,1,0);var block=(ITrackBlock)track.getBlock();
+                                        var curve=new BezierConnection(Couple.create(start,end),Couple.create(block.getCurveStart(level,start,level.getBlockState(start),incoming),block.getCurveStart(level,end,level.getBlockState(end),outgoing)),Couple.create(incoming,outgoing),Couple.create(up,up),true,false,TrackMaterial.ANDESITE);
+                                        ((TrackBlockEntity)level.getBlockEntity(start)).addConnection(curve);((TrackBlockEntity)level.getBlockEntity(end)).addConnection(curve.secondary());
+                                    }
+                                }
+                                case "remove-scale100-high" -> {
+                                    if(!highFixture)throw new IllegalStateException("No high fixture owned by this run");
+                                    for(int row=0;row<10;row++)for(int column=0;column<10;column++){
+                                        int x=column*32-160,z=row*32+256;
+                                        for(var pos:new BlockPos[]{new BlockPos(x,300,z),new BlockPos(x-16,300,z+16)}){
+                                            level.removeBlock(pos,false);long chunk=net.minecraft.world.level.ChunkPos.asLong(pos.getX()>>4,pos.getZ()>>4);
+                                            if(!highForced.contains(chunk))level.setChunkForced(pos.getX()>>4,pos.getZ()>>4,false);
+                                        }
+                                    }
+                                    if(!level.getForcedChunks().equals(new it.unimi.dsi.fastutil.longs.LongOpenHashSet(highForced)))throw new IllegalStateException("Forced chunks did not restore");
+                                    highFixture=false;highForced.clear();
+                                }
+                                case "verify-scale100-high-clean" -> {
+                                    if(highFixture)throw new IllegalStateException("High fixture still active");
+                                    for(int row=0;row<10;row++)for(int column=0;column<10;column++){
+                                        int x=column*32-160,z=row*32+256;
+                                        for(var pos:new BlockPos[]{new BlockPos(x,300,z),new BlockPos(x-16,300,z+16)})
+                                            if(!level.isEmptyBlock(pos)||level.getBlockEntity(pos)!=null)throw new IllegalStateException("High fixture cleanup incomplete: "+pos);
+                                    }
+                                    System.out.println("HIGH_TRACK_FIXTURE_CLEAN endpoints=200");
                                 }
                                 case "remove-scale100" -> {
                                     for(int row=0;row<10;row++)for(int column=0;column<10;column++){
