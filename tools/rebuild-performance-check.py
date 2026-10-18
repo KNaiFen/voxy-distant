@@ -1,7 +1,95 @@
 """Warm-cache season rebuild comparison; run against the prepared isolated client."""
-import argparse,csv,json,math,statistics,time
+import argparse,csv,hashlib,json,math,statistics,subprocess,sys,time,tomllib,zipfile
 from pathlib import Path
-p=argparse.ArgumentParser();p.add_argument('--environment',type=Path,required=True);p.add_argument('--timeout',type=int,default=300);a=p.parse_args();b=a.environment.resolve();o=b/'out/client'
+p=argparse.ArgumentParser();p.add_argument('--environment',type=Path,required=True);p.add_argument('--timeout',type=int,default=300)
+p.add_argument('--preflight','--dry-run',dest='preflight',action='store_true',help='Read-only launch/input audit; never starts games, writes commands or changes the instance')
+p.add_argument('--launch-build',type=Path,default=Path(__file__).resolve().parents[1]/'build')
+p.add_argument('--server-home',type=Path,help='Existing shared benchmark server; required for preflight')
+p.add_argument('--expected-noxy-version',help='Exact Noxy mods.toml version required for preflight')
+a=p.parse_args();b=a.environment.resolve();o=b/'out/client'
+if a.preflight:
+ if a.server_home is None or a.expected_noxy_version is None:p.error('--preflight requires --server-home and --expected-noxy-version')
+ build=a.launch_build.resolve();server=a.server_home.resolve();client=b/'client';errors=[];fingerprints={};launches={};versions={}
+ def audit(path):
+  path=path.resolve()
+  if not path.is_file():errors.append('missing file: '+str(path));return False
+  digest=hashlib.sha256()
+  with path.open('rb') as stream:
+   for block in iter(lambda:stream.read(1024*1024),b''):digest.update(block)
+  fingerprints[str(path)]=dict(bytes=path.stat().st_size,sha256=digest.hexdigest());return True
+ for side,specname,home in [('client','client',client),('server','smoke',server)]:
+  specpath=build/(specname+'-launch.json')
+  if not audit(specpath):continue
+  spec=json.loads(specpath.read_text(encoding='utf8'));args=spec['args'];java=Path(args[0]);audit(java)
+  classpath=args[args.index('-cp')+1].split(';')
+  for value in classpath:
+   path=Path(value)
+   if not path.exists():errors.append('missing classpath: '+value)
+  noxy=[Path(value) for value in classpath if Path(value).name.startswith('noxy-') and value.endswith('.jar')]
+  if len(noxy)>1 or (len(noxy)!=1 and side=='client'):errors.append(side+': expected exactly one explicit Noxy jar')
+  elif len(noxy)==1:
+   jar=noxy[0]
+   if audit(jar):
+    with zipfile.ZipFile(jar) as archive:mods=tomllib.loads(archive.read('META-INF/mods.toml').decode('utf8'))
+    version=next(item['version'] for item in mods['mods'] if item['modId']=='voxy');versions[side]=version
+    if version!=a.expected_noxy_version:errors.append(side+': Noxy version '+version+' != '+a.expected_noxy_version)
+  elif not noxy:versions[side]='server-only launch; no Noxy dependency'
+  for argument in args:
+   if argument.startswith('@'):
+    argfile=Path(argument[1:].replace('\\\\','\\'))
+    if audit(argfile):
+     lines=argfile.read_text(encoding='utf8').splitlines()
+     for i,line in enumerate(lines):
+      if line in ('--fml.mcVersion','--fml.forgeVersion'):
+       expected='1.20.1' if line=='--fml.mcVersion' else '47.4.20'
+       if lines[i+1]!=expected:errors.append(str(argfile)+': '+line+' mismatch')
+      if line in ('-p','--module-path'):
+       for value in lines[i+1].split(';'):
+        if not Path(value.replace('\\\\','\\')).exists():errors.append('missing module path: '+value)
+      if line.startswith('-DlegacyClassPath.file='):audit(Path(line.split('=',1)[1].replace('\\\\','\\')))
+  folders=spec['mod_classes'].split(';distant_smoke')[0]
+  folders+=';distant_smoke%%'+str(build/'classes/java/smoke')+';distant_smoke%%'+str(build/'resources/smoke')
+  for folder in folders.split(';'):
+   directory=Path(folder.split('%%',1)[1])
+   if not directory.is_dir():errors.append('missing mod classes: '+folder)
+   else:
+    for path in sorted(directory.rglob('*')):
+     if path.is_file():audit(path)
+  for classname in ['LodBenchmark.class','LodClientBenchmark.class']:
+   if not list((build/'classes/java/smoke').rglob(classname)):errors.append('missing smoke class: '+classname)
+  command=[value for value in args if not value.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
+  command[1:1]=['-Xmx8G','-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.rebuildBench=true','-DvoxyDistant.benchmarkOutput='+str(b/'out'/side),'-Dfml.modFolders='+folders]
+  command+=['--mixin.config','distant_benchmark.mixins.json']
+  if side=='client':command[1:1]=['-DvoxyDistant.fixedCamera=true'];command+=['--username','LodBench','--width','1280','--height','720']
+  launches[side]=dict(cwd=str(home),MOD_CLASSES=folders,argv=command,windows_command=subprocess.list2cmdline(command))
+  for path in sorted((home/'mods').glob('*.jar')):audit(path)
+ for path in [server/'world/level.dat',server/'server.properties',server/'config/sereneseasons/seasons.toml',client/'config/sereneseasons/seasons.toml',client/'options.txt',client/'config/noxy-config.json',client/'config/noxy-render.json',client/'config/voxy_distant.toml',client/'config/oculus.properties']:
+  audit(path)
+ regions=sorted((server/'world/region').glob('r.*.mca'))
+ if not regions:errors.append('shared world has no region corpus')
+ for path in regions:audit(path)
+ for path in sorted((client/'config').glob('*')):
+  if path.is_file():audit(path)
+ if not any('SereneSeasons' in path.name for path in (client/'mods').glob('*.jar')):errors.append('stationary season harness requires an explicit SereneSeasons client mod')
+ if not any('SereneSeasons' in path.name for path in (server/'mods').glob('*.jar')):errors.append('rebuild-season sends a server season command; shared server requires SereneSeasons')
+ if not (client/'.voxy').is_dir():errors.append('missing shared warm client cache')
+ properties=dict(line.split('=',1) for line in (server/'server.properties').read_text(encoding='utf8').splitlines() if '=' in line and not line.startswith('#')) if (server/'server.properties').is_file() else {}
+ for key,expected in [('level-name','world'),('server-port','25576'),('level-seed','91739173')]:
+  if properties.get(key)!=expected:errors.append('server '+key+' must be '+expected)
+ cache_files=[path for path in (client/'.voxy').rglob('*') if path.is_file()]
+ if audit(client/'options.txt'):
+  options=dict(line.split(':',1) for line in (client/'options.txt').read_text(encoding='utf8').splitlines() if ':' in line)
+  if options['enableVsync']!='false':errors.append('fixed sample requires vsync false')
+  if options['maxFps']!='260':errors.append('A10 uncapped sample requires maxFps 260; current='+options['maxFps']+' and rebuild-options currently resets it to 60 (no configuration changed)')
+ if audit(client/'config/oculus.properties'):
+  props=dict(line.split('=',1) for line in (client/'config/oculus.properties').read_text(encoding='utf8').splitlines() if '=' in line and not line.startswith('#'))
+  if props['enableShaders']=='true':audit(client/'shaderpacks'/props['shaderPack'])
+ report=dict(preflight_passed=not errors,errors=errors,launches=launches,versions=versions,inputs=fingerprints,
+  scene=dict(world_regions=len(regions),client_cache=str(client/'.voxy'),client_cache_files=len(cache_files),client_cache_bytes=sum(path.stat().st_size for path in cache_files),camera=[0,85.62,32,15,0],dimension='minecraft:overworld',season_order=['mid_winter','mid_spring'],rounds=[True,False,False,True,True,False],idle_before_seconds=5,idle_after_seconds=2,timeout=a.timeout),
+  sampling=dict(required=['owner P95/P99/max','worker CPU core-seconds','GPU stages','drain seconds','heap/direct/GPU peak','identical input hashes'],scope='Existing stationary season harness; A10 model burst and A22 fixed object route/three-ledger metrics still need explicit fixtures'),
+  not_run=['No games/processes started','No world/cache copied','No instance configuration changed'],
+  remaining=['Explicit authorization to launch and mutate the shared benchmark world/client','Freeze active time/weather/season and fixed camera from live acknowledgements','A10/A22 fixture and metric readiness before claiming their baseline'])
+ print(json.dumps(report,ensure_ascii=False,indent=2));raise SystemExit(0 if not errors else 2)
 def state():return json.loads((o/'states.jsonl').read_text(encoding='utf8').splitlines()[-1])
 def command(name,**fields):
  identity=name+str(time.time_ns());(o/'client-command.json').write_text(json.dumps(dict(id=identity,command=name,**fields)));reply=o/'acks'/f'{identity}.json'
