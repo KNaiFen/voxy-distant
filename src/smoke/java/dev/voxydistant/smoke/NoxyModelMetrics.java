@@ -13,6 +13,7 @@ public final class NoxyModelMetrics {
     private static long uploadCalls,uploadNanos,uploadMax,overBudget;
     private static int burstRequested;
     private static String burstSha256;
+    public static void resetWindow() { uploadCalls=uploadNanos=uploadMax=overBudget=0; }
     public static void uploaded(long nanos) {
         uploadCalls++;uploadNanos+=nanos;uploadMax=Math.max(uploadMax,nanos);
         if(nanos>900_000)overBudget++;

@@ -334,6 +334,7 @@ public final class LodClientBenchmark {
                         }
                         else if(command.equals("prediction-toggle")){DistantConfig.MOVEMENT_PREDICTION.set(request.get("enabled").getAsBoolean());}
                         else if(command.equals("cpu-view")){mc.options.pauseOnLostFocus=false;mc.options.enableVsync().set(false);mc.getWindow().updateVsync(false);mc.options.framerateLimit().set(260);mc.getWindow().setFramerateLimit(260);mc.setScreen(null);mc.player.setYRot(0);mc.player.setXRot(15);}
+                        else if(command.equals("model-window-reset")){if(!NoxyModelMetrics.ENABLED)throw new IllegalStateException("Model metrics disabled");NoxyModelMetrics.resetWindow();}
                         else if(command.equals("model-burst")){if(!NoxyModelMetrics.ENABLED)throw new IllegalStateException("Model metrics disabled");NoxyModelMetrics.burst();}
                         else if(command.equals("model-status")){if(!NoxyModelMetrics.ENABLED)throw new IllegalStateException("Model metrics disabled");}
                         else if(command.equals("model-biomes")){NoxyModelMetrics.biomes();}
