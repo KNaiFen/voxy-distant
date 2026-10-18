@@ -130,23 +130,26 @@ if a.mode=='model-burst':
  if not before['in_world'] or before['max_fps']!=260 or before['vsync']:raise RuntimeError('model burst requires in-world uncapped fixed camera')
  for key,expected in [('camera_x',0),('camera_y',85.62),('camera_z',32),('camera_pitch',15),('camera_yaw',0)]:
   if abs(before[key]-expected)>.02:raise RuntimeError('fixed camera mismatch: '+key)
- cpu_before=int(sample()['process_cpu_ns']);trigger=command('model-burst');start=trigger['nano_time'];deadline=time.monotonic()+a.timeout;stable=None;first_idle=None
+ cpu_before=int(sample()['process_cpu_ns']);trigger=command('model-burst');start=trigger['nano_time'];deadline=time.monotonic()+a.timeout;stable=None;first_idle=None;drain_cpu=None
  peaks={key:0 for key in ['model_pending','model_parked','model_upload_queue']}
  while True:
   s=state()
   for key in peaks:peaks[key]=max(peaks[key],s[key])
   if s['nano_time']>start and idle(s) and all(s[key]==0 for key in peaks):
-   if stable is None:stable=s['nano_time'];first_idle=stable
-   if s['nano_time']-stable>=2_000_000_000:break
-  else:stable=None;first_idle=None
+   if stable is None:stable=s['nano_time'];first_idle=stable;drain_cpu=int(sample()['process_cpu_ns'])
+   if s['nano_time']-stable>=2_000_000_000 and s['nano_time']>=start+10_000_000_000:break
+  else:stable=None;first_idle=None;drain_cpu=None
   if time.monotonic()>deadline:raise TimeoutError(s)
   time.sleep(.2)
  if s['model_failures']!=before['model_failures']:raise RuntimeError('model burst increased mesh failures')
- frames=sorted(int(r['frame_ns'])/1e6 for r in csv.DictReader((o/'frames.csv').open(encoding='utf8')) if start<=int(r['time_ns'])<=first_idle and r['in_world']=='true')
+ window_end=start+10_000_000_000
+ frames=sorted(int(r['frame_ns'])/1e6 for r in csv.DictReader((o/'frames.csv').open(encoding='utf8')) if start<=int(r['time_ns'])<=window_end and r['in_world']=='true')
  if not frames:raise RuntimeError('empty model burst frame window')
  q=lambda percent:frames[math.ceil(len(frames)*percent)-1]
  resources=command('model-resources')
- result=dict(mode='model-burst',workload_count=s['model_burst_requested'],workload_sha256=s['model_burst_sha256'],trigger_ns=start,complete_ns=first_idle,drain_seconds=(first_idle-start)/1e9,cpu_core_seconds=(int(sample()['process_cpu_ns'])-cpu_before)/1e9,frames=dict(n=len(frames),p95=q(.95),p99=q(.99),maximum=frames[-1]),peaks=peaks,before=before,after=s,resources=resources,limitations=['No exact model direct/GPU ledger yet','CPU includes confirmation interval','One process yields one cold renderer burst; repeat via separate matched launches'])
+ cpu_rows=[r for r in csv.DictReader((o/'client-samples.csv').open(encoding='utf8')) if start<=int(r['time_ns'])<=window_end]
+ if not cpu_rows:raise RuntimeError('empty fixed-window CPU samples')
+ result=dict(mode='model-burst',workload_count=s['model_burst_requested'],workload_sha256=s['model_burst_sha256'],trigger_ns=start,complete_ns=first_idle,window_end_ns=window_end,window_seconds=10,drain_seconds=(first_idle-start)/1e9,cpu_to_drain_core_seconds=(drain_cpu-cpu_before)/1e9,cpu_window_core_seconds=(int(cpu_rows[-1]['process_cpu_ns'])-cpu_before)/1e9,frames=dict(n=len(frames),p95=q(.95),p99=q(.99),maximum=frames[-1]),peaks=peaks,before=before,after=s,resources=resources,limitations=['No exact model direct/GPU ledger yet','CPU boundaries use latest 5Hz sampler records','Renderer reset is repeated; warmup must be labelled separately'])
  (b/'model-burst-results.json').write_text(json.dumps(result,indent=2),encoding='utf8');print(json.dumps(result),flush=True);raise SystemExit(0)
 # Alternate full/inc pairs in ABBA order, winter and spring transitions identical.
 for index,incremental in enumerate([True,False,False,True,True,False]):
