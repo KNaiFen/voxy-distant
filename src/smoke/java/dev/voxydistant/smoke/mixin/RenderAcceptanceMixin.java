@@ -23,7 +23,17 @@ public final class RenderAcceptanceMixin {
         @Inject(method="renderOpaque(Lme/cortex/voxy/client/core/rendering/section/backend/mdic/MDICViewport;)V", at=@At("HEAD"))
         private void opaque(MDICViewport view, CallbackInfo ci) { ObjectPerformanceProbe.acceptanceStage(0, view); }
         @Inject(method="renderTranslucent(Lme/cortex/voxy/client/core/rendering/section/backend/mdic/MDICViewport;)V", at=@At("RETURN"))
-        private void translucent(MDICViewport view, CallbackInfo ci) { ObjectPerformanceProbe.acceptanceStage(1, view); }
+        private void translucent(MDICViewport view, CallbackInfo ci) { ObjectPerformanceProbe.acceptanceExistingCpu(false);ObjectPerformanceProbe.acceptanceStage(1, view); }
+        @Inject(method="renderTranslucent(Lme/cortex/voxy/client/core/rendering/section/backend/mdic/MDICViewport;)V",at=@At("HEAD"))
+        private void translucentHead(MDICViewport view,CallbackInfo ci){ObjectPerformanceProbe.acceptanceExistingCpu(true);}
+    }
+    @Mixin(targets="me.cortex.voxy.client.core.beacon.SeenBeacons",remap=false)
+    @org.spongepowered.asm.mixin.Pseudo
+    public static class BeaconOwners {
+        @Inject(method={"capture","begin"},at=@At("HEAD"))
+        private static void head(CallbackInfo ci){ObjectPerformanceProbe.acceptanceFeature(true);}
+        @Inject(method={"capture","begin"},at=@At("RETURN"))
+        private static void tail(CallbackInfo ci){ObjectPerformanceProbe.acceptanceFeature(false);}
     }
     @Mixin(value=me.cortex.voxy.client.core.AbstractRenderPipeline.class, remap=false)
     public static class Pipeline {
@@ -41,10 +51,18 @@ public final class RenderAcceptanceMixin {
         private void copyTail(Viewport<?> view,int framebuffer,int width,int height,CallbackInfo ci){
             if(!smoke$beaconLate)ObjectPerformanceProbe.acceptanceLocal(1);
         }
+        @Inject(method="finish",at=@At(value="INVOKE",target="Lorg/lwjgl/opengl/GL43C;glCopyImageSubData(IIIIIIIIIIIIIII)V",shift=At.Shift.BEFORE))
+        private void snapshotHead(Viewport<?> view,int framebuffer,int width,int height,CallbackInfo ci){ObjectPerformanceProbe.acceptanceFeature(true);}
+        @Inject(method="finish",at=@At(value="INVOKE",target="Lorg/lwjgl/opengl/GL43C;glCopyImageSubData(IIIIIIIIIIIIIII)V",shift=At.Shift.AFTER))
+        private void snapshotTail(Viewport<?> view,int framebuffer,int width,int height,CallbackInfo ci){ObjectPerformanceProbe.acceptanceFeature(false);}
         @Inject(method="renderBeaconsAfterBlockEntities",at=@At("HEAD"),require=0)
-        private void lateHead(Viewport<?> view,float partial,CallbackInfo ci){smoke$beaconLate=true;ObjectPerformanceProbe.acceptanceLocal(2);}
+        private void lateHead(Viewport<?> view,float partial,CallbackInfo ci){smoke$beaconLate=true;ObjectPerformanceProbe.acceptanceLocal(2);ObjectPerformanceProbe.acceptanceLateCpu(true);}
         @Inject(method="renderBeaconsAfterBlockEntities",at=@At("RETURN"),require=0)
-        private void lateTail(Viewport<?> view,float partial,CallbackInfo ci){ObjectPerformanceProbe.acceptanceLocal(3);smoke$beaconLate=false;}
+        private void lateTail(Viewport<?> view,float partial,CallbackInfo ci){ObjectPerformanceProbe.acceptanceLateCpu(false);ObjectPerformanceProbe.acceptanceLocal(3);smoke$beaconLate=false;}
+        @Inject(method="finish",at=@At("HEAD"))
+        private void existingHead(Viewport<?> view,int framebuffer,int width,int height,CallbackInfo ci){if(smoke$beaconLate)ObjectPerformanceProbe.acceptanceExistingCpu(true);}
+        @Inject(method="finish",at=@At("RETURN"))
+        private void existingTail(Viewport<?> view,int framebuffer,int width,int height,CallbackInfo ci){if(smoke$beaconLate)ObjectPerformanceProbe.acceptanceExistingCpu(false);}
     }
     @Mixin(value=me.cortex.voxy.client.core.gl.shader.Shader.Builder.class, remap=false)
     public static class Compile {

@@ -49,11 +49,13 @@ public final class ObjectPerformanceProbe {
     // Reuse the smoke probe for short acceptance checks of the installed render chain.
     public static final boolean ACCEPTANCE = Boolean.getBoolean("voxyDistant.renderAcceptance");
     private static boolean acceptanceRecording, acceptanceInner;
+    private static final boolean BEACON_DIAGNOSTICS=Boolean.getBoolean("noxy.beaconCorePrototype");
     private static final int[] acceptanceQueries = new int[ACCEPTANCE ? 64 : 0];
     private static final int[] acceptancePending = new int[ACCEPTANCE ? 8 : 0];
-    private static final long[][] acceptanceSamples = new long[ACCEPTANCE ? 65536 : 0][10];
+    private static final long[][] acceptanceSamples = new long[ACCEPTANCE ? 65536 : 0][11];
     private static long acceptanceLocalStart,acceptanceLocalNanos;
     private static int acceptanceLocalMask;
+    private static long acceptanceFeatureCpu,acceptanceFeatureStart,acceptanceLateStart,acceptanceExistingStart;
     private static final java.util.Map<Integer, Boolean> acceptancePrograms = new java.util.HashMap<>();
     private static boolean acceptancePatched;
     private static int acceptanceCount, acceptanceSlot, acceptanceDrops;
@@ -62,6 +64,10 @@ public final class ObjectPerformanceProbe {
     private static me.cortex.voxy.client.core.rendering.Viewport<?> acceptanceView;
 
     public static boolean acceptanceRecording() { return acceptanceRecording; }
+    public static long beaconNativeChestDraws;
+    public static void acceptanceFeature(boolean start){if(!acceptanceRecording||!BEACON_DIAGNOSTICS)return;if(start)acceptanceFeatureStart=System.nanoTime();else acceptanceFeatureCpu+=System.nanoTime()-acceptanceFeatureStart;}
+    public static void acceptanceLateCpu(boolean start){if(!acceptanceRecording||!BEACON_DIAGNOSTICS)return;if(start)acceptanceLateStart=System.nanoTime();else acceptanceFeatureCpu+=System.nanoTime()-acceptanceLateStart;}
+    public static void acceptanceExistingCpu(boolean start){if(!acceptanceRecording||!BEACON_DIAGNOSTICS||acceptanceLateStart==0)return;if(start)acceptanceExistingStart=System.nanoTime();else acceptanceFeatureCpu-=System.nanoTime()-acceptanceExistingStart;}
     public static void acceptanceCompileStart() { if (ACCEPTANCE) acceptancePatched = false; }
     public static void acceptanceSource(int type, String source) {
         if (ACCEPTANCE && type == GL_FRAGMENT_SHADER)
@@ -78,7 +84,7 @@ public final class ObjectPerformanceProbe {
             glQueryCounter(acceptanceQueries[acceptanceSlot * 8 + stage + 1], GL_TIMESTAMP);
     }
     public static void acceptanceLocal(int stage){
-        if(!acceptanceRecording||acceptanceSlot<0)return;
+        if(!acceptanceRecording||!BEACON_DIAGNOSTICS||acceptanceSlot<0)return;
         acceptanceLocalMask|=1<<stage;
         glQueryCounter(acceptanceQueries[acceptanceSlot*8+4+stage],GL_TIMESTAMP);
         if(stage==0)acceptanceLocalNanos=0;
@@ -102,6 +108,7 @@ public final class ObjectPerformanceProbe {
         acceptanceStart = System.nanoTime();
         acceptanceLocalNanos=-1;
         acceptanceLocalMask=0;
+        acceptanceFeatureCpu=0;acceptanceLateStart=0;
         acceptancePoll(); acceptanceFrame++; acceptanceSlot = -1;
         for (int i = 0; i < 8; i++) if (acceptancePending[i] < 0) { acceptanceSlot = i; break; }
         if (acceptanceSlot >= 0) glQueryCounter(acceptanceQueries[acceptanceSlot * 8], GL_TIMESTAMP);
@@ -117,6 +124,7 @@ public final class ObjectPerformanceProbe {
         row[4] = Minecraft.getInstance().level.getGameTime(); row[5] = Float.floatToRawIntBits(partial);
         row[6] = acceptanceStart;
         row[7]=acceptanceLocalNanos;row[8]=-1;row[9]=acceptanceLocalMask;
+        row[10]=acceptanceFeatureCpu;
         if (acceptanceSlot >= 0) acceptancePending[acceptanceSlot] = acceptanceCount;
         acceptanceCount++;
         if (System.nanoTime() >= acceptanceDeadline) {
@@ -214,14 +222,34 @@ public final class ObjectPerformanceProbe {
             out.addProperty("noxySource", me.cortex.voxy.client.core.IrisVoxyRenderPipeline.class.getProtectionDomain().getCodeSource().getLocation().toString());
             if(Boolean.getBoolean("noxy.beaconCorePrototype"))try{out.add("beacons",new com.google.gson.Gson().toJsonTree(Class.forName("me.cortex.voxy.client.core.beacon.SeenBeacons").getMethod("diagnostics").invoke(null)));}catch(ReflectiveOperationException error){throw new IllegalStateException(error);}
             if(Boolean.getBoolean("noxy.beaconCorePrototype")){
-                var world=mc.level;var chunk=world.getChunkSource().getChunk(1,-2,net.minecraft.world.level.chunk.ChunkStatus.FULL,false);
+                int fixtureZ=request.has("fixtureZ")?request.get("fixtureZ").getAsInt():-48,fixtureY=request.has("fixtureY")?request.get("fixtureY").getAsInt():301;
+                var world=mc.level;var chunk=world.getChunkSource().getChunk(1,fixtureZ>>4,net.minecraft.world.level.chunk.ChunkStatus.FULL,false);
                 out.addProperty("beaconNativeFixtureResident",chunk!=null);
                 out.addProperty("clipDepthMode",glGetInteger(org.lwjgl.opengl.GL45C.GL_CLIP_DEPTH_MODE));
-                if(chunk!=null)out.addProperty("beaconNativeFixtureBlock",chunk.getBlockState(new net.minecraft.core.BlockPos(16,305,-32)).toString());
-                var be=world.getBlockEntity(new net.minecraft.core.BlockPos(16,301,-32));
-                out.addProperty("beaconNativeBEState",world.getBlockState(new net.minecraft.core.BlockPos(16,301,-32)).toString());
+                if(chunk!=null)out.addProperty("beaconNativeFixtureBlock",chunk.getBlockState(new net.minecraft.core.BlockPos(16,305,fixtureZ)).toString());
+                var be=world.getBlockEntity(new net.minecraft.core.BlockPos(16,fixtureY,fixtureZ));
+                out.addProperty("beaconNativeBEState",world.getBlockState(new net.minecraft.core.BlockPos(16,fixtureY,fixtureZ)).toString());
                 out.addProperty("beaconNativeBEClass",be==null?"absent":be.getClass().getName());
+                out.addProperty("beaconNativeChestDraws",beaconNativeChestDraws);
                 if(be!=null){var beRenderer=mc.getBlockEntityRenderDispatcher().getRenderer(be);out.addProperty("beaconNativeBEShouldRender",beRenderer!=null&&beRenderer.shouldRender(be,mc.gameRenderer.getMainCamera().getPosition()));}
+                if(request.has("beaconDepth")&&request.get("beaconDepth").getAsBoolean())try{
+                    int pixelX=request.has("pixelX")?request.get("pixelX").getAsInt():960,pixelY=request.has("pixelY")?request.get("pixelY").getAsInt():540;
+                    var depths=new com.google.gson.JsonObject();var pipelineClass=pipeline.getClass();
+                    var sourceField=pipelineClass.getDeclaredField("beaconSource");sourceField.setAccessible(true);int sourceFb=sourceField.getInt(pipeline);
+                    var earlyField=pipelineClass.getDeclaredField("beaconEarlyDepth");earlyField.setAccessible(true);var early=(me.cortex.voxy.client.core.rendering.util.DepthFramebuffer)earlyField.get(pipeline);
+                    var coreField=pipelineClass.getDeclaredField("beaconCore");coreField.setAccessible(true);var core=coreField.get(pipeline);
+                    var fbField=me.cortex.voxy.client.core.AbstractRenderPipeline.class.getDeclaredField("fb");fbField.setAccessible(true);var terrain=(me.cortex.voxy.client.core.rendering.util.DepthFramebuffer)fbField.get(pipeline);
+                    int coreTexture=0;if(core!=null){var coreDepth=core.getClass().getDeclaredField("depth");coreDepth.setAccessible(true);coreTexture=((me.cortex.voxy.client.core.rendering.util.DepthFramebuffer)coreDepth.get(core)).getDepthTex().id;}
+                    var iris=net.irisshaders.iris.Iris.getPipelineManager().getPipelineNullable();var targets=((me.cortex.voxy.client.mixin.iris.IrisRenderingPipelineAccessor)iris).getRenderTargets();
+                    int[] ids={org.lwjgl.opengl.GL45C.glGetNamedFramebufferAttachmentParameteri(sourceFb,GL_DEPTH_ATTACHMENT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME),early==null?0:early.getDepthTex().id,coreTexture,terrain.getDepthTex().id,targets.getDepthTexture()};
+                    String[] labels={"source","early","core","terrain","irisNative"};
+                    for(int i=0;i<ids.length;i++){
+                        var value=new com.google.gson.JsonObject();value.addProperty("texture",ids[i]);
+                        if(ids[i]==0)value.addProperty("status","absent");else{float[] pixel=new float[1];org.lwjgl.opengl.GL45C.glGetTextureSubImage(ids[i],0,pixelX,pixelY,0,1,1,1,GL_DEPTH_COMPONENT,GL_FLOAT,pixel);value.addProperty("depth",pixel[0]);}
+                        depths.add(labels[i],value);
+                    }
+                    depths.addProperty("sourceFramebuffer",sourceFb);depths.addProperty("pixelX",pixelX);depths.addProperty("pixelY",pixelY);depths.add("projection",new com.google.gson.Gson().toJsonTree(acceptanceView.projection.get(new float[16])));depths.add("vanillaProjection",new com.google.gson.Gson().toJsonTree(acceptanceView.vanillaProjection.get(new float[16])));out.add("beaconDepth",depths);
+                }catch(ReflectiveOperationException error){throw new IllegalStateException(error);}
             }
         } else throw new IllegalArgumentException("Unknown acceptance action " + action);
         int error = glGetError(); if (error != 0) throw new IllegalStateException("Acceptance GL error " + error);
