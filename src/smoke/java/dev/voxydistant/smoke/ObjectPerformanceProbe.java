@@ -49,9 +49,11 @@ public final class ObjectPerformanceProbe {
     // Reuse the smoke probe for short acceptance checks of the installed render chain.
     public static final boolean ACCEPTANCE = Boolean.getBoolean("voxyDistant.renderAcceptance");
     private static boolean acceptanceRecording, acceptanceInner;
-    private static final int[] acceptanceQueries = new int[ACCEPTANCE ? 32 : 0];
+    private static final int[] acceptanceQueries = new int[ACCEPTANCE ? 64 : 0];
     private static final int[] acceptancePending = new int[ACCEPTANCE ? 8 : 0];
-    private static final long[][] acceptanceSamples = new long[ACCEPTANCE ? 8192 : 0][7];
+    private static final long[][] acceptanceSamples = new long[ACCEPTANCE ? 65536 : 0][10];
+    private static long acceptanceLocalStart,acceptanceLocalNanos;
+    private static int acceptanceLocalMask;
     private static final java.util.Map<Integer, Boolean> acceptancePrograms = new java.util.HashMap<>();
     private static boolean acceptancePatched;
     private static int acceptanceCount, acceptanceSlot, acceptanceDrops;
@@ -73,37 +75,48 @@ public final class ObjectPerformanceProbe {
         else if (stage == 1) acceptanceTranslucent++;
         else acceptanceFinish++;
         if (acceptanceRecording && acceptanceSlot >= 0 && acceptanceInner && stage != 2)
-            glQueryCounter(acceptanceQueries[acceptanceSlot * 4 + stage + 1], GL_TIMESTAMP);
+            glQueryCounter(acceptanceQueries[acceptanceSlot * 8 + stage + 1], GL_TIMESTAMP);
+    }
+    public static void acceptanceLocal(int stage){
+        if(!acceptanceRecording||acceptanceSlot<0)return;
+        acceptanceLocalMask|=1<<stage;
+        glQueryCounter(acceptanceQueries[acceptanceSlot*8+4+stage],GL_TIMESTAMP);
+        if(stage==0)acceptanceLocalNanos=0;
+        if((stage&1)==0)acceptanceLocalStart=System.nanoTime();else acceptanceLocalNanos+=System.nanoTime()-acceptanceLocalStart;
     }
     private static void acceptancePoll() {
         for (int i = 0; i < acceptancePending.length; i++) if (acceptancePending[i] >= 0) {
-            int base = i * 4;
+            int base = i * 8;
             if (glGetQueryObjecti(acceptanceQueries[base + 3], GL_QUERY_RESULT_AVAILABLE) == 0) continue;
             var row = acceptanceSamples[acceptancePending[i]];
             row[2] = glGetQueryObjecti64(acceptanceQueries[base + 3], GL_QUERY_RESULT)
                     - glGetQueryObjecti64(acceptanceQueries[base], GL_QUERY_RESULT);
             if (acceptanceInner) row[3] = glGetQueryObjecti64(acceptanceQueries[base + 2], GL_QUERY_RESULT)
                     - glGetQueryObjecti64(acceptanceQueries[base + 1], GL_QUERY_RESULT);
+            if((row[9]&3)==3){row[8]=glGetQueryObjecti64(acceptanceQueries[base+5],GL_QUERY_RESULT)-glGetQueryObjecti64(acceptanceQueries[base+4],GL_QUERY_RESULT);if((row[9]&12)==12)row[8]+=glGetQueryObjecti64(acceptanceQueries[base+7],GL_QUERY_RESULT)-glGetQueryObjecti64(acceptanceQueries[base+6],GL_QUERY_RESULT);}
             acceptancePending[i] = -1;
         }
     }
     public static void acceptanceFrameHead() {
         if (!acceptanceRecording) return;
         acceptanceStart = System.nanoTime();
+        acceptanceLocalNanos=-1;
+        acceptanceLocalMask=0;
         acceptancePoll(); acceptanceFrame++; acceptanceSlot = -1;
         for (int i = 0; i < 8; i++) if (acceptancePending[i] < 0) { acceptanceSlot = i; break; }
-        if (acceptanceSlot >= 0) glQueryCounter(acceptanceQueries[acceptanceSlot * 4], GL_TIMESTAMP);
+        if (acceptanceSlot >= 0) glQueryCounter(acceptanceQueries[acceptanceSlot * 8], GL_TIMESTAMP);
         else acceptanceDrops++;
     }
     public static void acceptanceFrameTail(float partial) {
         if (!acceptanceRecording) return;
         if (acceptanceCount == acceptanceSamples.length) throw new IllegalStateException("Acceptance sample overflow");
-        if (acceptanceSlot >= 0) glQueryCounter(acceptanceQueries[acceptanceSlot * 4 + 3], GL_TIMESTAMP);
+        if (acceptanceSlot >= 0) glQueryCounter(acceptanceQueries[acceptanceSlot * 8 + 3], GL_TIMESTAMP);
         long elapsed = System.nanoTime() - acceptanceStart;
         var row = acceptanceSamples[acceptanceCount];
         row[0] = acceptanceFrame; row[1] = elapsed; row[2] = row[3] = -1;
         row[4] = Minecraft.getInstance().level.getGameTime(); row[5] = Float.floatToRawIntBits(partial);
         row[6] = acceptanceStart;
+        row[7]=acceptanceLocalNanos;row[8]=-1;row[9]=acceptanceLocalMask;
         if (acceptanceSlot >= 0) acceptancePending[acceptanceSlot] = acceptanceCount;
         acceptanceCount++;
         if (System.nanoTime() >= acceptanceDeadline) {
@@ -124,7 +137,7 @@ public final class ObjectPerformanceProbe {
             acceptancePoll();
             for (int pending : acceptancePending) if (pending >= 0) throw new IllegalStateException("Previous acceptance query pending");
             acceptanceInner = request.get("inner").getAsBoolean(); acceptanceCount = acceptanceDrops = 0;
-            acceptanceTickStart = mc.level.getGameTime(); acceptanceDeadline = System.nanoTime() + 5_000_000_000L;
+            acceptanceTickStart = mc.level.getGameTime(); acceptanceDeadline = System.nanoTime() + (request.has("seconds")?request.get("seconds").getAsLong():5)*1_000_000_000L;
             acceptanceRecording = true;
         } else if (action.equals("stop")) {
             if (acceptanceRecording) throw new IllegalStateException("Acceptance window still active");
@@ -138,6 +151,10 @@ public final class ObjectPerformanceProbe {
             acceptanceRecording = false;
             for (int query : acceptanceQueries) if (query != 0) glDeleteQueries(query);
             Arrays.fill(acceptanceQueries, 0); Arrays.fill(acceptancePending, -1);
+        } else if(action.equals("beacon-config")){
+            if(acceptanceRecording)throw new IllegalStateException("Beacon option change in acceptance window");
+            try{var config=Class.forName("me.cortex.voxy.common.config.NoxyRenderConfig").getField("CONFIG").get(null);config.getClass().getField("distantBeacons").setBoolean(config,request.get("enabled").getAsBoolean());config.getClass().getMethod("save").invoke(config);}
+            catch(ReflectiveOperationException error){throw new IllegalStateException(error);}
         } else if (action.equals("options")) {
             mc.options.pauseOnLostFocus = false; mc.options.enableVsync().set(false); mc.getWindow().updateVsync(false);
             mc.options.framerateLimit().set(260); mc.getWindow().setFramerateLimit(260); mc.setScreen(null);
@@ -201,6 +218,10 @@ public final class ObjectPerformanceProbe {
                 out.addProperty("beaconNativeFixtureResident",chunk!=null);
                 out.addProperty("clipDepthMode",glGetInteger(org.lwjgl.opengl.GL45C.GL_CLIP_DEPTH_MODE));
                 if(chunk!=null)out.addProperty("beaconNativeFixtureBlock",chunk.getBlockState(new net.minecraft.core.BlockPos(16,305,-32)).toString());
+                var be=world.getBlockEntity(new net.minecraft.core.BlockPos(16,301,-32));
+                out.addProperty("beaconNativeBEState",world.getBlockState(new net.minecraft.core.BlockPos(16,301,-32)).toString());
+                out.addProperty("beaconNativeBEClass",be==null?"absent":be.getClass().getName());
+                if(be!=null){var beRenderer=mc.getBlockEntityRenderDispatcher().getRenderer(be);out.addProperty("beaconNativeBEShouldRender",beRenderer!=null&&beRenderer.shouldRender(be,mc.gameRenderer.getMainCamera().getPosition()));}
             }
         } else throw new IllegalArgumentException("Unknown acceptance action " + action);
         int error = glGetError(); if (error != 0) throw new IllegalStateException("Acceptance GL error " + error);

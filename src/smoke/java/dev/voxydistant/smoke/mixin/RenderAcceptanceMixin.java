@@ -30,6 +30,22 @@ public final class RenderAcceptanceMixin {
         @Inject(method="runPipeline", at=@At("RETURN"))
         private void finish(Viewport<?> view, int framebuffer, int width, int height, CallbackInfo ci) { ObjectPerformanceProbe.acceptanceStage(2, view); }
     }
+    @Mixin(value=me.cortex.voxy.client.core.NormalRenderPipeline.class,remap=false)
+    public static class Beacon {
+        @org.spongepowered.asm.mixin.Unique private boolean smoke$beaconLate;
+        @Inject(method="finish",at=@At("HEAD"))
+        private void copyHead(Viewport<?> view,int framebuffer,int width,int height,CallbackInfo ci){
+            if(!smoke$beaconLate)ObjectPerformanceProbe.acceptanceLocal(0);
+        }
+        @Inject(method="finish",at=@At("RETURN"))
+        private void copyTail(Viewport<?> view,int framebuffer,int width,int height,CallbackInfo ci){
+            if(!smoke$beaconLate)ObjectPerformanceProbe.acceptanceLocal(1);
+        }
+        @Inject(method="renderBeaconsAfterBlockEntities",at=@At("HEAD"),require=0)
+        private void lateHead(Viewport<?> view,float partial,CallbackInfo ci){smoke$beaconLate=true;ObjectPerformanceProbe.acceptanceLocal(2);}
+        @Inject(method="renderBeaconsAfterBlockEntities",at=@At("RETURN"),require=0)
+        private void lateTail(Viewport<?> view,float partial,CallbackInfo ci){ObjectPerformanceProbe.acceptanceLocal(3);smoke$beaconLate=false;}
+    }
     @Mixin(value=me.cortex.voxy.client.core.gl.shader.Shader.Builder.class, remap=false)
     public static class Compile {
         @Inject(method="compileToProgram", at=@At("HEAD"))

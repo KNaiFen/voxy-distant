@@ -16,6 +16,7 @@ p.add_argument('--water-near-probe',action='store_true',help='Short normal-only 
 p.add_argument('--model-upload-probe',action='store_true',help='One complete installed-package model upload event; diagnostic only')
 p.add_argument('--beacon-core-probe',action='store_true',help='Minimal normal core integration with a temporary verified-air fixture')
 p.add_argument('--beacon-pressure-probe',action='store_true',help='32 real beacon observations with 16 colour segments and subpixel views')
+p.add_argument('--beacon-skip-animation',action='store_true',help='Skip previously verified animation for a focused fixture diagnostic')
 a=p.parse_args();b=a.environment.resolve();o=b/'out/client'
 def acceptance():
  required=['install_launch','smoke_jar','noxy_install','vd_install','server_home','photon_pack','photon_options']
@@ -76,7 +77,9 @@ def acceptance():
   temporary.write_text(json.dumps(dict(id=key,command=name,**fields)),encoding='utf8');temporary.replace(target);reply=folder/'acks'/(key+'.json');end=time.monotonic()+a.timeout
   while time.monotonic()<end:
    if reply.exists():
-    value=json.loads(reply.read_text(encoding='utf8'))
+    try:value=json.loads(reply.read_text(encoding='utf8'))
+    except PermissionError:
+     report['ackSharingRetries']=report.get('ackSharingRetries',0)+1;time.sleep(.05);continue
     if value['result']!='ok':fail('Client rejected '+name,ack=value);raise RuntimeError(value)
     return value
    if processes['client'].poll() is not None:
@@ -128,6 +131,7 @@ def acceptance():
    if side=='server':wait(lambda:'Done (' in (folder/'console.log').read_text(encoding='utf8',errors='replace'),'server startup')
   wait(lambda:state().get('ready'),'client title');command('connect',address='127.0.0.1:25680');wait(lambda:state().get('in_world') and state().get('lod_hello'),'world and VD handshake')
   command('receive');command('p0-window',action='options')
+  if a.beacon_core_probe or a.beacon_pressure_probe:command('p0-window',action='beacon-config',enabled=True);command('renderer')
   if a.controlled_failure:raise RuntimeError('CONTROLLED_PRECONDITION_FAILURE after connect/receive/options')
   if a.beacon_pressure_probe:
    console('gamemode spectator LodBench');console('tp LodBench 16 300 100 0 0');command('move-camera',x=16,y=300,z=100,yaw=0,pitch=0);command('render-distance',chunks=8);command('fov',degrees=70);time.sleep(5)
@@ -159,14 +163,15 @@ def acceptance():
    report['beacon_fixture']=True;save();console('fill 15 298 127 17 298 129 minecraft:iron_block');console('setblock 16 299 128 minecraft:beacon');console('setblock 16 305 128 minecraft:red_stained_glass');console('setblock 16 310 128 minecraft:blue_stained_glass');time.sleep(10)
    report['beaconNear']=command('p0-status');console('tp LodBench 16 300 -64 0 0');command('move-camera',x=16,y=300,z=-64,yaw=0,pitch=0);command('render-distance',chunks=2);time.sleep(5)
    report['beaconFar']=command('p0-status');report['beaconFarShot']=command('screenshot');save()
-   report['beaconAnimationStart']=command('p0-status');animation=run/'animation';animation.mkdir()
-   from PIL import Image
-   for index in range(12):
-    shot=command('screenshot');path=Path(shot['path']) if 'path' in shot else max((run/'out/client/screenshots').glob('*.png'),key=lambda q:q.stat().st_mtime_ns)
-    with Image.open(path) as image:image.crop((920,0,1000,570)).save(animation/(str(index).zfill(2)+'.png'))
-    path.unlink();time.sleep(1.5)
-   report['beaconAnimationEnd']=command('p0-status')
-   if report['beaconAnimationEnd']['tick']-report['beaconAnimationStart']['tick']<320:raise RuntimeError('Animation observation did not cover two rotation periods')
+   if not a.beacon_skip_animation:
+    report['beaconAnimationStart']=command('p0-status');animation=run/'animation';animation.mkdir()
+    from PIL import Image
+    for index in range(12):
+     shot=command('screenshot');path=Path(shot['path'])
+     with Image.open(path) as image:image.crop((920,0,1000,570)).save(animation/(str(index).zfill(2)+'.png'))
+     path.unlink();time.sleep(1.5)
+    report['beaconAnimationEnd']=command('p0-status')
+    if report['beaconAnimationEnd']['tick']-report['beaconAnimationStart']['tick']<320:raise RuntimeError('Animation observation did not cover two rotation periods')
    console('fill 14 299 80 18 319 80 minecraft:blue_stained_glass');time.sleep(3);report['beaconGlass']=command('p0-status');report['beaconGlassShot']=command('screenshot');save()
    console('fill 14 299 80 18 319 80 minecraft:air');time.sleep(2);report['beaconClearShot']=command('screenshot')
    for name,block in [('nativeBlockEntity','minecraft:chest'),('wall','minecraft:stone'),('nativeGlass','minecraft:blue_stained_glass'),('nativeWater','minecraft:water')]:
@@ -174,6 +179,10 @@ def acceptance():
     if name=='nativeWater':console('fill 13 298 -33 19 319 -31 minecraft:barrier')
     if name!='nativeBlockEntity':console('fill 14 299 -32 18 318 -32 '+block)
     time.sleep(3);report[name]=command('p0-status');report[name+'Shot']=command('screenshot');save()
+    if name=='nativeBlockEntity':
+     command('p0-window',action='beacon-config',enabled=False);command('renderer');time.sleep(3);report['nativeBEOff']=command('p0-status');report['nativeBEOffShot']=command('screenshot')
+     command('p0-window',action='beacon-config',enabled=True);command('renderer');time.sleep(3);report['nativeBEOn']=command('p0-status');report['nativeBEOnShot']=command('screenshot');save()
+     report['status']='BEACON_NATIVE_BE_COMPARED';save();return
    console('fill 14 299 -32 18 318 -32 minecraft:air');console('fill 13 298 -33 19 319 -31 minecraft:air');console('tp LodBench 16 300 100 0 0');command('move-camera',x=16,y=300,z=100,yaw=0,pitch=0);command('render-distance',chunks=8);time.sleep(5)
    console('setblock 16 305 128 minecraft:green_stained_glass');time.sleep(5);report['beaconReobserved']=command('p0-status')
    command('renderer');time.sleep(5);report['beaconReloaded']=command('p0-status')
