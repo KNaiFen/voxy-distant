@@ -11,9 +11,27 @@ import java.util.Collection;
 public final class NoxyModelMetrics {
     public static final boolean ENABLED=Boolean.getBoolean("voxyDistant.modelMetrics");
     private static long uploadCalls,uploadNanos,uploadMax,overBudget;
+    private static long modelCalls,modelNanos,modelMax,modelLongItems,textureNanos;
+    private static long modelMaxTextureNanos,modelMaxTextureCallNanos;
+    private static long relocationCalls,relocationNanos,relocationMax,relocationLongItems,relocationCopyNanos,relocationScatterNanos;
     private static int burstRequested;
     private static String burstSha256;
-    public static void resetWindow() { uploadCalls=uploadNanos=uploadMax=overBudget=0; }
+    public static void resetWindow() {
+        uploadCalls=uploadNanos=uploadMax=overBudget=0;
+        modelCalls=modelNanos=modelMax=modelLongItems=textureNanos=0;
+        modelMaxTextureNanos=modelMaxTextureCallNanos=0;
+        relocationCalls=relocationNanos=relocationMax=relocationLongItems=relocationCopyNanos=relocationScatterNanos=0;
+    }
+    public static void modelUploaded(long nanos,long texture,long textureCallMax) {
+        modelCalls++;modelNanos+=nanos;textureNanos+=texture;
+        if(nanos>modelMax){modelMax=nanos;modelMaxTextureNanos=texture;modelMaxTextureCallNanos=textureCallMax;}
+        if(nanos>4_000_000)modelLongItems++;
+    }
+    public static void biomeUploaded(long nanos,long copy,long scatter) {
+        relocationCalls++;relocationNanos+=nanos;relocationMax=Math.max(relocationMax,nanos);
+        relocationCopyNanos+=copy;relocationScatterNanos+=scatter;
+        if(nanos>4_000_000)relocationLongItems++;
+    }
     public static void uploaded(long nanos) {
         uploadCalls++;uploadNanos+=nanos;uploadMax=Math.max(uploadMax,nanos);
         if(nanos>900_000)overBudget++;
@@ -32,6 +50,19 @@ public final class NoxyModelMetrics {
         state.addProperty("model_upload_ns",uploadNanos);
         state.addProperty("model_upload_max_ns",uploadMax);
         state.addProperty("model_upload_over_budget",overBudget);
+        state.addProperty("model_item_calls",modelCalls);
+        state.addProperty("model_item_ns",modelNanos);
+        state.addProperty("model_item_max_ns",modelMax);
+        state.addProperty("model_item_max_texture_ns",modelMaxTextureNanos);
+        state.addProperty("model_item_max_texture_call_ns",modelMaxTextureCallNanos);
+        state.addProperty("model_item_over_4ms",modelLongItems);
+        state.addProperty("model_texture_driver_ns",textureNanos);
+        state.addProperty("model_relocation_calls",relocationCalls);
+        state.addProperty("model_relocation_ns",relocationNanos);
+        state.addProperty("model_relocation_max_ns",relocationMax);
+        state.addProperty("model_relocation_over_4ms",relocationLongItems);
+        state.addProperty("model_relocation_copy_ns",relocationCopyNanos);
+        state.addProperty("model_relocation_scatter_ns",relocationScatterNanos);
         state.addProperty("model_burst_requested",burstRequested);
         state.addProperty("model_burst_sha256",burstSha256);
         var config=me.cortex.voxy.common.config.NoxyRenderConfig.CONFIG;
