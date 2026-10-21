@@ -12,6 +12,8 @@ p.add_argument('--install-launch',type=Path);p.add_argument('--smoke-jar',type=P
 p.add_argument('--runtime-mod',type=Path,action='append',default=[])
 p.add_argument('--photon-pack',type=Path);p.add_argument('--photon-options',type=Path);p.add_argument('--output',type=Path)
 p.add_argument('--controlled-failure',action='store_true')
+p.add_argument('--water-near-probe',action='store_true',help='Short normal-only diagnostic using the optional water smoke hooks')
+p.add_argument('--model-upload-probe',action='store_true',help='One complete installed-package model upload event; diagnostic only')
 a=p.parse_args();b=a.environment.resolve();o=b/'out/client'
 def acceptance():
  required=['install_launch','smoke_jar','noxy_install','vd_install','server_home','photon_pack','photon_options']
@@ -28,6 +30,8 @@ def acceptance():
  client_args=list(install['argv'])
  for flag,value in [('--width','1920'),('--height','1080'),('--username','LodBench'),('--gameDir',str(client))]:client_args[client_args.index(flag)+1]=value
  client_args[1:1]=['-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.fixedCamera=true','-DvoxyDistant.renderAcceptance=true','-DvoxyDistant.benchmarkOutput='+str(run/'out/client')]
+ if a.water_near_probe:client_args[1:1]=['-DvoxyDistant.waterSideAblation=true','-DvoxyDistant.translucentRoiSnapshot=true']
+ if a.model_upload_probe:client_args[1:1]=['-DvoxyDistant.modelMetrics=true','-DvoxyDistant.rebuildBench=true']
  folders=spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(build/'classes/java/smoke')+';distant_smoke%%'+str(build/'resources/smoke')
  server_args=[v for v in spec['args'] if not v.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
  server_args[1:1]=['-Xmx4G','-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(run/'out/server'),'-Dfml.modFolders='+folders]
@@ -122,8 +126,36 @@ def acceptance():
   wait(lambda:state().get('ready'),'client title');command('connect',address='127.0.0.1:25680');wait(lambda:state().get('in_world') and state().get('lod_hello'),'world and VD handshake')
   command('receive');command('p0-window',action='options')
   if a.controlled_failure:raise RuntimeError('CONTROLLED_PRECONDITION_FAILURE after connect/receive/options')
+  if a.water_near_probe:
+   x,y,z=311.36254944560403,171.1789161476868,816.5253820570197
+   console('gamemode spectator LodBench');console(f'tp LodBench {x} {y} {z} -24.33327 12.593665')
+   command('move-camera',x=x,y=y,z=z,yaw=-24.33327,pitch=12.593665);command('render-distance',chunks=2);command('fov',degrees=30);time.sleep(20)
+   report['waterPose']=command('p0-status');report['waterScreenshot']=command('screenshot');save()
+   request=run/'water-request.json';report['status']='WATER_READY_FOR_OBSERVED_ROI';save();end=time.monotonic()+a.timeout
+   while time.monotonic()<end:
+    alive()
+    if request.exists():
+     fields=json.loads(request.read_text(encoding='utf8'));request.unlink();report['waterArm']=command('water-near-combined',action='arm',expectedYaw=-24.33327,expectedPitch=12.593665,**fields)
+     wait(lambda:command('water-near-combined',action='status').get('ready'),'water diagnostic')
+     report.setdefault('waterCaptures',[]).append(command('water-near-combined',action='status'));save()
+     if fields.get('finish'):break
+    time.sleep(.2)
+   else:raise TimeoutError('Observed water ROI request')
+   report['status']='WATER_DIAGNOSTIC_CAPTURED';save();return
   console('gamemode spectator LodBench');console('tp LodBench 0 180 32 0 45');command('move-camera',x=0,y=180,z=32,yaw=0,pitch=45);command('render-distance',chunks=2);command('fov',degrees=70)
   wait(lambda:state().get('camera_pitch')==45 and state().get('render_distance')==2,'camera update');time.sleep(5)
+  if a.model_upload_probe:
+   def cpu_snapshot():
+    sample=list(csv.DictReader((run/'out/client/client-samples.csv').open(encoding='utf8')))[-1]
+    threads={}
+    for row in csv.DictReader((run/'out/client/threads.csv').open(encoding='utf8')):threads[row['id']]=dict(name=row['name'],cpu_ns=int(row['cpu_ns']))
+    return dict(time_ns=int(sample['time_ns']),process_cpu_ns=int(sample['process_cpu_ns']),threads=threads)
+   def drained():
+    value=state();return not value.get('rebuild_node_work',True) and all(value.get(key,-1)==0 for key in ['rebuild_tasks','rebuild_running','rebuild_parked','rebuild_queue','rebuild_upload_bytes','rebuild_geometry_results','rebuild_model_processing','rebuild_model_inflight','rebuild_bakeQueue','rebuild_uploadResults','rebuild_uploadedBatches','rebuild_biomeQueue','model_pending','model_parked','model_upload_queue'])
+   command('renderer');wait(drained,'renderer reset drain');command('model-window-reset');before=command('model-status');cpu_before=cpu_snapshot();command('model-biomes');trigger=command('model-burst');start=time.monotonic()
+   wait(lambda:state().get('model_burst_requested')==trigger['model_burst_requested'] and drained(),'complete model burst drain');after=command('model-status');cpu_after=cpu_snapshot()
+   if any(after[key]!=0 for key in ['model_pending','model_parked','model_upload_queue']):raise RuntimeError('Model event did not fully drain: '+repr(after))
+   report['modelEvent']=dict(before=before,trigger=trigger,after=after,wallSeconds=time.monotonic()-start,cpuBefore=cpu_before,cpuAfter=cpu_after,processCoreSeconds=(cpu_after['process_cpu_ns']-cpu_before['process_cpu_ns'])/1e9,scope='full model-biomes plus registry burst and drain; diagnostic only');report['status']='MODEL_UPLOAD_EVENT_CAPTURED';save();return
   for photon in [False,True]:
    if photon:command('p0-window',action='shader',enabled=True);time.sleep(5)
    before=status(photon);command('p0-window',action='reload');time.sleep(5)
