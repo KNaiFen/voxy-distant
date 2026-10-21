@@ -25,7 +25,7 @@ public final class RenderAcceptanceMixin {
         @Inject(method="renderTranslucent(Lme/cortex/voxy/client/core/rendering/section/backend/mdic/MDICViewport;)V", at=@At("RETURN"))
         private void translucent(MDICViewport view, CallbackInfo ci) { ObjectPerformanceProbe.acceptanceExistingCpu(false);ObjectPerformanceProbe.acceptanceStage(1, view); }
         @Inject(method="renderTranslucent(Lme/cortex/voxy/client/core/rendering/section/backend/mdic/MDICViewport;)V",at=@At("HEAD"))
-        private void translucentHead(MDICViewport view,CallbackInfo ci){ObjectPerformanceProbe.acceptanceExistingCpu(true);}
+        private void translucentHead(MDICViewport view,CallbackInfo ci){ObjectPerformanceProbe.acceptanceTranslucentStart();ObjectPerformanceProbe.acceptanceExistingCpu(true);}
     }
     @Mixin(targets="me.cortex.voxy.client.core.beacon.SeenBeacons",remap=false)
     @org.spongepowered.asm.mixin.Pseudo
@@ -45,7 +45,7 @@ public final class RenderAcceptanceMixin {
         @org.spongepowered.asm.mixin.Unique private boolean smoke$beaconLate;
         @Inject(method="finish",at=@At("HEAD"))
         private void copyHead(Viewport<?> view,int framebuffer,int width,int height,CallbackInfo ci){
-            if(!smoke$beaconLate)ObjectPerformanceProbe.acceptanceLocal(0);
+            if(!smoke$beaconLate)ObjectPerformanceProbe.acceptanceLocalFirst();
         }
         @Inject(method="finish",at=@At("RETURN"))
         private void copyTail(Viewport<?> view,int framebuffer,int width,int height,CallbackInfo ci){

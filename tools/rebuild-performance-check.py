@@ -19,6 +19,7 @@ p.add_argument('--beacon-pressure-probe',action='store_true',help='32 real beaco
 p.add_argument('--beacon-skip-animation',action='store_true',help='Skip previously verified animation for a focused fixture diagnostic')
 p.add_argument('--beacon-cost-probe',action='store_true',help='Run the single 32-column normal representative cost sequence')
 p.add_argument('--beacon-rear-probe',action='store_true',help='Include resident native transparency behind a distant core at render distance 22')
+p.add_argument('--beacon-final-contact',action='store_true',help='Check revised native foreground glass/water and short phase scopes')
 a=p.parse_args();b=a.environment.resolve();o=b/'out/client'
 def acceptance():
  required=['install_launch','smoke_jar','noxy_install','vd_install','server_home','photon_pack','photon_options']
@@ -157,7 +158,7 @@ def acceptance():
     if report[name]['beacons']['lod']!=32:raise RuntimeError('Pressure view did not select 32 whole beacons')
    if a.beacon_cost_probe:
     for index,enabled in enumerate([False,False,False,True,True,False,False,True,True,False,False,True,True,False]):
-     command('p0-window',action='beacon-config',enabled=enabled);reload_start=time.monotonic();command('renderer');time.sleep(30);before=command('p0-status');report.setdefault('beaconReloads',[]).append(dict(index=index,enabled=enabled,seconds=time.monotonic()-reload_start))
+     command('p0-window',action='beacon-config',enabled=enabled);reload_start=time.monotonic();command('renderer');reload_seconds=time.monotonic()-reload_start;time.sleep(30);before=command('p0-status');report.setdefault('beaconReloads',[]).append(dict(index=index,enabled=enabled,seconds=reload_seconds,warmSeconds=30))
      if enabled and before['beacons']['lod']!=32:raise RuntimeError('Cost B did not select 32 columns after reload')
      command('p0-window',action='start',inner=False,seconds=30);time.sleep(31);window=command('p0-window',action='stop');end=time.monotonic()+10
      while window['pending'] and time.monotonic()<end:time.sleep(.1);window=command('p0-window',action='stop')
@@ -174,6 +175,8 @@ def acceptance():
    console('execute if blocks 13 298 -49 19 319 -47 13 270 -49 all run say BEACON_NATIVE_AIR_CONFIRMED')
    wait(lambda:'BEACON_NATIVE_AIR_CONFIRMED' in (run/'out/server/console.log').read_text(encoding='utf8',errors='replace'),'native fixture exact-air check')
    report['beacon_fixture']=True;save();console('fill 15 298 127 17 298 129 minecraft:iron_block');console('setblock 16 299 128 minecraft:beacon');console('setblock 16 305 128 minecraft:red_stained_glass');console('setblock 16 310 128 minecraft:blue_stained_glass');time.sleep(10)
+   if a.beacon_final_contact:
+    console('execute if blocks 13 298 167 19 319 169 13 270 167 all run say BEACON_PREVIOUS_REAR_CLEAN_CONFIRMED');wait(lambda:'BEACON_PREVIOUS_REAR_CLEAN_CONFIRMED' in (run/'out/server/console.log').read_text(encoding='utf8',errors='replace'),'previous rear fixture cleanup verification');report['previousRearFixtureClean']=True
    report['beaconNear']=command('p0-status');console('tp LodBench 16 300 -64 0 0');command('move-camera',x=16,y=300,z=-64,yaw=0,pitch=0);command('render-distance',chunks=2);time.sleep(5)
    report['beaconFar']=command('p0-status');report['beaconFarShot']=command('screenshot');save()
    if not a.beacon_skip_animation:
@@ -193,6 +196,10 @@ def acceptance():
     if name=='nativeWater':console('fill 13 298 -49 19 319 -47 minecraft:barrier')
     if name!='nativeBlockEntity':console('fill 14 299 -48 18 318 -48 '+block)
     time.sleep(3);report[name]=command('p0-status',fixtureY=302);report[name+'Shot']=command('screenshot');save()
+    if a.beacon_final_contact:
+     command('p0-window',action='start',inner=False);time.sleep(6);window=command('p0-window',action='stop');report.setdefault('contactWindows',[]).append(dict(name=name,window=window));save()
+     if window['pending'] or window['drops'] or not window['rows'] or any(row[9]!=15 or row[8]<0 or row[10]<0 for row in window['rows']):raise RuntimeError('Beacon local scope self-check failed')
+     continue
     if name=='nativeBlockEntity':
      command('p0-window',action='beacon-config',enabled=False);command('renderer');time.sleep(3);report['nativeBEOff']=command('p0-status',fixtureY=302);report['nativeBEOffShot']=command('screenshot')
      command('p0-window',action='beacon-config',enabled=True);command('renderer');time.sleep(3);report['nativeBEOn']=command('p0-status',fixtureY=302);report['nativeBEOnShot']=command('screenshot');save()

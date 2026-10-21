@@ -90,6 +90,8 @@ public final class ObjectPerformanceProbe {
         if(stage==0)acceptanceLocalNanos=0;
         if((stage&1)==0)acceptanceLocalStart=System.nanoTime();else acceptanceLocalNanos+=System.nanoTime()-acceptanceLocalStart;
     }
+    public static void acceptanceLocalFirst(){if((acceptanceLocalMask&1)==0)acceptanceLocal(0);}
+    public static void acceptanceTranslucentStart(){if(acceptanceLateStart==0)acceptanceLocalFirst();}
     private static void acceptancePoll() {
         for (int i = 0; i < acceptancePending.length; i++) if (acceptancePending[i] >= 0) {
             int base = i * 8;
