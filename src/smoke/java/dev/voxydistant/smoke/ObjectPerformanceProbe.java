@@ -165,6 +165,9 @@ public final class ObjectPerformanceProbe {
             if(acceptanceRecording)throw new IllegalStateException("Beacon option change in acceptance window");
             try{var config=Class.forName("me.cortex.voxy.common.config.NoxyRenderConfig").getField("CONFIG").get(null);config.getClass().getField("distantBeacons").setBoolean(config,request.get("enabled").getAsBoolean());config.getClass().getMethod("save").invoke(config);}
             catch(ReflectiveOperationException error){throw new IllegalStateException(error);}
+        } else if(action.equals("beacon-graphics")){
+            mc.options.graphicsMode().set(net.minecraft.client.GraphicsStatus.valueOf(request.get("mode").getAsString()));
+            mc.levelRenderer.allChanged();
         } else if (action.equals("options")) {
             mc.options.pauseOnLostFocus = false; mc.options.enableVsync().set(false); mc.getWindow().updateVsync(false);
             mc.options.framerateLimit().set(260); mc.getWindow().setFramerateLimit(260); mc.setScreen(null);
@@ -189,6 +192,9 @@ public final class ObjectPerformanceProbe {
             out.addProperty("fov", mc.options.fov().get()); out.addProperty("distance", mc.options.renderDistance().get());
             out.addProperty("limiter", mc.getWindow().getFramerateLimit()); out.addProperty("vsync", mc.options.enableVsync().get());
             out.addProperty("focused", mc.isWindowActive());
+            out.addProperty("graphics",mc.options.graphicsMode().get().toString());
+            out.addProperty("shaderTransparency",Minecraft.useShaderTransparency());
+            if(pipeline instanceof me.cortex.voxy.client.core.NormalRenderPipeline)try{out.addProperty("beaconPipeline",(boolean)pipeline.getClass().getMethod("hasBeacons").invoke(pipeline));}catch(ReflectiveOperationException error){throw new IllegalStateException(error);}
             out.addProperty("opaque", acceptanceOpaque); out.addProperty("translucent", acceptanceTranslucent);
             out.addProperty("finish", acceptanceFinish); out.addProperty("objectDraws", acceptanceObjectDraws);
             out.addProperty("tick", mc.level.getGameTime()); out.addProperty("sections", ((me.cortex.voxy.client.core.rendering.section.geometry.IGeometryData)LodMetrics.field(system, "geometryData")).getSectionCount());

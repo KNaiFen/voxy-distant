@@ -20,6 +20,7 @@ p.add_argument('--beacon-skip-animation',action='store_true',help='Skip previous
 p.add_argument('--beacon-cost-probe',action='store_true',help='Run the single 32-column normal representative cost sequence')
 p.add_argument('--beacon-rear-probe',action='store_true',help='Include resident native transparency behind a distant core at render distance 22')
 p.add_argument('--beacon-final-contact',action='store_true',help='Check revised native foreground glass/water and short phase scopes')
+p.add_argument('--beacon-graphics-probe',action='store_true',help='Check Fabulous capability gate and restore Fancy on the same installed package')
 a=p.parse_args();b=a.environment.resolve();o=b/'out/client'
 def acceptance():
  required=['install_launch','smoke_jar','noxy_install','vd_install','server_home','photon_pack','photon_options']
@@ -38,7 +39,7 @@ def acceptance():
  client_args[1:1]=['-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.fixedCamera=true','-DvoxyDistant.renderAcceptance=true','-DvoxyDistant.benchmarkOutput='+str(run/'out/client')]
  if a.water_near_probe:client_args[1:1]=['-DvoxyDistant.waterSideAblation=true','-DvoxyDistant.translucentRoiSnapshot=true']
  if a.model_upload_probe:client_args[1:1]=['-DvoxyDistant.modelMetrics=true','-DvoxyDistant.rebuildBench=true']
- if a.beacon_core_probe or a.beacon_pressure_probe:client_args[1:1]=['-Dnoxy.beaconCorePrototype=true']
+ if a.beacon_core_probe or a.beacon_pressure_probe or a.beacon_graphics_probe:client_args[1:1]=['-Dnoxy.beaconCorePrototype=true']
  folders=spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(build/'classes/java/smoke')+';distant_smoke%%'+str(build/'resources/smoke')
  server_args=[v for v in spec['args'] if not v.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
  server_args[1:1]=['-Xmx4G','-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(run/'out/server'),'-Dfml.modFolders='+folders]
@@ -136,8 +137,14 @@ def acceptance():
    if side=='server':wait(lambda:'Done (' in (folder/'console.log').read_text(encoding='utf8',errors='replace'),'server startup')
   wait(lambda:state().get('ready'),'client title');command('connect',address='127.0.0.1:25680');wait(lambda:state().get('in_world') and state().get('lod_hello'),'world and VD handshake')
   command('receive');command('p0-window',action='options')
-  if a.beacon_core_probe or a.beacon_pressure_probe:command('p0-window',action='beacon-config',enabled=True);command('renderer')
+  if a.beacon_core_probe or a.beacon_pressure_probe or a.beacon_graphics_probe:command('p0-window',action='beacon-config',enabled=True);command('renderer')
   if a.controlled_failure:raise RuntimeError('CONTROLLED_PRECONDITION_FAILURE after connect/receive/options')
+  if a.beacon_graphics_probe:
+   command('p0-window',action='beacon-config',enabled=True)
+   for mode in ['FABULOUS','FANCY']:
+    command('p0-window',action='beacon-graphics',mode=mode);command('renderer');time.sleep(3);value=command('p0-status');report[mode]=value;save()
+    if value['beaconPipeline']!=(mode=='FANCY') or value['shaderTransparency']!=(mode=='FABULOUS'):raise RuntimeError('Graphics capability gate mismatch')
+   report['status']='BEACON_GRAPHICS_GATE_PASS';save();return
   if a.beacon_pressure_probe:
    console('gamemode spectator LodBench');console('tp LodBench 16 300 100 0 0');command('move-camera',x=16,y=300,z=100,yaw=0,pitch=0);command('render-distance',chunks=8);command('fov',degrees=70);time.sleep(5)
    console('execute if blocks 9 298 127 23 319 157 9 270 127 all run say BEACON_PRESSURE_AIR_CONFIRMED')
