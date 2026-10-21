@@ -175,7 +175,7 @@ public final class LodClientBenchmark {
         var local=dev.voxydistant.generation.GenerationController.status();state.addProperty("local_completed",local.completed());state.addProperty("local_generating",local.generating());state.addProperty("local_converting",local.converting());state.addProperty("local_bytes",local.bytes());state.addProperty("local_reason",local.reason());state.addProperty("local_failure",local.failure());
         state.addProperty("local_checks",local.checks());state.addProperty("local_submitted",local.submitted());state.addProperty("local_cancelled",local.cancelled());
         SettingsClientCheck.state(state);
-        if(mc.screen instanceof ConnectScreen){
+        if(mc.screen instanceof ConnectScreen&&!Boolean.getBoolean("voxyDistant.renderAcceptance")){
             var connection=(net.minecraft.network.Connection)LodMetrics.field(mc.screen,"connection");
             if(connection!=null&&connection.channel()!=null){
                 state.addProperty("connection_auto_read",connection.channel().config().isAutoRead());
@@ -531,7 +531,7 @@ public final class LodClientBenchmark {
                 }
             }
             if(mc.getConnection()!=null) {
-                Channel current=(Channel)LodMetrics.field(mc.getConnection().getConnection(),"channel");
+                Channel current=mc.getConnection().getConnection().channel();
                 if(current!=channel) {
                     channel=current;
                     channel.pipeline().addFirst("lod-benchmark-bytes",new ChannelDuplexHandler(){

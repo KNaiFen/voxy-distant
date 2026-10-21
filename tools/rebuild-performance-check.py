@@ -1,5 +1,5 @@
 """Warm-cache season rebuild comparison; run against the prepared isolated client."""
-import argparse,csv,hashlib,json,math,statistics,subprocess,sys,time,tomllib,zipfile
+import argparse,csv,hashlib,json,math,statistics,subprocess,sys,time,tomllib,zipfile,shutil,socket,traceback,re,os
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--environment',type=Path,required=True);p.add_argument('--timeout',type=int,default=300)
 p.add_argument('--preflight','--dry-run',dest='preflight',action='store_true',help='Read-only launch/input audit; never starts games, writes commands or changes the instance')
@@ -7,8 +7,194 @@ p.add_argument('--launch-build',type=Path,default=Path(__file__).resolve().paren
 p.add_argument('--server-home',type=Path,help='Existing shared benchmark server; required for preflight')
 p.add_argument('--expected-noxy-version',help='Exact Noxy mods.toml version required for preflight')
 p.add_argument('--sample-contract',choices=['season-60','a10-260'],default='season-60',help='Explicit FPS contract; --mode model-burst selects a10-260')
-p.add_argument('--mode',choices=['season','model-burst'],default='season')
+p.add_argument('--mode',choices=['season','model-burst','acceptance'],default='season')
+p.add_argument('--install-launch',type=Path);p.add_argument('--smoke-jar',type=Path);p.add_argument('--noxy-install',type=Path);p.add_argument('--vd-install',type=Path)
+p.add_argument('--runtime-mod',type=Path,action='append',default=[])
+p.add_argument('--photon-pack',type=Path);p.add_argument('--photon-options',type=Path);p.add_argument('--output',type=Path)
+p.add_argument('--controlled-failure',action='store_true')
 a=p.parse_args();b=a.environment.resolve();o=b/'out/client'
+def acceptance():
+ required=['install_launch','smoke_jar','noxy_install','vd_install','server_home','photon_pack','photon_options']
+ for name in required:
+  if getattr(a,name) is None:p.error('--mode acceptance requires --'+name.replace('_','-'))
+ client=b/'client';server=a.server_home.resolve();build=a.launch_build.resolve()
+ run=(a.output or build/'render-acceptance'/('run-'+str(time.time_ns()))).resolve()
+ if run.exists():raise FileExistsError(run)
+ packages=[path.resolve() for path in [a.noxy_install,a.vd_install,a.smoke_jar,*a.runtime_mod]]
+ if len({path.name for path in packages})!=len(packages):raise ValueError('Duplicate runtime mod filenames')
+ identity={str(path.resolve()):dict(bytes=path.stat().st_size,sha256=hashlib.sha256(path.read_bytes()).hexdigest()) for path in [*packages,a.photon_pack,a.photon_options,a.install_launch]}
+ install=json.loads(a.install_launch.read_text(encoding='utf8'));spec=json.loads((build/'smoke-launch.json').read_text(encoding='utf8'))
+ if Path(install['cwd']).resolve()!=client.resolve():raise ValueError('install launch cwd differs from isolated client')
+ client_args=list(install['argv'])
+ for flag,value in [('--width','1920'),('--height','1080'),('--username','LodBench'),('--gameDir',str(client))]:client_args[client_args.index(flag)+1]=value
+ client_args[1:1]=['-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.fixedCamera=true','-DvoxyDistant.renderAcceptance=true','-DvoxyDistant.benchmarkOutput='+str(run/'out/client')]
+ folders=spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(build/'classes/java/smoke')+';distant_smoke%%'+str(build/'resources/smoke')
+ server_args=[v for v in spec['args'] if not v.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
+ server_args[1:1]=['-Xmx4G','-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(run/'out/server'),'-Dfml.modFolders='+folders]
+ if '--port' in server_args:server_args[server_args.index('--port')+1]='25680'
+ else:server_args+=['--port','25680']
+ if '--nogui' not in server_args:server_args+=['--nogui']
+ if 'distant_benchmark.mixins.json' not in server_args:server_args+=['--mixin.config','distant_benchmark.mixins.json']
+ report=dict(status='PREFLIGHT',scope='P0 tool self-check only; no product performance qualification',identity=identity,launches={'client':dict(cwd=str(client),argv=client_args),'server':dict(cwd=str(server),argv=server_args)},windows=[],cleanup_errors=[])
+ if a.preflight:print(json.dumps(report,indent=2));return
+ with socket.socket() as port:port.bind(('127.0.0.1',25680))
+ run.mkdir(parents=True);processes={};streams=[];channel_failure=None;mods_moved=False;mods_created=False
+ bases=[client/'config',server/'config',server/'world/serverconfig',server/'world/playerdata']
+ original_files={base:{f for f in base.rglob('*') if f.is_file()} for base in bases}
+ original_dirs={base:({base} if base.exists() else set())|{f for f in base.rglob('*') if f.is_dir()} for base in bases}
+ saved={f:f.read_bytes() for files in original_files.values() for f in files}
+ extras=[client/'options.txt',client/'optionsof.txt',client/'servers.dat',client/'servers.dat_old',server/'server.properties',server/'world/level.dat',server/'world/level.dat_old',client/'shaderpacks'/a.photon_pack.name,client/'shaderpacks'/(a.photon_pack.name+'.txt')]
+ for path in extras:saved[path]=path.read_bytes() if path.exists() else None
+ def save(): (run/'result.json').write_text(json.dumps(report,indent=2),encoding='utf8')
+ def fail(error,**context):
+  report.setdefault('first_failure',dict(error=str(error),**context));save()
+ def state():
+  path=run/'out/client/states.jsonl'
+  return json.loads(path.read_text(encoding='utf8').splitlines()[-1]) if path.exists() and path.stat().st_size else {}
+ def alive():
+  for side,proc in processes.items():
+   if proc.poll() is not None:raise RuntimeError(side+' exited: '+str(proc.returncode))
+ def wait(predicate,label):
+  end=time.monotonic()+a.timeout
+  while time.monotonic()<end:
+   alive()
+   if predicate():return
+   time.sleep(.2)
+  raise TimeoutError(label)
+ def command(name,**fields):
+  nonlocal channel_failure
+  if channel_failure:raise RuntimeError('Client command channel stopped: '+channel_failure)
+  if processes['client'].poll() is not None:raise RuntimeError('Client already exited before '+name)
+  key=name+'-'+str(time.time_ns());folder=run/'out/client';temporary=folder/'client-command.tmp';target=folder/'client-command.json'
+  temporary.write_text(json.dumps(dict(id=key,command=name,**fields)),encoding='utf8');temporary.replace(target);reply=folder/'acks'/(key+'.json');end=time.monotonic()+a.timeout
+  while time.monotonic()<end:
+   if reply.exists():
+    value=json.loads(reply.read_text(encoding='utf8'))
+    if value['result']!='ok':fail('Client rejected '+name,ack=value);raise RuntimeError(value)
+    return value
+   if processes['client'].poll() is not None:
+    if name=='quit' and processes['client'].returncode==0:return dict(result='ok',exit=0)
+    raise RuntimeError('Client exited awaiting '+name)
+   time.sleep(.05)
+  channel_failure='timeout '+name;fail(channel_failure,id=key);raise TimeoutError(channel_failure)
+ def console(text):
+  processes['server'].stdin.write(text+'\n');processes['server'].stdin.flush()
+ def status(photon):
+  value=command('p0-status')
+  expected=[0,181.62,32,0,45]
+  if any(abs(x-y)>.02 for x,y in zip(value['pose'],expected)):raise RuntimeError('Actual camera differs: '+repr(value))
+  if [value['width'],value['height'],value['distance'],value['fov']]!=[1920,1080,2,70] or value['sections']<=0 or value['vsync']:raise RuntimeError('Scene/projection/options precondition: '+repr(value))
+  if value['shaders']!=photon or value['fallback'] or ('IrisVoxyRenderPipeline' in value['pipeline'])!=photon:raise RuntimeError('Actual render pipeline differs: '+repr(value))
+  if photon and value['pack']!=a.photon_pack.name:raise RuntimeError('Actual Photon pack differs: '+repr(value))
+  for program in value['programs'].values():
+   if program['patched']!=photon:raise RuntimeError('Terrain program patch identity differs: '+repr(value))
+   if photon and (program['frameCounter']==0 or program['blockBytes']>program['bufferBytes']):raise RuntimeError('Invalid UBO evidence: '+repr(value))
+  return value
+ save()
+ try:
+  mods=client/'mods'
+  if mods.exists():mods.rename(run/'restore-mods');mods_moved=True
+  mods.mkdir();mods_created=True
+  for package in packages:
+   source=run/'restore-mods'/package.relative_to(mods.resolve()) if mods_moved and package.is_relative_to(mods.resolve()) else package
+   shutil.copy2(source,mods/package.name)
+  pack=client/'shaderpacks'/a.photon_pack.name;pack.parent.mkdir(parents=True,exist_ok=True)
+  if a.photon_pack.resolve()!=pack.resolve():shutil.copy2(a.photon_pack,pack)
+  shader_options=a.photon_options.read_text(encoding='utf8');overrides={'PHOTON_SR':'false','TAAU':'false'}
+  lines=shader_options.splitlines();lines=[line for line in lines if not any(line.startswith(key+'=') for key in overrides)];lines += [key+'='+value for key,value in overrides.items()]
+  pack.with_name(pack.name+'.txt').write_text('\n'.join(lines)+'\n',encoding='utf8');report['shader_options']=lines
+  for name in ['iris.properties','oculus.properties']:
+   iris=client/'config'/name;iris.parent.mkdir(parents=True,exist_ok=True);lines=iris.read_text(encoding='utf8').splitlines() if iris.exists() else [];lines=[line for line in lines if not line.startswith(('enableShaders=','shaderPack='))];iris.write_text('\n'.join(lines+['enableShaders=false','shaderPack='+pack.name])+'\n',encoding='utf8')
+  config=client/'config/voxy_distant.toml';text=config.read_text(encoding='utf8')
+  for section in ['objects','tracks']:
+   text,count=re.subn(r'(\[client\.'+section+r'\][^\[]*?\benabled\s*=\s*)(true|false)',r'\g<1>false',text,count=1)
+   if count!=1:raise RuntimeError('Missing existing client '+section+' configuration')
+  config.write_text(text,encoding='utf8')
+  for arg in client_args:
+   if arg.startswith(('-Djna.tmpdir=','-Dorg.lwjgl.system.SharedLibraryExtractPath=','-Dio.netty.native.workdir=')):Path(arg.split('=',1)[1]).mkdir(parents=True,exist_ok=True)
+  for side,home,argv in [('server',server,server_args),('client',client,client_args)]:
+   folder=run/'out'/side;folder.mkdir(parents=True);stream=(folder/'console.log').open('w',encoding='utf8');streams.append(stream)
+   env=os.environ.copy()
+   if side=='server':env['MOD_CLASSES']=folders
+   else:env.pop('MOD_CLASSES',None)
+   processes[side]=subprocess.Popen(argv,cwd=home,env=env,stdin=subprocess.PIPE,stdout=stream,stderr=subprocess.STDOUT,text=True)
+   if side=='server':wait(lambda:'Done (' in (folder/'console.log').read_text(encoding='utf8',errors='replace'),'server startup')
+  wait(lambda:state().get('ready'),'client title');command('connect',address='127.0.0.1:25680');wait(lambda:state().get('in_world') and state().get('lod_hello'),'world and VD handshake')
+  command('receive');command('p0-window',action='options')
+  if a.controlled_failure:raise RuntimeError('CONTROLLED_PRECONDITION_FAILURE after connect/receive/options')
+  console('gamemode spectator LodBench');console('tp LodBench 0 180 32 0 45');command('move-camera',x=0,y=180,z=32,yaw=0,pitch=45);command('render-distance',chunks=2);command('fov',degrees=70)
+  wait(lambda:state().get('camera_pitch')==45 and state().get('render_distance')==2,'camera update');time.sleep(5)
+  for photon in [False,True]:
+   if photon:command('p0-window',action='shader',enabled=True);time.sleep(5)
+   before=status(photon);command('p0-window',action='reload');time.sleep(5)
+   command('objects',objects=[dict(x=0,y=155,z=64,size=4,colour=[1,.2,.2])]);time.sleep(2);after=status(photon)
+   for key in ['opaque','translucent','finish','tick','objectDraws']:
+    if after[key]<=before[key]:raise RuntimeError('Render/tick entry did not advance: '+key)
+   report.setdefault('lifecycle',[]).append(dict(photon=photon,before=before,afterReload=after));save()
+   for index,inner in enumerate([False,False,False,True,True,False]):
+    time.sleep(5);start=status(photon);command('p0-window',action='start',inner=inner);time.sleep(6);window=command('p0-window',action='stop');end=time.monotonic()+10
+    while window['pending'] and time.monotonic()<end:time.sleep(.1);window=command('p0-window',action='stop')
+    window.update(photon=photon,index=index,before=start);report['windows'].append(window);save()
+    rows=window['rows']
+    if not rows or window['pending'] or window['drops']/len(rows)>.01 or any(row[2]<0 or inner and row[3]<0 for row in rows):raise RuntimeError('Invalid/missing GPU samples: '+repr({k:v for k,v in window.items() if k!='rows'}))
+    if window['tickEnd']<=window['tickStart'] or len({row[5] for row in rows})<2:raise RuntimeError('Natural tick/partial did not advance')
+    finish=status(photon)
+    for key in ['opaque','translucent','finish','objectDraws']:
+     if finish[key]<=start[key]:raise RuntimeError('Render entry did not advance: '+key)
+    window.update(frameCount=len(rows),ticks=window['tickEnd']-window['tickStart'],after=finish);save()
+   command('p0-window',action='release');command('objects',objects=[])
+  report['status']='TOOL_SELF_CHECK_PASS';save()
+ except Exception:
+  report['status']='CONTROLLED_FAILURE' if a.controlled_failure and 'CONTROLLED_PRECONDITION_FAILURE' in traceback.format_exc() else 'FAILED';fail(traceback.format_exc());raise
+ finally:
+  errors=report['cleanup_errors']
+  client_proc=processes.get('client');server_proc=processes.get('server')
+  if client_proc and client_proc.poll() is None:
+   try:
+    if channel_failure:client_proc.terminate()
+    else:
+     command('objects',objects=[]);command('quit')
+   except Exception as error:errors.append('client quit: '+repr(error));client_proc.terminate()
+  if server_proc and server_proc.poll() is None:
+   try:console('save-all flush');console('stop')
+   except Exception as error:errors.append('server stop: '+repr(error));server_proc.terminate()
+  for side,proc in processes.items():
+   try:proc.wait(timeout=90)
+   except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=20);errors.append('killed '+side)
+   report.setdefault('exits',{})[side]=proc.returncode
+  for stream in streams:stream.close()
+  try:
+   for base,files in original_files.items():
+    for path in base.rglob('*'):
+     if path.is_file() and path not in files:path.unlink()
+   for path,data in saved.items():
+    if data is None:
+     if path.exists():path.unlink()
+    else:path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
+   for base,dirs in original_dirs.items():
+    for directory in sorted((({base} if base.exists() else set())|{f for f in base.rglob('*') if f.is_dir()})-dirs,key=lambda f:len(f.parts),reverse=True):directory.rmdir()
+   if mods_created:
+    target=(client/'mods').resolve()
+    if target.parent!=client.resolve():raise RuntimeError('Temporary mods path escaped isolated client')
+    shutil.rmtree(target)
+   if mods_moved:(run/'restore-mods').rename(client/'mods')
+   report['exact_restore']=all((path.read_bytes() if path.exists() else None)==data for path,data in saved.items()) and all({f for f in base.rglob('*') if f.is_file()}==files for base,files in original_files.items()) and all((({base} if base.exists() else set())|{f for f in base.rglob('*') if f.is_dir()})==dirs for base,dirs in original_dirs.items())
+  except Exception as error:errors.append('restore: '+repr(error))
+  try:
+   with socket.socket() as port:port.bind(('127.0.0.1',25680))
+   report['port_released']=True
+  except OSError as error:errors.append('port 25680: '+repr(error));report['port_released']=False
+  for folder in (run/'out').glob('*'):
+   for name in ['acks','states.jsonl','client-command.json','client-command.tmp','frames.csv','client-samples.csv','threads.csv','voxy-import.csv','transport.jsonl','operations.csv','server-threads.csv','server-ticks.csv']:
+    path=folder/name
+    if path.is_dir():shutil.rmtree(path)
+    elif path.exists():path.unlink()
+   log=folder/'console.log'
+   if log.exists():
+    lines=log.read_text(encoding='utf8',errors='replace').splitlines();excerpt=[line for line in lines if any(word in line for word in ['ERROR','Exception','Failed','Stopping','Done ('])][:100]+lines[-20:];log.write_text('\n'.join(excerpt)+'\n',encoding='utf8')
+  report['retained_bytes']=sum(path.stat().st_size for path in run.rglob('*') if path.is_file());save()
+  if 'first_failure' not in report and (errors or not report.get('exact_restore') or any(code!=0 for code in report.get('exits',{}).values())):raise RuntimeError('Acceptance cleanup failed: '+repr(report))
+if a.mode=='acceptance':acceptance();raise SystemExit
 if a.mode=='model-burst':a.sample_contract='a10-260'
 if a.preflight:
  if a.server_home is None or a.expected_noxy_version is None:p.error('--preflight requires --server-home and --expected-noxy-version')

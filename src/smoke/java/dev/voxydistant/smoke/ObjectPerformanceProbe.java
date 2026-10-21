@@ -46,6 +46,159 @@ public final class ObjectPerformanceProbe {
     private static float yaw;
     private static final Set<Integer> TEXTURES = new HashSet<>();
 
+    // Reuse the smoke probe for short acceptance checks of the installed render chain.
+    public static final boolean ACCEPTANCE = Boolean.getBoolean("voxyDistant.renderAcceptance");
+    private static boolean acceptanceRecording, acceptanceInner;
+    private static final int[] acceptanceQueries = new int[ACCEPTANCE ? 32 : 0];
+    private static final int[] acceptancePending = new int[ACCEPTANCE ? 8 : 0];
+    private static final long[][] acceptanceSamples = new long[ACCEPTANCE ? 8192 : 0][6];
+    private static final java.util.Map<Integer, Boolean> acceptancePrograms = new java.util.HashMap<>();
+    private static boolean acceptancePatched;
+    private static int acceptanceCount, acceptanceSlot, acceptanceDrops;
+    private static long acceptanceFrame, acceptanceStart, acceptanceDeadline, acceptanceTickStart, acceptanceTickEnd;
+    private static long acceptanceOpaque, acceptanceTranslucent, acceptanceFinish, acceptanceObjectDraws;
+    private static me.cortex.voxy.client.core.rendering.Viewport<?> acceptanceView;
+
+    public static boolean acceptanceRecording() { return acceptanceRecording; }
+    public static void acceptanceCompileStart() { if (ACCEPTANCE) acceptancePatched = false; }
+    public static void acceptanceSource(int type, String source) {
+        if (ACCEPTANCE && type == GL_FRAGMENT_SHADER)
+            acceptancePatched = java.util.regex.Pattern.compile("(?m)^\\s*#define PATCHED_SHADER(?:\\s|$)").matcher(source).find();
+    }
+    public static void acceptanceLinked(int program) { if (ACCEPTANCE) acceptancePrograms.put(program, acceptancePatched); }
+    public static void acceptanceStage(int stage, me.cortex.voxy.client.core.rendering.Viewport<?> view) {
+        if (!ACCEPTANCE) return;
+        acceptanceView = view;
+        if (stage == 0) acceptanceOpaque++;
+        else if (stage == 1) acceptanceTranslucent++;
+        else acceptanceFinish++;
+        if (acceptanceRecording && acceptanceSlot >= 0 && acceptanceInner && stage != 2)
+            glQueryCounter(acceptanceQueries[acceptanceSlot * 4 + stage + 1], GL_TIMESTAMP);
+    }
+    private static void acceptancePoll() {
+        for (int i = 0; i < acceptancePending.length; i++) if (acceptancePending[i] >= 0) {
+            int base = i * 4;
+            if (glGetQueryObjecti(acceptanceQueries[base + 3], GL_QUERY_RESULT_AVAILABLE) == 0) continue;
+            var row = acceptanceSamples[acceptancePending[i]];
+            row[2] = glGetQueryObjecti64(acceptanceQueries[base + 3], GL_QUERY_RESULT)
+                    - glGetQueryObjecti64(acceptanceQueries[base], GL_QUERY_RESULT);
+            if (acceptanceInner) row[3] = glGetQueryObjecti64(acceptanceQueries[base + 2], GL_QUERY_RESULT)
+                    - glGetQueryObjecti64(acceptanceQueries[base + 1], GL_QUERY_RESULT);
+            acceptancePending[i] = -1;
+        }
+    }
+    public static void acceptanceFrameHead() {
+        if (!acceptanceRecording) return;
+        acceptanceStart = System.nanoTime();
+        acceptancePoll(); acceptanceFrame++; acceptanceSlot = -1;
+        for (int i = 0; i < 8; i++) if (acceptancePending[i] < 0) { acceptanceSlot = i; break; }
+        if (acceptanceSlot >= 0) glQueryCounter(acceptanceQueries[acceptanceSlot * 4], GL_TIMESTAMP);
+        else acceptanceDrops++;
+    }
+    public static void acceptanceFrameTail(float partial) {
+        if (!acceptanceRecording) return;
+        if (acceptanceCount == acceptanceSamples.length) throw new IllegalStateException("Acceptance sample overflow");
+        if (acceptanceSlot >= 0) glQueryCounter(acceptanceQueries[acceptanceSlot * 4 + 3], GL_TIMESTAMP);
+        long elapsed = System.nanoTime() - acceptanceStart;
+        var row = acceptanceSamples[acceptanceCount];
+        row[0] = acceptanceFrame; row[1] = elapsed; row[2] = row[3] = -1;
+        row[4] = Minecraft.getInstance().level.getGameTime(); row[5] = Float.floatToRawIntBits(partial);
+        if (acceptanceSlot >= 0) acceptancePending[acceptanceSlot] = acceptanceCount;
+        acceptanceCount++;
+        if (System.nanoTime() >= acceptanceDeadline) {
+            acceptanceRecording = false; acceptanceTickEnd = Minecraft.getInstance().level.getGameTime();
+        }
+    }
+    public static JsonObject acceptanceCommand(JsonObject request) {
+        if (!ACCEPTANCE) throw new IllegalStateException("Render acceptance disabled");
+        var mc = Minecraft.getInstance();
+        String action = request.has("action") ? request.get("action").getAsString() : "status";
+        var out = new JsonObject();
+        if (action.equals("start")) {
+            if (acceptanceRecording || mc.level == null || acceptanceView == null) throw new IllegalStateException("Acceptance scene not ready");
+            if (acceptanceQueries[0] == 0) {
+                Arrays.fill(acceptancePending, -1);
+                for (int i = 0; i < acceptanceQueries.length; i++) acceptanceQueries[i] = glGenQueries();
+            }
+            acceptancePoll();
+            for (int pending : acceptancePending) if (pending >= 0) throw new IllegalStateException("Previous acceptance query pending");
+            acceptanceInner = request.get("inner").getAsBoolean(); acceptanceCount = acceptanceDrops = 0;
+            acceptanceTickStart = mc.level.getGameTime(); acceptanceDeadline = System.nanoTime() + 5_000_000_000L;
+            acceptanceRecording = true;
+        } else if (action.equals("stop")) {
+            if (acceptanceRecording) throw new IllegalStateException("Acceptance window still active");
+            acceptancePoll(); int pending = 0;
+            for (int row : acceptancePending) if (row >= 0) pending++;
+            out.addProperty("pending", pending); out.addProperty("drops", acceptanceDrops);
+            out.addProperty("tickStart", acceptanceTickStart); out.addProperty("tickEnd", acceptanceTickEnd);
+            out.addProperty("inner", acceptanceInner);
+            out.add("rows", new com.google.gson.Gson().toJsonTree(Arrays.copyOf(acceptanceSamples, acceptanceCount)));
+        } else if (action.equals("release")) {
+            acceptanceRecording = false;
+            for (int query : acceptanceQueries) if (query != 0) glDeleteQueries(query);
+            Arrays.fill(acceptanceQueries, 0); Arrays.fill(acceptancePending, -1);
+        } else if (action.equals("options")) {
+            mc.options.pauseOnLostFocus = false; mc.options.enableVsync().set(false); mc.getWindow().updateVsync(false);
+            mc.options.framerateLimit().set(260); mc.getWindow().setFramerateLimit(260); mc.setScreen(null);
+        } else if (action.equals("shader")) {
+            if (acceptanceRecording) throw new IllegalStateException("Shader change in acceptance window");
+            net.irisshaders.iris.Iris.getIrisConfig().setShadersEnabled(request.get("enabled").getAsBoolean());
+            try { net.irisshaders.iris.Iris.getIrisConfig().save(); net.irisshaders.iris.Iris.reload(); } catch (IOException error) { throw new UncheckedIOException(error); }
+        } else if (action.equals("reload")) {
+            if (acceptanceRecording) throw new IllegalStateException("Reload in acceptance window");
+            try { net.irisshaders.iris.Iris.reload(); } catch (IOException error) { throw new UncheckedIOException(error); }
+        } else if (action.equals("status")) {
+            var system = me.cortex.voxy.client.core.IGetVoxyRenderSystem.getNullable();
+            if (system == null || acceptanceView == null) throw new IllegalStateException("No active Noxy render chain");
+            var pipeline = system.getPipeline(); var camera = mc.gameRenderer.getMainCamera();
+            out.addProperty("pipeline", pipeline.getClass().getName());
+            out.addProperty("pack", net.irisshaders.iris.Iris.getCurrentPackName());
+            out.addProperty("shaders", net.irisshaders.iris.Iris.isPackInUseQuick());
+            out.addProperty("fallback", net.irisshaders.iris.Iris.isFallback());
+            out.add("pose", new com.google.gson.Gson().toJsonTree(new double[]{camera.getPosition().x, camera.getPosition().y, camera.getPosition().z, camera.getYRot(), camera.getXRot()}));
+            out.add("projection", new com.google.gson.Gson().toJsonTree(new float[]{acceptanceView.projection.m00(), acceptanceView.projection.m11()}));
+            out.addProperty("width", acceptanceView.width); out.addProperty("height", acceptanceView.height);
+            out.addProperty("fov", mc.options.fov().get()); out.addProperty("distance", mc.options.renderDistance().get());
+            out.addProperty("limiter", mc.getWindow().getFramerateLimit()); out.addProperty("vsync", mc.options.enableVsync().get());
+            out.addProperty("focused", mc.isWindowActive());
+            out.addProperty("opaque", acceptanceOpaque); out.addProperty("translucent", acceptanceTranslucent);
+            out.addProperty("finish", acceptanceFinish); out.addProperty("objectDraws", acceptanceObjectDraws);
+            out.addProperty("tick", mc.level.getGameTime()); out.addProperty("sections", ((me.cortex.voxy.client.core.rendering.section.geometry.IGeometryData)LodMetrics.field(system, "geometryData")).getSectionCount());
+            Object renderer;
+            try {
+                var field = me.cortex.voxy.client.core.AbstractRenderPipeline.class.getDeclaredField("sectionRenderer");
+                field.setAccessible(true); renderer = field.get(pipeline);
+            } catch (ReflectiveOperationException error) { throw new IllegalStateException(error); }
+            var programs = new JsonObject();
+            for (String name : new String[]{"terrainShader", "translucentTerrainShader"}) {
+                int program = ((me.cortex.voxy.client.core.gl.shader.Shader)LodMetrics.field(renderer, name)).id();
+                if (!acceptancePrograms.containsKey(program)) throw new IllegalStateException("Untracked terrain shader " + program);
+                var info = new JsonObject(); info.addProperty("id", program); info.addProperty("patched", acceptancePrograms.get(program));
+                if (pipeline instanceof me.cortex.voxy.client.core.IrisVoxyRenderPipeline) {
+                    if (glGetError() != 0) throw new IllegalStateException("UBO metadata entered with GL error");
+                    var buffer = (me.cortex.voxy.client.core.gl.GlBuffer)LodMetrics.field(pipeline, "shaderUniforms");
+                    int block = org.lwjgl.opengl.GL31C.glGetUniformBlockIndex(program, "ShaderUniformBindings");
+                    int size = org.lwjgl.opengl.GL31C.glGetActiveUniformBlocki(program, block, org.lwjgl.opengl.GL31C.GL_UNIFORM_BLOCK_DATA_SIZE);
+                    if (glGetError() != 0) throw new IllegalStateException("UBO metadata GL error");
+                    if (size > buffer.size()) throw new IllegalStateException("Linked UBO exceeds allocation");
+                    info.addProperty("blockBytes", size); info.addProperty("bufferBytes", buffer.size());
+                    int index = org.lwjgl.opengl.GL31C.glGetUniformIndices(program, "frameCounter");
+                    int offset = org.lwjgl.opengl.GL31C.glGetActiveUniformsi(program, index, org.lwjgl.opengl.GL31C.GL_UNIFORM_OFFSET);
+                    if (offset < 0 || offset + 4 > size) throw new IllegalStateException("Frame counter outside linked UBO");
+                    int[] value = new int[1]; org.lwjgl.opengl.GL45C.glGetNamedBufferSubData(buffer.id, offset, value);
+                    if (glGetError() != 0) throw new IllegalStateException("UBO readback GL error");
+                    if (value[0] == 0) throw new IllegalStateException("Nonzero UBO frame counter missing");
+                    info.addProperty("frameCounterOffset", offset); info.addProperty("frameCounter", value[0]);
+                }
+                programs.add(name, info);
+            }
+            out.add("programs", programs);
+            out.addProperty("noxySource", me.cortex.voxy.client.core.IrisVoxyRenderPipeline.class.getProtectionDomain().getCodeSource().getLocation().toString());
+        } else throw new IllegalArgumentException("Unknown acceptance action " + action);
+        int error = glGetError(); if (error != 0) throw new IllegalStateException("Acceptance GL error " + error);
+        out.addProperty("recording", acceptanceRecording); return out;
+    }
+
     private static final class Samples {
         private final long[] values = new long[ENABLED ? 131072 : 0];
         private int size, dropped;
@@ -181,6 +334,7 @@ public final class ObjectPerformanceProbe {
     }
     /** Count actual draw calls after renderer frustum culling. */
     public static void firstDraw() {
+        if (ACCEPTANCE) acceptanceObjectDraws++;
         if (!ENABLED || !recording) return;
         currentDraws++;
     }

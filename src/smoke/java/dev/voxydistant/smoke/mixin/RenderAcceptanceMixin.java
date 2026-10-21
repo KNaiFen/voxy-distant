@@ -1,0 +1,44 @@
+package dev.voxydistant.smoke.mixin;
+
+import dev.voxydistant.smoke.ObjectPerformanceProbe;
+import me.cortex.voxy.client.core.rendering.Viewport;
+import me.cortex.voxy.client.core.rendering.section.backend.mdic.MDICViewport;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/** Installed-package acceptance hooks, confined to the optional smoke mod. */
+public final class RenderAcceptanceMixin {
+    @Mixin(net.minecraft.client.renderer.GameRenderer.class)
+    public static class Frame {
+        @Inject(method="render(FJZ)V", at=@At("HEAD"))
+        private void head(float partial, long time, boolean tick, CallbackInfo ci) { ObjectPerformanceProbe.acceptanceFrameHead(); }
+        @Inject(method="render(FJZ)V", at=@At("RETURN"))
+        private void tail(float partial, long time, boolean tick, CallbackInfo ci) { ObjectPerformanceProbe.acceptanceFrameTail(partial); }
+    }
+    @Mixin(value=me.cortex.voxy.client.core.rendering.section.backend.mdic.MDICSectionRenderer.class, remap=false)
+    public static class Terrain {
+        @Inject(method="renderOpaque(Lme/cortex/voxy/client/core/rendering/section/backend/mdic/MDICViewport;)V", at=@At("HEAD"))
+        private void opaque(MDICViewport view, CallbackInfo ci) { ObjectPerformanceProbe.acceptanceStage(0, view); }
+        @Inject(method="renderTranslucent(Lme/cortex/voxy/client/core/rendering/section/backend/mdic/MDICViewport;)V", at=@At("RETURN"))
+        private void translucent(MDICViewport view, CallbackInfo ci) { ObjectPerformanceProbe.acceptanceStage(1, view); }
+    }
+    @Mixin(value=me.cortex.voxy.client.core.AbstractRenderPipeline.class, remap=false)
+    public static class Pipeline {
+        @Inject(method="runPipeline", at=@At("RETURN"))
+        private void finish(Viewport<?> view, int framebuffer, int width, int height, CallbackInfo ci) { ObjectPerformanceProbe.acceptanceStage(2, view); }
+    }
+    @Mixin(value=me.cortex.voxy.client.core.gl.shader.Shader.Builder.class, remap=false)
+    public static class Compile {
+        @Inject(method="compileToProgram", at=@At("HEAD"))
+        private void head(CallbackInfoReturnable<Integer> ci) { ObjectPerformanceProbe.acceptanceCompileStart(); }
+        @Inject(method="createShader", at=@At("HEAD"))
+        private static void source(me.cortex.voxy.client.core.gl.shader.ShaderType type, String source, CallbackInfoReturnable<Integer> ci) {
+            ObjectPerformanceProbe.acceptanceSource(type.gl, source);
+        }
+        @Inject(method="compileToProgram", at=@At("RETURN"))
+        private void linked(CallbackInfoReturnable<Integer> ci) { ObjectPerformanceProbe.acceptanceLinked(ci.getReturnValueI()); }
+    }
+}
