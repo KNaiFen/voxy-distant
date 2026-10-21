@@ -14,6 +14,7 @@ p.add_argument('--photon-pack',type=Path);p.add_argument('--photon-options',type
 p.add_argument('--controlled-failure',action='store_true')
 p.add_argument('--water-near-probe',action='store_true',help='Short normal-only diagnostic using the optional water smoke hooks')
 p.add_argument('--model-upload-probe',action='store_true',help='One complete installed-package model upload event; diagnostic only')
+p.add_argument('--beacon-core-probe',action='store_true',help='Minimal normal core integration with a temporary verified-air fixture')
 a=p.parse_args();b=a.environment.resolve();o=b/'out/client'
 def acceptance():
  required=['install_launch','smoke_jar','noxy_install','vd_install','server_home','photon_pack','photon_options']
@@ -32,6 +33,7 @@ def acceptance():
  client_args[1:1]=['-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.fixedCamera=true','-DvoxyDistant.renderAcceptance=true','-DvoxyDistant.benchmarkOutput='+str(run/'out/client')]
  if a.water_near_probe:client_args[1:1]=['-DvoxyDistant.waterSideAblation=true','-DvoxyDistant.translucentRoiSnapshot=true']
  if a.model_upload_probe:client_args[1:1]=['-DvoxyDistant.modelMetrics=true','-DvoxyDistant.rebuildBench=true']
+ if a.beacon_core_probe:client_args[1:1]=['-Dnoxy.beaconCorePrototype=true']
  folders=spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(build/'classes/java/smoke')+';distant_smoke%%'+str(build/'resources/smoke')
  server_args=[v for v in spec['args'] if not v.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
  server_args[1:1]=['-Xmx4G','-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(run/'out/server'),'-Dfml.modFolders='+folders]
@@ -126,6 +128,17 @@ def acceptance():
   wait(lambda:state().get('ready'),'client title');command('connect',address='127.0.0.1:25680');wait(lambda:state().get('in_world') and state().get('lod_hello'),'world and VD handshake')
   command('receive');command('p0-window',action='options')
   if a.controlled_failure:raise RuntimeError('CONTROLLED_PRECONDITION_FAILURE after connect/receive/options')
+  if a.beacon_core_probe:
+   console('gamemode spectator LodBench');console('tp LodBench 16 300 100 0 0');command('move-camera',x=16,y=300,z=100,yaw=0,pitch=0);command('render-distance',chunks=8);command('fov',degrees=70);time.sleep(5)
+   console('execute if blocks 15 298 127 17 319 129 15 270 127 all run say BEACON_AIR_CONFIRMED')
+   wait(lambda:'BEACON_AIR_CONFIRMED' in (run/'out/server/console.log').read_text(encoding='utf8',errors='replace'),'fixture exact-air check')
+   console('execute if blocks 14 299 80 18 319 80 14 270 80 all run say BEACON_GLASS_AIR_CONFIRMED')
+   wait(lambda:'BEACON_GLASS_AIR_CONFIRMED' in (run/'out/server/console.log').read_text(encoding='utf8',errors='replace'),'glass fixture exact-air check')
+   report['beacon_fixture']=True;save();console('fill 15 298 127 17 298 129 minecraft:iron_block');console('setblock 16 299 128 minecraft:beacon');time.sleep(10)
+   report['beaconNear']=command('p0-status');console('tp LodBench 16 300 -64 0 0');command('move-camera',x=16,y=300,z=-64,yaw=0,pitch=0);command('render-distance',chunks=2);time.sleep(5)
+   report['beaconFar']=command('p0-status');report['beaconFarShot']=command('screenshot');save()
+   console('fill 14 299 80 18 319 80 minecraft:blue_stained_glass');time.sleep(3);report['beaconGlass']=command('p0-status');report['beaconGlassShot']=command('screenshot');save()
+   console('fill 14 299 80 18 319 80 minecraft:air');time.sleep(2);report['beaconClearShot']=command('screenshot');report['status']='BEACON_CORE_MINIMAL_CAPTURED';save();return
   if a.water_near_probe:
    x,y,z=311.36254944560403,171.1789161476868,816.5253820570197
    console('gamemode spectator LodBench');console(f'tp LodBench {x} {y} {z} -24.33327 12.593665')
@@ -181,6 +194,14 @@ def acceptance():
  finally:
   errors=report['cleanup_errors']
   client_proc=processes.get('client');server_proc=processes.get('server')
+  if report.get('beacon_fixture') and server_proc and server_proc.poll() is None:
+   try:
+    console('tp LodBench 16 300 100 0 0')
+    if client_proc and client_proc.poll() is None and not channel_failure:command('move-camera',x=16,y=300,z=100,yaw=0,pitch=0);command('render-distance',chunks=8)
+    time.sleep(5)
+    console('fill 15 298 127 17 319 129 minecraft:air');console('fill 14 299 80 18 319 80 minecraft:air');console('execute if blocks 15 298 127 17 319 129 15 270 127 all run say BEACON_CLEAN_CONFIRMED')
+    wait(lambda:'BEACON_CLEAN_CONFIRMED' in (run/'out/server/console.log').read_text(encoding='utf8',errors='replace'),'fixture cleanup');report['beaconFixtureClean']=True
+   except Exception as error:errors.append('beacon fixture cleanup: '+repr(error))
   if client_proc and client_proc.poll() is None:
    try:
     if channel_failure:client_proc.terminate()

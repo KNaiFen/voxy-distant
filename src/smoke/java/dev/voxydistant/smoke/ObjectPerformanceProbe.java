@@ -51,7 +51,7 @@ public final class ObjectPerformanceProbe {
     private static boolean acceptanceRecording, acceptanceInner;
     private static final int[] acceptanceQueries = new int[ACCEPTANCE ? 32 : 0];
     private static final int[] acceptancePending = new int[ACCEPTANCE ? 8 : 0];
-    private static final long[][] acceptanceSamples = new long[ACCEPTANCE ? 8192 : 0][6];
+    private static final long[][] acceptanceSamples = new long[ACCEPTANCE ? 8192 : 0][7];
     private static final java.util.Map<Integer, Boolean> acceptancePrograms = new java.util.HashMap<>();
     private static boolean acceptancePatched;
     private static int acceptanceCount, acceptanceSlot, acceptanceDrops;
@@ -103,6 +103,7 @@ public final class ObjectPerformanceProbe {
         var row = acceptanceSamples[acceptanceCount];
         row[0] = acceptanceFrame; row[1] = elapsed; row[2] = row[3] = -1;
         row[4] = Minecraft.getInstance().level.getGameTime(); row[5] = Float.floatToRawIntBits(partial);
+        row[6] = acceptanceStart;
         if (acceptanceSlot >= 0) acceptancePending[acceptanceSlot] = acceptanceCount;
         acceptanceCount++;
         if (System.nanoTime() >= acceptanceDeadline) {
@@ -194,6 +195,7 @@ public final class ObjectPerformanceProbe {
             }
             out.add("programs", programs);
             out.addProperty("noxySource", me.cortex.voxy.client.core.IrisVoxyRenderPipeline.class.getProtectionDomain().getCodeSource().getLocation().toString());
+            if(Boolean.getBoolean("noxy.beaconCorePrototype"))try{out.add("beacons",new com.google.gson.Gson().toJsonTree(Class.forName("me.cortex.voxy.client.core.beacon.SeenBeacons").getMethod("diagnostics").invoke(null)));}catch(ReflectiveOperationException error){throw new IllegalStateException(error);}
         } else throw new IllegalArgumentException("Unknown acceptance action " + action);
         int error = glGetError(); if (error != 0) throw new IllegalStateException("Acceptance GL error " + error);
         out.addProperty("recording", acceptanceRecording); return out;
