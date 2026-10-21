@@ -15,6 +15,7 @@ p.add_argument('--controlled-failure',action='store_true')
 p.add_argument('--water-near-probe',action='store_true',help='Short normal-only diagnostic using the optional water smoke hooks')
 p.add_argument('--model-upload-probe',action='store_true',help='One complete installed-package model upload event; diagnostic only')
 p.add_argument('--beacon-core-probe',action='store_true',help='Minimal normal core integration with a temporary verified-air fixture')
+p.add_argument('--beacon-pressure-probe',action='store_true',help='32 real beacon observations with 16 colour segments and subpixel views')
 a=p.parse_args();b=a.environment.resolve();o=b/'out/client'
 def acceptance():
  required=['install_launch','smoke_jar','noxy_install','vd_install','server_home','photon_pack','photon_options']
@@ -33,7 +34,7 @@ def acceptance():
  client_args[1:1]=['-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.fixedCamera=true','-DvoxyDistant.renderAcceptance=true','-DvoxyDistant.benchmarkOutput='+str(run/'out/client')]
  if a.water_near_probe:client_args[1:1]=['-DvoxyDistant.waterSideAblation=true','-DvoxyDistant.translucentRoiSnapshot=true']
  if a.model_upload_probe:client_args[1:1]=['-DvoxyDistant.modelMetrics=true','-DvoxyDistant.rebuildBench=true']
- if a.beacon_core_probe:client_args[1:1]=['-Dnoxy.beaconCorePrototype=true']
+ if a.beacon_core_probe or a.beacon_pressure_probe:client_args[1:1]=['-Dnoxy.beaconCorePrototype=true']
  folders=spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(build/'classes/java/smoke')+';distant_smoke%%'+str(build/'resources/smoke')
  server_args=[v for v in spec['args'] if not v.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
  server_args[1:1]=['-Xmx4G','-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(run/'out/server'),'-Dfml.modFolders='+folders]
@@ -128,6 +129,25 @@ def acceptance():
   wait(lambda:state().get('ready'),'client title');command('connect',address='127.0.0.1:25680');wait(lambda:state().get('in_world') and state().get('lod_hello'),'world and VD handshake')
   command('receive');command('p0-window',action='options')
   if a.controlled_failure:raise RuntimeError('CONTROLLED_PRECONDITION_FAILURE after connect/receive/options')
+  if a.beacon_pressure_probe:
+   console('gamemode spectator LodBench');console('tp LodBench 16 300 100 0 0');command('move-camera',x=16,y=300,z=100,yaw=0,pitch=0);command('render-distance',chunks=8);command('fov',degrees=70);time.sleep(5)
+   console('execute if blocks 9 298 127 23 319 157 9 270 127 all run say BEACON_PRESSURE_AIR_CONFIRMED')
+   wait(lambda:'BEACON_PRESSURE_AIR_CONFIRMED' in (run/'out/server/console.log').read_text(encoding='utf8',errors='replace'),'pressure fixture exact-air check')
+   report['beacon_pressure_fixture']=True;save()
+   for x in range(10,23,4):
+    for z in range(128,157,4):
+     console(f'fill {x-1} 298 {z-1} {x+1} 298 {z+1} minecraft:iron_block');console(f'setblock {x} 299 {z} minecraft:beacon')
+     for y in range(301,316):console(f'setblock {x} {y} {z} minecraft:'+('red' if y%2==0 else 'blue')+'_stained_glass')
+   time.sleep(10);report['pressureNear']=command('p0-status')
+   if report['pressureNear']['beacons']['active']!=32:raise RuntimeError('Pressure fixture did not observe 32 active beacons')
+   console('setblock 10 316 128 minecraft:green_stained_glass');time.sleep(5);report['pressureRejected']=command('p0-status')
+   if not any(s['snapshotStatus']=='SEGMENT_LIMIT_EXCEEDED' for s in report['pressureRejected']['beacons']['sources']):raise RuntimeError('17 segment beacon was not rejected whole')
+   console('setblock 10 316 128 minecraft:air');time.sleep(5)
+   for name,z,fov in [('normal',-64,30),('subpixel',-512,70)]:
+    console(f'tp LodBench 16 300 {z} 0 0');command('move-camera',x=16,y=300,z=z,yaw=0,pitch=0);command('render-distance',chunks=2);command('fov',degrees=fov);time.sleep(5);report[name]=command('p0-status');report[name+'Shot']=command('screenshot')
+    command('p0-window',action='start',inner=False);time.sleep(3);report[name+'Frames']=command('p0-window',action='stop');save()
+    if report[name]['beacons']['lod']!=32:raise RuntimeError('Pressure view did not select 32 whole beacons')
+   report['status']='BEACON_PRESSURE_CAPTURED';save();return
   if a.beacon_core_probe:
    console('gamemode spectator LodBench');console('tp LodBench 16 300 100 0 0');command('move-camera',x=16,y=300,z=100,yaw=0,pitch=0);command('render-distance',chunks=8);command('fov',degrees=30);time.sleep(5)
    console('execute if blocks 15 298 127 17 319 129 15 270 127 all run say BEACON_AIR_CONFIRMED')
@@ -139,11 +159,21 @@ def acceptance():
    report['beacon_fixture']=True;save();console('fill 15 298 127 17 298 129 minecraft:iron_block');console('setblock 16 299 128 minecraft:beacon');console('setblock 16 305 128 minecraft:red_stained_glass');console('setblock 16 310 128 minecraft:blue_stained_glass');time.sleep(10)
    report['beaconNear']=command('p0-status');console('tp LodBench 16 300 -64 0 0');command('move-camera',x=16,y=300,z=-64,yaw=0,pitch=0);command('render-distance',chunks=2);time.sleep(5)
    report['beaconFar']=command('p0-status');report['beaconFarShot']=command('screenshot');save()
+   report['beaconAnimationStart']=command('p0-status');animation=run/'animation';animation.mkdir()
+   from PIL import Image
+   for index in range(12):
+    shot=command('screenshot');path=Path(shot['path']) if 'path' in shot else max((run/'out/client/screenshots').glob('*.png'),key=lambda q:q.stat().st_mtime_ns)
+    with Image.open(path) as image:image.crop((920,0,1000,570)).save(animation/(str(index).zfill(2)+'.png'))
+    path.unlink();time.sleep(1.5)
+   report['beaconAnimationEnd']=command('p0-status')
+   if report['beaconAnimationEnd']['tick']-report['beaconAnimationStart']['tick']<320:raise RuntimeError('Animation observation did not cover two rotation periods')
    console('fill 14 299 80 18 319 80 minecraft:blue_stained_glass');time.sleep(3);report['beaconGlass']=command('p0-status');report['beaconGlassShot']=command('screenshot');save()
    console('fill 14 299 80 18 319 80 minecraft:air');time.sleep(2);report['beaconClearShot']=command('screenshot')
-   for name,block in [('wall','minecraft:stone'),('nativeGlass','minecraft:blue_stained_glass'),('nativeWater','minecraft:water')]:
+   for name,block in [('nativeBlockEntity','minecraft:chest'),('wall','minecraft:stone'),('nativeGlass','minecraft:blue_stained_glass'),('nativeWater','minecraft:water')]:
+    if name=='nativeBlockEntity':console('setblock 16 301 -32 minecraft:chest')
     if name=='nativeWater':console('fill 13 298 -33 19 319 -31 minecraft:barrier')
-    console('fill 14 299 -32 18 318 -32 '+block);time.sleep(3);report[name]=command('p0-status');report[name+'Shot']=command('screenshot');save()
+    if name!='nativeBlockEntity':console('fill 14 299 -32 18 318 -32 '+block)
+    time.sleep(3);report[name]=command('p0-status');report[name+'Shot']=command('screenshot');save()
    console('fill 14 299 -32 18 318 -32 minecraft:air');console('fill 13 298 -33 19 319 -31 minecraft:air');console('tp LodBench 16 300 100 0 0');command('move-camera',x=16,y=300,z=100,yaw=0,pitch=0);command('render-distance',chunks=8);time.sleep(5)
    console('setblock 16 305 128 minecraft:green_stained_glass');time.sleep(5);report['beaconReobserved']=command('p0-status')
    command('renderer');time.sleep(5);report['beaconReloaded']=command('p0-status')
@@ -205,6 +235,13 @@ def acceptance():
  finally:
   errors=report['cleanup_errors']
   client_proc=processes.get('client');server_proc=processes.get('server')
+  if report.get('beacon_pressure_fixture') and server_proc and server_proc.poll() is None:
+   try:
+    console('tp LodBench 16 300 100 0 0')
+    if client_proc and client_proc.poll() is None and not channel_failure:command('move-camera',x=16,y=300,z=100,yaw=0,pitch=0);command('render-distance',chunks=8)
+    time.sleep(5);console('fill 9 298 127 23 319 157 minecraft:air');console('execute if blocks 9 298 127 23 319 157 9 270 127 all run say BEACON_PRESSURE_CLEAN_CONFIRMED')
+    wait(lambda:'BEACON_PRESSURE_CLEAN_CONFIRMED' in (run/'out/server/console.log').read_text(encoding='utf8',errors='replace'),'pressure fixture cleanup');report['beaconPressureFixtureClean']=True
+   except Exception as error:errors.append('beacon pressure fixture cleanup: '+repr(error))
   if report.get('beacon_fixture') and server_proc and server_proc.poll() is None:
    try:
     console('tp LodBench 16 300 100 0 0')

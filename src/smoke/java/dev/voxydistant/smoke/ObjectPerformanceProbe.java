@@ -199,6 +199,7 @@ public final class ObjectPerformanceProbe {
             if(Boolean.getBoolean("noxy.beaconCorePrototype")){
                 var world=mc.level;var chunk=world.getChunkSource().getChunk(1,-2,net.minecraft.world.level.chunk.ChunkStatus.FULL,false);
                 out.addProperty("beaconNativeFixtureResident",chunk!=null);
+                out.addProperty("clipDepthMode",glGetInteger(org.lwjgl.opengl.GL45C.GL_CLIP_DEPTH_MODE));
                 if(chunk!=null)out.addProperty("beaconNativeFixtureBlock",chunk.getBlockState(new net.minecraft.core.BlockPos(16,305,-32)).toString());
             }
         } else throw new IllegalArgumentException("Unknown acceptance action " + action);
