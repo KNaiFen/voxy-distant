@@ -129,16 +129,27 @@ def acceptance():
   command('receive');command('p0-window',action='options')
   if a.controlled_failure:raise RuntimeError('CONTROLLED_PRECONDITION_FAILURE after connect/receive/options')
   if a.beacon_core_probe:
-   console('gamemode spectator LodBench');console('tp LodBench 16 300 100 0 0');command('move-camera',x=16,y=300,z=100,yaw=0,pitch=0);command('render-distance',chunks=8);command('fov',degrees=70);time.sleep(5)
+   console('gamemode spectator LodBench');console('tp LodBench 16 300 100 0 0');command('move-camera',x=16,y=300,z=100,yaw=0,pitch=0);command('render-distance',chunks=8);command('fov',degrees=30);time.sleep(5)
    console('execute if blocks 15 298 127 17 319 129 15 270 127 all run say BEACON_AIR_CONFIRMED')
    wait(lambda:'BEACON_AIR_CONFIRMED' in (run/'out/server/console.log').read_text(encoding='utf8',errors='replace'),'fixture exact-air check')
    console('execute if blocks 14 299 80 18 319 80 14 270 80 all run say BEACON_GLASS_AIR_CONFIRMED')
    wait(lambda:'BEACON_GLASS_AIR_CONFIRMED' in (run/'out/server/console.log').read_text(encoding='utf8',errors='replace'),'glass fixture exact-air check')
-   report['beacon_fixture']=True;save();console('fill 15 298 127 17 298 129 minecraft:iron_block');console('setblock 16 299 128 minecraft:beacon');time.sleep(10)
+   console('execute if blocks 13 298 -33 19 319 -31 13 270 -33 all run say BEACON_NATIVE_AIR_CONFIRMED')
+   wait(lambda:'BEACON_NATIVE_AIR_CONFIRMED' in (run/'out/server/console.log').read_text(encoding='utf8',errors='replace'),'native fixture exact-air check')
+   report['beacon_fixture']=True;save();console('fill 15 298 127 17 298 129 minecraft:iron_block');console('setblock 16 299 128 minecraft:beacon');console('setblock 16 305 128 minecraft:red_stained_glass');console('setblock 16 310 128 minecraft:blue_stained_glass');time.sleep(10)
    report['beaconNear']=command('p0-status');console('tp LodBench 16 300 -64 0 0');command('move-camera',x=16,y=300,z=-64,yaw=0,pitch=0);command('render-distance',chunks=2);time.sleep(5)
    report['beaconFar']=command('p0-status');report['beaconFarShot']=command('screenshot');save()
    console('fill 14 299 80 18 319 80 minecraft:blue_stained_glass');time.sleep(3);report['beaconGlass']=command('p0-status');report['beaconGlassShot']=command('screenshot');save()
-   console('fill 14 299 80 18 319 80 minecraft:air');time.sleep(2);report['beaconClearShot']=command('screenshot');report['status']='BEACON_CORE_MINIMAL_CAPTURED';save();return
+   console('fill 14 299 80 18 319 80 minecraft:air');time.sleep(2);report['beaconClearShot']=command('screenshot')
+   for name,block in [('wall','minecraft:stone'),('nativeGlass','minecraft:blue_stained_glass'),('nativeWater','minecraft:water')]:
+    if name=='nativeWater':console('fill 13 298 -33 19 319 -31 minecraft:barrier')
+    console('fill 14 299 -32 18 318 -32 '+block);time.sleep(3);report[name]=command('p0-status');report[name+'Shot']=command('screenshot');save()
+   console('fill 14 299 -32 18 318 -32 minecraft:air');console('fill 13 298 -33 19 319 -31 minecraft:air');console('tp LodBench 16 300 100 0 0');command('move-camera',x=16,y=300,z=100,yaw=0,pitch=0);command('render-distance',chunks=8);time.sleep(5)
+   console('setblock 16 305 128 minecraft:green_stained_glass');time.sleep(5);report['beaconReobserved']=command('p0-status')
+   command('renderer');time.sleep(5);report['beaconReloaded']=command('p0-status')
+   console('setblock 16 299 128 minecraft:air');time.sleep(2);report['beaconDeleted']=command('p0-status')
+   if report['beaconDeleted']['beacons']['active']!=0:raise RuntimeError('Deleted beacon observation remains active')
+   report['status']='BEACON_CORE_MINIMAL_CAPTURED';save();return
   if a.water_near_probe:
    x,y,z=311.36254944560403,171.1789161476868,816.5253820570197
    console('gamemode spectator LodBench');console(f'tp LodBench {x} {y} {z} -24.33327 12.593665')
@@ -199,8 +210,10 @@ def acceptance():
     console('tp LodBench 16 300 100 0 0')
     if client_proc and client_proc.poll() is None and not channel_failure:command('move-camera',x=16,y=300,z=100,yaw=0,pitch=0);command('render-distance',chunks=8)
     time.sleep(5)
-    console('fill 15 298 127 17 319 129 minecraft:air');console('fill 14 299 80 18 319 80 minecraft:air');console('execute if blocks 15 298 127 17 319 129 15 270 127 all run say BEACON_CLEAN_CONFIRMED')
+    console('fill 15 298 127 17 319 129 minecraft:air');console('fill 14 299 80 18 319 80 minecraft:air');console('fill 14 299 -32 18 318 -32 minecraft:air');console('fill 13 298 -33 19 319 -31 minecraft:air');console('execute if blocks 15 298 127 17 319 129 15 270 127 all run say BEACON_CLEAN_CONFIRMED')
     wait(lambda:'BEACON_CLEAN_CONFIRMED' in (run/'out/server/console.log').read_text(encoding='utf8',errors='replace'),'fixture cleanup');report['beaconFixtureClean']=True
+    console('execute if blocks 13 298 -33 19 319 -31 13 270 -33 all run say BEACON_NATIVE_CLEAN_CONFIRMED');console('execute if blocks 14 299 80 18 319 80 14 270 80 all run say BEACON_GLASS_CLEAN_CONFIRMED')
+    wait(lambda:all(token in (run/'out/server/console.log').read_text(encoding='utf8',errors='replace') for token in ['BEACON_NATIVE_CLEAN_CONFIRMED','BEACON_GLASS_CLEAN_CONFIRMED']),'transparency fixture cleanup');report['beaconTransparencyFixtureClean']=True
    except Exception as error:errors.append('beacon fixture cleanup: '+repr(error))
   if client_proc and client_proc.poll() is None:
    try:

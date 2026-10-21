@@ -196,6 +196,11 @@ public final class ObjectPerformanceProbe {
             out.add("programs", programs);
             out.addProperty("noxySource", me.cortex.voxy.client.core.IrisVoxyRenderPipeline.class.getProtectionDomain().getCodeSource().getLocation().toString());
             if(Boolean.getBoolean("noxy.beaconCorePrototype"))try{out.add("beacons",new com.google.gson.Gson().toJsonTree(Class.forName("me.cortex.voxy.client.core.beacon.SeenBeacons").getMethod("diagnostics").invoke(null)));}catch(ReflectiveOperationException error){throw new IllegalStateException(error);}
+            if(Boolean.getBoolean("noxy.beaconCorePrototype")){
+                var world=mc.level;var chunk=world.getChunkSource().getChunk(1,-2,net.minecraft.world.level.chunk.ChunkStatus.FULL,false);
+                out.addProperty("beaconNativeFixtureResident",chunk!=null);
+                if(chunk!=null)out.addProperty("beaconNativeFixtureBlock",chunk.getBlockState(new net.minecraft.core.BlockPos(16,305,-32)).toString());
+            }
         } else throw new IllegalArgumentException("Unknown acceptance action " + action);
         int error = glGetError(); if (error != 0) throw new IllegalStateException("Acceptance GL error " + error);
         out.addProperty("recording", acceptanceRecording); return out;
