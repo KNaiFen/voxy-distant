@@ -72,6 +72,7 @@ public final class LodClientBenchmark {
     private java.io.PrintWriter trainSamples;
     private void frame(TickEvent.RenderTickEvent e) {
         if(e.phase==TickEvent.Phase.START){renderStart=System.nanoTime();return;}
+        if(ObjectPerformanceProbe.acceptanceRecording())return;
         if(holdLocalPause&&!(Minecraft.getInstance().screen instanceof net.minecraft.client.gui.screens.PauseScreen))Minecraft.getInstance().setScreen(new net.minecraft.client.gui.screens.PauseScreen(true));
         if(recordingFailure!=null)throw recordingFailure;
         long now=System.nanoTime();if(lastFrame!=0)frames.printf(Locale.ROOT,"%d,%d,%s,%d%n",now,now-lastFrame,Minecraft.getInstance().level!=null,now-renderStart);lastFrame=now;
@@ -201,8 +202,14 @@ public final class LodClientBenchmark {
         Files.writeString(temporary,json.toJson(value));Files.move(temporary,path,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
     }
     private void ack(String id,String status,JsonObject details)throws IOException{
+        Path path=LodBenchmark.OUTPUT.resolve("acks").resolve(id+".json");
+        if(Files.exists(path)){
+            var previous=json.fromJson(Files.readString(path),JsonObject.class);
+            if(previous.get("result").getAsString().equals("error")||status.equals("ok"))return;
+        }
+        details=details.deepCopy();
         details.addProperty("id",id);details.addProperty("result",status);
-        writeJson(LodBenchmark.OUTPUT.resolve("acks").resolve(id+".json"),details);
+        writeJson(path,details);
         System.out.println("DISTANT_CLIENT_ACK "+json.toJson(details));
     }
     private void captureFailed(String id,Exception error){
@@ -235,6 +242,7 @@ public final class LodClientBenchmark {
         if(Boolean.getBoolean("voxyDistant.fixedCamera")&&Minecraft.getInstance().player!=null){var p=Minecraft.getInstance().player;p.setPos(cameraX,cameraY,cameraZ);p.setYRot(cameraYaw);p.setXRot(cameraPitch);
             if(cruiseRoute!=null&&cruiseSegment<cruiseRoute.size())p.connection.send(new net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.Pos(cameraX,cameraY,cameraZ,p.onGround()));}
         if(Boolean.getBoolean("voxyDistant.cpuCheck")&&mc.screen instanceof net.minecraft.client.gui.screens.PauseScreen)mc.setScreen(null);
+        if(ObjectPerformanceProbe.acceptanceRecording())return;
         long now=System.nanoTime();if(now-lastSample<1_000_000_000)return;lastSample=now;
         try {
             // A Windows reader can deny replacement of an open file. Keep complete state records.
@@ -250,6 +258,7 @@ public final class LodClientBenchmark {
                     if(!id.matches("[A-Za-z0-9_-]{1,100}"))throw new IllegalArgumentException("Invalid acceptance command id");
                     lastCommand=id;String command=request.get("command").getAsString();
                     try{
+                        if(command.equals("p0-status")||command.equals("p0-window")){ack(id,"ok",ObjectPerformanceProbe.acceptanceCommand(request));return;}
                         if(command.equals("objects")) {
                             ack(id,"ok",objectProbe.apply(request));
                         } else
@@ -450,7 +459,7 @@ public final class LodClientBenchmark {
                         else if(command.equals("render-distance")){mc.options.renderDistance().set(request.get("chunks").getAsInt());mc.levelRenderer.needsUpdate();}
                         else if(command.equals("scoping")){boolean enabled=request.get("enabled").getAsBoolean();mc.options.keyUse.setDown(enabled);if(enabled)mc.gameMode.useItem(mc.player,net.minecraft.world.InteractionHand.MAIN_HAND);else mc.gameMode.releaseUsingItem(mc.player);}
                         else if(command.equals("turn")){cameraYaw+=90;}
-                        else if(command.equals("move-camera")){cruiseRoute=null;cameraX=request.get("x").getAsDouble();cameraZ=request.get("z").getAsDouble();if(request.has("y"))cameraY=request.get("y").getAsDouble();if(request.has("pitch"))cameraPitch=request.get("pitch").getAsFloat();mc.player.setPos(cameraX,cameraY,cameraZ);}
+                        else if(command.equals("move-camera")){cruiseRoute=null;cameraX=request.get("x").getAsDouble();cameraZ=request.get("z").getAsDouble();if(request.has("y"))cameraY=request.get("y").getAsDouble();if(request.has("pitch"))cameraPitch=request.get("pitch").getAsFloat();if(request.has("yaw"))cameraYaw=request.get("yaw").getAsFloat();mc.player.setPos(cameraX,cameraY,cameraZ);}
                         else if(command.equals("receive-radius")){DistantConfig.RECEIVE_RADIUS.set(request.get("radius").getAsInt());}
                         else if(command.equals("cruise")){cruiseRoute=request.getAsJsonArray("waypoints");cruiseSegment=0;cruiseSpeed=request.has("speed")?request.get("speed").getAsDouble():22;}
                         else if(command.equals("prediction-local")){mc.options.pauseOnLostFocus=false;mc.setScreen(null);DistantConfig.RECEIVE.set(false);DistantConfig.ENABLED.set(true);DistantConfig.RADIUS.set(24);}
