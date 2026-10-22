@@ -41,7 +41,7 @@ public final class ColumnConverter {
                 int bid = sectionBiomes[((by>>2)*4+(bz>>2))*4+(bx>>2)];
                 int light = (snapshot.skyLight() == null ? 0 : snapshot.skyLight().get(bx, by, bz))
                         | ((snapshot.blockLight() == null ? 0 : snapshot.blockLight().get(bx, by, bz)) << 4);
-                fine[(by * 16 + bz) * 16 + bx] = LodColumn.voxel(id, bid, light, opacities.get(id));
+                fine[(by * 16 + bz) * 16 + bx] = FlatWaterSummary.withCode(LodColumn.voxel(id, bid, light, opacities.get(id)), FlatWaterSummary.fromState(state));
             }
             for (int l = 1; l < 5; l++) sections[s][l] = LodColumn.reduce(sections[s][l - 1]);
         }

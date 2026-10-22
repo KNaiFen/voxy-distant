@@ -743,7 +743,7 @@ public final class RemoteServer {
                     }
                     byte[] invalid=database.get(w.key.key(2)),stored=database.get(w.key.key(1));
                     long revision=invalid==null?0:ByteBuffer.wrap(invalid).getLong();
-                    LodColumn column=stored==null?null:ColumnCodec.decodeLevels(LodDatabase.unpack(stored),31);
+                    LodColumn column=stored==null?null:database.readColumn(w.key.key(1),stored,31);
                     complete(()->{
                         long latest=Math.max(revision,versions.getOrDefault(w.key,0L));
                         if(column!=null&&column.version()>=latest){
@@ -1007,7 +1007,7 @@ public final class RemoteServer {
                 long timing=DebugLog.start();try {
                     byte[] stored=meta.current()?database.get(key.key(1)):null;
                     long readNanos=timing==0?0:System.nanoTime()-timing,decode=DebugLog.start();
-                    LodColumn column=stored==null?null:ColumnCodec.decodeLevels(LodDatabase.unpack(stored),cacheMask);
+                    LodColumn column=stored==null?null:database.readColumn(key.key(1),stored,cacheMask);
                     long decodeNanos=DebugLog.end(SERVER_CACHE_DECODE,decode);
                     var encodings=new HashMap<Integer,ColumnCodec.Encoded>();
                     if(column!=null){
@@ -1417,7 +1417,7 @@ public final class RemoteServer {
                     byte[] invalid = database.get(entry.key.key(2));
                     byte[] stored = database.get(entry.key.key(1));
                     int mask = 31;
-                    LodColumn column = stored == null ? null : ColumnCodec.decodeLevels(LodDatabase.unpack(stored),mask);
+                    LodColumn column = stored == null ? null : database.readColumn(entry.key.key(1),stored,mask);
                     long revision = invalid == null ? 0 : ByteBuffer.wrap(invalid).getLong();
                     complete(() -> {
                         long latest = Math.max(revision, versions.getOrDefault(entry.key, 0L));

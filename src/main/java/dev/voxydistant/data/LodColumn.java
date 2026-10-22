@@ -40,7 +40,10 @@ public record LodColumn(int x, int z, int minY, long version, List<BlockState> s
                 if (state(v) != 0 && candidate > score) { selected = v; score = candidate; }
             }
             if (score < 0) selected = voxel(0, 0, ((block / 8) << 4) | ((sky + 7) / 8), 0);
-            result[(y * out + z) * out + x] = selected;
+            int i = (y * 2 * size + z * 2) * size + x * 2;
+            int code = FlatWaterSummary.merge(16 / size, input[i], input[i + 1], input[i + size], input[i + size + 1],
+                    input[i + size * size], input[i + size * size + 1], input[i + size * size + size], input[i + size * size + size + 1]);
+            result[(y * out + z) * out + x] = FlatWaterSummary.withCode(selected, code);
         }
         return result;
     }

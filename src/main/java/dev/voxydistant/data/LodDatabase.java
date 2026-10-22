@@ -157,9 +157,32 @@ public final class LodDatabase implements AutoCloseable {
             if(stored[0]!=0)try(var stream=new ZstdInputStreamNoFinalizer(new ByteArrayInputStream(stored,5,stored.length-5),com.github.luben.zstd.RecyclingBufferPool.INSTANCE)){header=stream.readNBytes(25);}
             else header=Arrays.copyOfRange(stored,5,30);
             if(header.length!=25)throw new IllegalArgumentException("Truncated LOD header");
-            var b=ByteBuffer.wrap(header);if(b.getInt()!=1)throw new IllegalArgumentException("Unknown LOD schema");
+            var b=ByteBuffer.wrap(header);int schema=b.getInt();if(schema<1||schema>3)throw new IllegalArgumentException("Unknown LOD schema");
             return new Metadata(b.getLong(16),revision,b.get(24)&31);
         }catch(IOException e){throw new UncheckedIOException("LOD header read failed",e);}
+    }
+    /** Upgrade legacy summaries on the normal cache read, without changing representatives or revisions. */
+    public LodColumn readColumn(byte[] key, byte[] stored, int wantedMask) {
+        byte[] raw = ColumnCodec.uncompress(unpack(stored));
+        boolean legacy = ByteBuffer.wrap(raw).getInt() < 3;
+        var column = ColumnCodec.decodeRaw(raw, legacy ? 31 : wantedMask);
+        if (legacy) {
+            for (var section : column.sections()) if (section[0] != null) {
+                for (int i = 0; i < section[0].length; i++)
+                    section[0][i] = FlatWaterSummary.withCode(section[0][i], FlatWaterSummary.fromState(column.states().get(LodColumn.state(section[0][i]))));
+                long[] previous = section[0];
+                for (int level = 1; level <= 4; level++) {
+                    long[] reduced = LodColumn.reduce(previous);
+                    if (section[level] != null) for (int i = 0; i < reduced.length; i++)
+                        section[level][i] = FlatWaterSummary.withCode(section[level][i], FlatWaterSummary.code(reduced[i]));
+                    previous = reduced;
+                }
+            }
+            storeColumn(key, pack(ColumnCodec.encode(column, column.mask())), column.version(), column.mask());
+            for (var section : column.sections()) for (int level = 0; level <= 4; level++)
+                if ((wantedMask & (1 << level)) == 0) section[level] = null;
+        }
+        return column;
     }
     /** Persist migration progress; a region takes at most 64 legacy header reads per turn. */
     public synchronized boolean prepareRegion(String dimension,int rx,int rz){

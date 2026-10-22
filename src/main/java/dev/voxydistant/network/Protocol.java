@@ -26,7 +26,7 @@ public final class Protocol {
     }
     public static final ResourceLocation CHANNEL_ID = new ResourceLocation("voxy_distant", "lod");
     public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(CHANNEL_ID,
-            () -> "19", NetworkRegistry.acceptMissingOr("19"), NetworkRegistry.acceptMissingOr("19"));
+            () -> "20", NetworkRegistry.acceptMissingOr("20"), NetworkRegistry.acceptMissingOr("20"));
     public record Hello(String world,String dimension, int radius, int minY, int maxY, List<String> bands) {}
     public record Maintenance(boolean paused) {}
     public record Want(int x, int z, long version, int level, long requestId,int desired) {

@@ -1,0 +1,98 @@
+package dev.voxydistant.data;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.io.TempDir;
+import java.util.Arrays;
+import java.util.List;
+import java.nio.ByteBuffer;
+import java.nio.file.Path;
+import static org.junit.jupiter.api.Assertions.*;
+
+class FlatWaterSummaryTest {
+    @TempDir Path directory;
+    @BeforeAll static void bootstrap() throws Exception {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        var boot = net.minecraft.server.Bootstrap.class.getDeclaredField("isBootstrapped");
+        boot.setAccessible(true);boot.setBoolean(null,true);
+        net.minecraft.core.registries.BuiltInRegistries.bootStrap();
+    }
+    @Test void realHeightSurvivesAllLevelsAndBothLayouts() {
+        for (int height = 0; height <= 16; height++) {
+            long[] current = new long[4096];
+            for (int y = 0; y < 16; y++) Arrays.fill(current, y * 256, (y + 1) * 256,
+                    FlatWaterSummary.withCode(LodColumn.voxel(y < height ? 1 : 0, 0, 0, 0), y < height ? 2 : 1));
+            for (int level = 1; level <= 4; level++) {
+                int size = 16 >> (level - 1), child = 1 << (level - 1);
+                long[] next = LodColumn.reduce(current);
+                for (int y = 0; y < size / 2; y++) for (int z = 0; z < size / 2; z++) for (int x = 0; x < size / 2; x++) {
+                    int i = ((y * 2) * size + z * 2) * size + x * 2;
+                    long[] inputs = {current[i], current[i+1], current[i+size], current[i+size+1], current[i+size*size], current[i+size*size+1], current[i+size*size+size], current[i+size*size+size+1]};
+                    for (int j = 0; j < 8; j++) inputs[j] = (long) FlatWaterSummary.code(inputs[j]) << 7;
+                    int nativeCode = me.cortex.voxy.common.world.other.FlatWaterSummary.merge(child,inputs[0],inputs[1],inputs[2],inputs[3],inputs[4],inputs[5],inputs[6],inputs[7]);
+                    assertEquals(nativeCode, FlatWaterSummary.code(next[(y * (size/2)+z)*(size/2)+x]));
+                }
+                current = next;
+            }
+            assertEquals(height + 1, FlatWaterSummary.code(current[0]));
+        }
+    }
+    @Test void unknownAndDisconnectedColumnsStayUnknown() {
+        long air = FlatWaterSummary.withCode(0,1), water = FlatWaterSummary.withCode(1,2);
+        assertEquals(0, FlatWaterSummary.merge(1,water,water,water,0,air,air,air,air));
+        assertEquals(0, FlatWaterSummary.merge(1,air,air,air,air,water,water,water,water));
+        assertEquals(0, FlatWaterSummary.merge(1,water,water,water,air,air,air,air,air));
+    }
+    @Test void legacyCacheUpgradesOnceAndNetworkRejectsInvalidHeight() {
+        var water = net.minecraft.world.level.block.Blocks.WATER.defaultBlockState();
+        var air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        assertEquals(2, FlatWaterSummary.fromState(water));
+        for(var block:List.of(net.minecraft.world.level.block.Blocks.KELP,net.minecraft.world.level.block.Blocks.KELP_PLANT,
+                net.minecraft.world.level.block.Blocks.SEAGRASS,net.minecraft.world.level.block.Blocks.TALL_SEAGRASS))
+            assertEquals(2,FlatWaterSummary.fromState(block.defaultBlockState()));
+        assertEquals(0,FlatWaterSummary.fromState(net.minecraft.world.level.block.Blocks.OAK_SLAB.defaultBlockState().setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.WATERLOGGED,true)));
+        assertEquals(0, FlatWaterSummary.fromState(water.setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL,1)));
+        long[][][] sections = new long[1][5][];
+        sections[0][0] = new long[4096];
+        Arrays.fill(sections[0][0],0,2048,LodColumn.voxel(1,0,0,0));
+        for (int level = 1; level <= 4; level++) sections[0][level] = LodColumn.reduce(sections[0][level-1]);
+        var column = new LodColumn(-1,-1,-1,10,List.of(air,water),List.of("minecraft:plains"),sections);
+        byte[] modern = ColumnCodec.encodeRaw(column,31);
+        // Schema 1 differs only by the missing summary byte in each voxel palette entry.
+        var input = new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(modern));
+        var output = new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
+        byte[] legacy;
+        try {
+            output.writeInt(1);input.readInt();output.writeBytes(input,21);
+            int count=input.readVarInt();output.writeVarInt(count);
+            for(int i=0;i<count;i++)output.writeNbt(input.readNbt());
+            count=input.readVarInt();output.writeVarInt(count);
+            for(int i=0;i<count;i++)output.writeUtf(input.readUtf());
+            output.writeVarInt(input.readVarInt());
+            for(int level=0;level<=4;level++){
+                count=input.readVarInt();output.writeVarInt(count);
+                for(int i=0;i<count;i++){output.writeVarInt(input.readVarInt());output.writeVarInt(input.readVarInt());output.writeByte(input.readByte());output.writeByte(input.readByte());input.readByte();}
+                if(count>1)for(int i=0;i<(4096>>(level*3));i++)output.writeVarInt(input.readVarInt());
+            }
+            legacy=new byte[output.readableBytes()];output.readBytes(legacy);
+        } finally {input.release();output.release();}
+        byte[] key=LodDatabase.key("minecraft:overworld",-1L,1);
+        try(var database=new LodDatabase(directory,8L<<20)){
+            database.storeColumn(key,LodDatabase.pack(ColumnCodec.compress(legacy,1)),10,31);
+            var upgraded=database.readColumn(key,database.get(key),31);
+            assertEquals(9,FlatWaterSummary.code(upgraded.sections()[0][4][0]));
+            assertEquals(10,upgraded.version());
+            byte[] first=database.get(key);
+            assertEquals(3,ByteBuffer.wrap(ColumnCodec.uncompress(LodDatabase.unpack(first))).getInt());
+            database.readColumn(key,first,31);
+            assertArrayEquals(first,database.get(key));
+            byte[] schema2=ColumnCodec.uncompress(LodDatabase.unpack(first));ByteBuffer.wrap(schema2).putInt(2);
+            database.storeColumn(key,LodDatabase.pack(ColumnCodec.compress(schema2,1)),10,31);
+            assertEquals(9,FlatWaterSummary.code(database.readColumn(key,database.get(key),31).sections()[0][4][0]));
+            assertEquals(3,ByteBuffer.wrap(ColumnCodec.uncompress(LodDatabase.unpack(database.get(key)))).getInt());
+        }
+        sections[0][4][0]=FlatWaterSummary.withCode(sections[0][4][0],18);
+        byte[] invalid=ColumnCodec.encodeRaw(column,16);
+        assertThrows(IllegalArgumentException.class,()->ColumnCodec.decodeRaw(invalid,0));
+    }
+}

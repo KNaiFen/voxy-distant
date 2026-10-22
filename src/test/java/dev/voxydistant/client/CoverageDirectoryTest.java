@@ -48,4 +48,17 @@ class CoverageDirectoryTest {
         assertEquals(new CoverageStore.Stamp(12,3),cache.directory(0,0,true).column(0));
         assertEquals(3,cache.directoryUsage().migrations());assertEquals(0,cache.usage().pages());cache.closeUnconfirmed();
     }
+    @Test void waterSummaryRefreshesLegacyCoverageOnlyOnce() throws Exception {
+        Path file=directory.resolve("water.bin");var cache=new CoverageStore(file);cache.remote(0,1,256);
+        cache.received(0,0,0,12,1,false);cache.saveAfterWorldClosed();
+        try(var options=new org.rocksdb.Options();var db=org.rocksdb.RocksDB.open(options,file.resolveSibling("water.bin.rocksdb").toString())){db.delete(new byte[]{5,3});}
+        long start=System.nanoTime();cache=new CoverageStore(file);cache.remote(0,1,256);
+        assertEquals(5,cache.column(0,0,0,1).level());
+        assertTrue(cache.accepts(0,0,0,12,1));
+        cache.received(0,0,0,12,1,false);cache.saveAfterWorldClosed();
+        long migrated=System.nanoTime()-start;
+        cache=new CoverageStore(file);cache.remote(0,1,256);
+        assertEquals(new CoverageStore.Stamp(12,1),cache.column(0,0,0,1));cache.closeUnconfirmed();
+        System.out.println("WATER_COVERAGE_MIGRATION one_page_ns="+migrated);
+    }
 }

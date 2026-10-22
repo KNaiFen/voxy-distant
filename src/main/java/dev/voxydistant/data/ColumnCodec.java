@@ -30,7 +30,7 @@ public final class ColumnCodec {
     public static byte[] encodeRaw(LodColumn column,int mask) {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
-            buf.writeInt(1); buf.writeInt(column.x()); buf.writeInt(column.z()); buf.writeInt(column.minY());
+            buf.writeInt(3); buf.writeInt(column.x()); buf.writeInt(column.z()); buf.writeInt(column.minY());
             buf.writeLong(column.version()); buf.writeByte(mask);
             // Palette contains only values used by transmitted levels.
             var states = new Int2IntLinkedOpenHashMap(); states.put(0, 0);
@@ -53,6 +53,7 @@ public final class ColumnCodec {
                 for (long v : palette.keySet()) {
                     buf.writeVarInt(states.get(LodColumn.state(v))); buf.writeVarInt(biomes.get(LodColumn.biome(v)));
                     buf.writeByte(LodColumn.light(v)); buf.writeByte((int) (v >>> 48) & 15);
+                    buf.writeByte(FlatWaterSummary.code(v));
                 }
                 if (palette.size() > 1) for (long v : values) buf.writeVarInt(palette.get(v));
             }
@@ -81,7 +82,7 @@ public final class ColumnCodec {
     public static LodColumn decodeRaw(byte[] raw,int wantedMask) {
         var buf = new FriendlyByteBuf(Unpooled.wrappedBuffer(raw));
         try {
-            if (buf.readInt() != 1) throw new IllegalArgumentException("Unknown LOD schema");
+            int schema = bounded(buf.readInt(), 1, 3);
             int x = buf.readInt(), z = buf.readInt(), minY = buf.readInt(); long revision = buf.readLong();
             int mask = buf.readUnsignedByte();
             if (mask == 0 || mask > 31) throw new IllegalArgumentException("Invalid LOD mask");
@@ -103,7 +104,8 @@ public final class ColumnCodec {
                 for (int i = 0; i < paletteSize; i++) {
                     int state = bounded(buf.readVarInt(), 0, states.size() - 1), biome = bounded(buf.readVarInt(), 0, biomes.size() - 1);
                     int light = buf.readUnsignedByte(), occupancy = bounded(buf.readUnsignedByte(), 0, 15);
-                    if (wanted) palette[i] = LodColumn.voxel(state, biome, light, occupancy);
+                    int code = schema >= 2 ? bounded(buf.readUnsignedByte(), 0, (1 << l) + 1) : 0;
+                    if (wanted) palette[i] = FlatWaterSummary.withCode(LodColumn.voxel(state, biome, light, occupancy), code);
                 }
                 if(wanted){
                     long[] values = section[l] = new long[length];

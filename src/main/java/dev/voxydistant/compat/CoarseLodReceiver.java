@@ -53,7 +53,7 @@ public final class CoarseLodReceiver {
                     int offset=VoxelizedSection.getBaseIndexForLevel(l);
                     for(int i=0;i<section[l].length;i++) {
                         long v=section[l][i];int block=states[LodColumn.state(v)];
-                        vs.section[offset+i]=block==0?Mapper.airWithLight(LodColumn.light(v)):Mapper.composeMappingId((byte)LodColumn.light(v),block,biomes[LodColumn.biome(v)]);
+                        vs.section[offset+i]=me.cortex.voxy.common.world.other.FlatWaterSummary.withCode(block==0?Mapper.airWithLight(LodColumn.light(v)):Mapper.composeMappingId((byte)LodColumn.light(v),block,biomes[LodColumn.biome(v)]),dev.voxydistant.data.FlatWaterSummary.code(v));
                         if(l==min&&block!=0)air=false;
                         if(l==0&&block!=0)vs.lvl0NonAirCount++;
                     }
