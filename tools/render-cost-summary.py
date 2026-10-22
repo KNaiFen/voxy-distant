@@ -122,13 +122,37 @@ def summarize(kind, rows_path, summary_path):
                 windows=windows, groups=groups)
 
 
+def summarize_preparation(rows_path):
+    source = json.loads(rows_path.read_text(encoding='utf8'))
+    assert source['dropped'] == 0 and not source['recording']
+    columns = {name: i for i, name in enumerate(source['columns'])}
+    rows = source['rows']
+    assert rows, 'No preparation frames recorded'
+    values = {name: [row[columns[name]] / 1e6 for row in rows]
+              for name in ['objectNs', 'terrainNs', 'modelNs', 'modelItemMaxNs', 'modelDriverMaxNs']}
+    total = [sum(items) for items in zip(values['objectNs'], values['terrainNs'], values['modelNs'])]
+    largest = [max(items) for items in zip(values['objectNs'], values['terrainNs'], values['modelNs'])]
+    def report(items):
+        ordered = sorted(items)
+        return dict(quantilesMs={str(q): ordered[int((len(ordered)-1)*q)] for q in [.5, .95, .99]},
+                    maxMs=max(items), over4ms=sum(value > 4 for value in items))
+    return dict(qualification='Diagnostic of actual cross-category overlap only; optimistic removal of other categories is not a schedule or performance qualification.',
+                frames=len(rows), activeFrames={name: sum(value > 0 for value in items) for name, items in values.items()},
+                simultaneousCategoryFrames={str(n): sum(sum(row[columns[name]] > 0 for name in ['objectCalls', 'terrainCalls', 'modelCalls']) == n for row in rows) for n in range(4)},
+                scopes={name: report(items) for name, items in values.items()}, totalPreparation=report(total),
+                largestCategoryPerOriginalFrame=report(largest),
+                removableOtherCategories=report([a-b for a, b in zip(total, largest)]),
+                interpretation='Compare total with largest-category-per-frame only as an optimistic bound on cross-category stacking. Keep all non-preemptible calls and complete work; postponed work and fairness still require the real candidate.')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--kind', choices=['photon', 'curvature'], required=True)
+    parser.add_argument('--kind', choices=['photon', 'curvature', 'preparation'], required=True)
     parser.add_argument('--rows', type=Path, required=True)
-    parser.add_argument('--summary', type=Path, required=True, help='Original Photon summary or curvature result.json')
+    parser.add_argument('--summary', type=Path, help='Original Photon summary or curvature result.json')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    result = summarize(args.kind, args.rows, args.summary)
+    if args.kind != 'preparation' and args.summary is None: parser.error('--summary is required for Photon/curvature')
+    result = summarize_preparation(args.rows) if args.kind == 'preparation' else summarize(args.kind, args.rows, args.summary)
     args.output.write_text(json.dumps(result, indent=2) + '\n', encoding='utf8')
-    print(f"{result['quantilesVerified']} quantiles verified; {sum(result['samples'].values())} frames; {args.output}")
+    print(f"{result['frames']} preparation frames; {args.output}" if args.kind == 'preparation' else f"{result['quantilesVerified']} quantiles verified; {sum(result['samples'].values())} frames; {args.output}")

@@ -23,11 +23,13 @@ public final class NoxyModelMetrics {
         relocationCalls=relocationNanos=relocationMax=relocationLongItems=relocationCopyNanos=relocationScatterNanos=0;
     }
     public static void modelUploaded(long nanos,long texture,long textureCallMax) {
+        PreparationOverlapProbe.modelItem(nanos,textureCallMax);
         modelCalls++;modelNanos+=nanos;textureNanos+=texture;
         if(nanos>modelMax){modelMax=nanos;modelMaxTextureNanos=texture;modelMaxTextureCallNanos=textureCallMax;}
         if(nanos>4_000_000)modelLongItems++;
     }
     public static void biomeUploaded(long nanos,long copy,long scatter) {
+        PreparationOverlapProbe.modelItem(nanos,0);
         relocationCalls++;relocationNanos+=nanos;relocationMax=Math.max(relocationMax,nanos);
         relocationCopyNanos+=copy;relocationScatterNanos+=scatter;
         if(nanos>4_000_000)relocationLongItems++;

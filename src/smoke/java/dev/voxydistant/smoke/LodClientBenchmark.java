@@ -258,6 +258,7 @@ public final class LodClientBenchmark {
                     if(!id.matches("[A-Za-z0-9_-]{1,100}"))throw new IllegalArgumentException("Invalid acceptance command id");
                     lastCommand=id;String command=request.get("command").getAsString();
                     try{
+                        if(command.equals("preparation-overlap")){ack(id,"ok",PreparationOverlapProbe.command(request));return;}
                         if(command.equals("p0-status")||command.equals("p0-window")){ack(id,"ok",ObjectPerformanceProbe.acceptanceCommand(request));return;}
                         if(command.equals("objects")) {
                             ack(id,"ok",objectProbe.apply(request));
