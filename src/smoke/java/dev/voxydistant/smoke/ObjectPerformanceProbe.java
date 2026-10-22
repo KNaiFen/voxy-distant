@@ -175,6 +175,11 @@ public final class ObjectPerformanceProbe {
             if (acceptanceRecording) throw new IllegalStateException("Shader change in acceptance window");
             net.irisshaders.iris.Iris.getIrisConfig().setShadersEnabled(request.get("enabled").getAsBoolean());
             try { net.irisshaders.iris.Iris.getIrisConfig().save(); net.irisshaders.iris.Iris.reload(); } catch (IOException error) { throw new UncheckedIOException(error); }
+        } else if (action.equals("curvature")) {
+            me.cortex.voxy.client.config.VoxyConfig.CONFIG.sectionRenderDistance = 4;
+            net.irisshaders.iris.Iris.getShaderPackOptionQueue().put("NOXY_WORLD_CURVATURE",request.get("enabled").getAsString());
+            net.irisshaders.iris.Iris.getShaderPackOptionQueue().put("TAAU","false");
+            try { net.irisshaders.iris.Iris.reload(); } catch (IOException error) { throw new UncheckedIOException(error); }
         } else if (action.equals("reload")) {
             if (acceptanceRecording) throw new IllegalStateException("Reload in acceptance window");
             try { net.irisshaders.iris.Iris.reload(); } catch (IOException error) { throw new UncheckedIOException(error); }
@@ -183,6 +188,8 @@ public final class ObjectPerformanceProbe {
             if (system == null || acceptanceView == null) throw new IllegalStateException("No active Noxy render chain");
             var pipeline = system.getPipeline(); var camera = mc.gameRenderer.getMainCamera();
             out.addProperty("pipeline", pipeline.getClass().getName());
+            out.add("curvature",new com.google.gson.Gson().toJsonTree(pipeline.worldCurvature()));
+            out.addProperty("sectionRenderDistance",me.cortex.voxy.client.config.VoxyConfig.CONFIG.sectionRenderDistance);
             out.addProperty("pack", net.irisshaders.iris.Iris.getCurrentPackName());
             out.addProperty("shaders", net.irisshaders.iris.Iris.isPackInUseQuick());
             out.addProperty("fallback", net.irisshaders.iris.Iris.isFallback());

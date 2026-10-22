@@ -260,6 +260,7 @@ public final class LodClientBenchmark {
                     try{
                         if(command.equals("preparation-overlap")){ack(id,"ok",PreparationOverlapProbe.command(request));return;}
                         if(command.equals("p0-status")||command.equals("p0-window")){ack(id,"ok",ObjectPerformanceProbe.acceptanceCommand(request));return;}
+                        if(command.equals("water-geometry")){ack(id,"ok",WaterGeometrySnapshot.command(request));return;}
                         if(command.equals("objects")) {
                             ack(id,"ok",objectProbe.apply(request));
                         } else

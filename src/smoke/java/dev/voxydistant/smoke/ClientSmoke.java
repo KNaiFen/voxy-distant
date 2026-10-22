@@ -289,7 +289,7 @@ public final class ClientSmoke {
         int[] ids=states.stream().mapToInt(mapper::getIdForBlockState).toArray();var random=new Random(27319);
         for(int n=0;n<10000;n++){
             long[] input=new long[8],reference=new long[8];for(int i=0;i<8;i++){int id=random.nextInt(ids.length),light=random.nextInt(256);input[i]=LodColumn.voxel(id,7,light,mapper.getBlockStateOpacity(ids[id]));reference[i]=id==0?Mapper.airWithLight(light):Mapper.composeMappingId((byte)light,ids[id],7);}
-            long actual=LodColumn.reduce(input)[0],expected=Mipper.mip(reference[0],reference[1],reference[2],reference[3],reference[4],reference[5],reference[6],reference[7],mapper);
+            long actual=LodColumn.reduce(input)[0],expected=Mipper.mip(reference[0],reference[1],reference[2],reference[3],reference[4],reference[5],reference[6],reference[7],mapper,1);
             check(ids[LodColumn.state(actual)]==Mapper.getBlockId(expected)&&LodColumn.light(actual)==Mapper.getLightId(expected),"mipper block/light match");if(!Mapper.isAir(expected))check(LodColumn.biome(actual)==Mapper.getBiomeId(expected),"mipper biome match");
         }
     }
