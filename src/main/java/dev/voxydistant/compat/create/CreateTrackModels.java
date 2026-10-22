@@ -23,6 +23,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.client.model.data.ModelData;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.AABB;
 import org.joml.Vector3f;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -248,6 +249,26 @@ public final class CreateTrackModels {
     private static boolean supportedLength(BezierConnection c) {
         Vec3 start1 = c.starts.getFirst(), start2 = c.starts.getSecond();
         Vec3 first = c.axes.getFirst().normalize(), second = c.axes.getSecond().normalize();
+        double handle = handleLength(start1, start2, first, second);
+        if (!Double.isFinite(handle)) return false;
+        Vec3 control1 = first.scale(handle).add(start1), control2 = second.scale(handle).add(start2);
+        double length = 0; Vec3 previous = start1;
+        for (int i = 0; i <= 16; i++) {
+            Vec3 current = VecHelper.bezier(start1, start2, control1, control2, i / 16f);
+            length += current.distanceTo(previous); previous = current;
+        }
+        return Double.isFinite(length) && length >= .5 && length * 2 < 2049;
+    }
+    /** The cubic lies inside its control hull; no length LUT or mesh is needed for waiting demand. */
+    public static AABB sourceBounds(TrackData.Curve curve) {
+        Vec3 start1 = curve.firstIsPrimary() ? curve.start1() : curve.start2(), start2 = curve.firstIsPrimary() ? curve.start2() : curve.start1();
+        Vec3 first = (curve.firstIsPrimary() ? curve.axis1() : curve.axis2()).normalize(), second = (curve.firstIsPrimary() ? curve.axis2() : curve.axis1()).normalize();
+        double handle = handleLength(start1, start2, first, second);
+        var bounds = new AABB(start1, start2);
+        bounds = bounds.minmax(new AABB(first.scale(handle).add(start1), second.scale(handle).add(start2)));
+        return bounds.inflate(2);
+    }
+    private static double handleLength(Vec3 start1, Vec3 start2, Vec3 first, Vec3 second) {
         Vec3 side1 = first.cross(new Vec3(0, 1, 0)), side2 = second.cross(new Vec3(0, 1, 0));
         double angle = Mth.atan2(-second.z, -second.x) - Mth.atan2(first.z, first.x);
         float tau = (float)(Math.PI * 2);
@@ -268,14 +289,7 @@ public final class CreateTrackModels {
             handle = intersection == null ? start2.distanceTo(start1) / 3 : Math.abs(intersection[1]) * factor;
             if (intersection != null && Mth.equal(handle, 0)) handle = 1;
         }
-        if (!Double.isFinite(handle)) return false;
-        Vec3 control1 = first.scale(handle).add(start1), control2 = second.scale(handle).add(start2);
-        double length = 0; Vec3 previous = start1;
-        for (int i = 0; i <= 16; i++) {
-            Vec3 current = VecHelper.bezier(start1, start2, control1, control2, i / 16f);
-            length += current.distanceTo(previous); previous = current;
-        }
-        return Double.isFinite(length) && length >= .5 && length * 2 < 2049;
+        return handle;
     }
     private static final class Builder {
         final ArrayList<float[]> chunks = new ArrayList<>();

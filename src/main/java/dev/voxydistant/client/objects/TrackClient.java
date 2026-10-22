@@ -13,6 +13,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.lwjgl.system.MemoryUtil;
@@ -24,6 +25,7 @@ import java.util.concurrent.Future;
 final class TrackClient {
     private static final long LIMIT = 64L << 20, JOB_BYTES = 16L << 20, TEMPLATE_RESERVE = 9L << 20;
     private static final boolean CREATE = net.minecraftforge.fml.ModList.get().isLoaded("create");
+    private static final boolean PRESSURE_RESIDENCY = Boolean.getBoolean("voxyDistant.trackPressureResidency");
     private static final Matrix4f IDENTITY = new Matrix4f();
     private static final Vector4f WHITE = new Vector4f(1);
     private record SectionKey(TrackData.ChunkKey chunk, int y) {}
@@ -35,20 +37,25 @@ final class TrackClient {
         final List<ObjectMesh> meshes = new ArrayList<>();
         Future<CreateTrackModels.Built> future;
         CreateTrackModels.Built built;
-        int uploaded, gpuBytes, detailChunks, coarseBytes;
+        int uploaded, gpuBytes, knownGpuBytes, detailChunks, coarseBytes, waitingBytes;
         long cpuReserved, gpuReserved, history = reserveHistory();
         boolean ready, near, coarse;
+        boolean sleeping, demanded;
+        long lastDraw;
+        final AABB sourceBounds;
         float radius;
         String failure;
         Entry(TrackData.Curve curve) {
             this.curve = curve; this.blocks = null; this.origin = BlockPos.of(curve.key().first());
             this.templateKeys = Set.of(curve.material());
+            this.sourceBounds = PRESSURE_RESIDENCY ? CreateTrackModels.sourceBounds(curve) : null;
             if (curve.unsupportedCasing()) this.failure = "unsupported-track-casing";
         }
         Entry(SectionKey key, List<TrackData.Block> blocks) {
             this.curve = null; this.blocks = blocks; this.origin = new BlockPos(key.chunk.x() * 16, key.y * 16, key.chunk.z() * 16);
             var states = new LinkedHashSet<Object>(); for (var block : blocks) states.add(block.state());
             this.templateKeys = Set.copyOf(states);
+            this.sourceBounds = PRESSURE_RESIDENCY ? new AABB(this.origin).expandTowards(16, 16, 16).inflate(2) : null;
         }
     }
     private static final Map<Object, Entry> entries = new LinkedHashMap<>();
@@ -58,6 +65,10 @@ final class TrackClient {
     private static TrackPackets.Subscription subscription;
     private static int epoch, visible, vanilla, visibleSections, vanillaSections, visibleCoarse, uploads, waitingTemplates;
     private static boolean templatesDirty;
+    private static Iterator<Entry> residencyCursor;
+    private static final Entry[] reclaimCandidates = PRESSURE_RESIDENCY ? new Entry[8] : null;
+    private static int reclaimCount;
+    private static int slept, restored, residencyChecked;
     private static long cpuReserved, gpuReserved, history = 1L << 56, buildNanos, captureNanos, uploadNanos;
     private TrackClient() {}
     private static long reserveHistory() { history += 256; return history; }
@@ -67,11 +78,11 @@ final class TrackClient {
         var data = message.curve(); var previous = entries.get(data.key());
         if (previous != null && previous.curve.version() >= data.version()) return;
         if (previous != null) release(previous);
-        entries.put(data.key(), new Entry(data)); templatesDirty = true;
+        entries.put(data.key(), new Entry(data)); templatesDirty = true; residencyCursor = null;
     }
     static void remove(TrackPackets.Removed message) {
         var entry = entries.get(message.key());
-        if (entry != null && entry.curve.version() <= message.version()) { entries.remove(message.key()); release(entry); templatesDirty = true; }
+        if (entry != null && entry.curve.version() <= message.version()) { entries.remove(message.key()); release(entry); templatesDirty = true; residencyCursor = null; }
     }
     static void add(TrackPackets.StraightAdded message) {
         var data = message.chunk(); var previous = chunks.get(data.key());
@@ -83,6 +94,7 @@ final class TrackClient {
             var key = new SectionKey(data.key(), section.getKey()); entries.put(key, new Entry(key, List.copyOf(section.getValue())));
         }
         templatesDirty = true;
+        residencyCursor = null;
     }
     static void remove(TrackPackets.StraightRemoved message) {
         var previous = chunks.get(message.key());
@@ -95,12 +107,13 @@ final class TrackClient {
             if (item.getKey() instanceof SectionKey section && section.chunk.equals(key)) { release(item.getValue()); iterator.remove(); }
         }
         templatesDirty = true;
+        residencyCursor = null;
     }
     static void drainRetired() {
         for (var iterator = retired.iterator(); iterator.hasNext();) {
             var entry = iterator.next();
             if (!entry.future.isDone()) continue;
-            result(entry.future); cpuReserved -= entry.cpuReserved; iterator.remove();
+            result(entry.future); cpuReserved -= entry.cpuReserved; gpuReserved -= entry.gpuReserved; iterator.remove();
         }
     }
     private static CreateTrackModels.Built result(Future<CreateTrackModels.Built> job) {
@@ -122,11 +135,16 @@ final class TrackClient {
             templates.keySet().retainAll(used); templatesDirty = false;
         }
         int pending = retired.size();
+        residencyChecked = 0;
         for (var entry : entries.values()) {
+            if (PRESSURE_RESIDENCY) entry.waitingBytes = 0;
             if (entry.future != null && entry.future.isDone()) {
-                entry.built = result(entry.future); entry.future = null;
+                entry.built = result(entry.future);
+                if (entry.built.bytes() > entry.gpuReserved) throw new IllegalStateException("Track mesh exceeds GPU reservation: " + entry.built.bytes() + " > " + entry.gpuReserved);
+                entry.future = null;
                 buildNanos = entry.built.nanos(); entry.failure = entry.built.failure(); entry.radius = entry.built.radius();
                 entry.detailChunks = entry.built.detailChunks(); entry.coarseBytes = entry.built.coarseBytes();
+                entry.knownGpuBytes = entry.built.bytes();
                 cpuReserved -= entry.cpuReserved - entry.built.bytes(); entry.cpuReserved = entry.built.bytes();
                 gpuReserved -= entry.gpuReserved - entry.built.bytes(); entry.gpuReserved = entry.built.bytes();
             }
@@ -134,9 +152,10 @@ final class TrackClient {
         }
         for (var entry : entries.values()) {
             if (pending >= 2) break;
-            if (entry.ready || entry.built != null || entry.future != null || entry.failure != null) continue;
-            int gpuBytes = entry.curve != null ? CreateTrackModels.MAX_CURVE_BYTES : CreateTrackModels.MAX_BYTES;
-            if (cpuReserved + JOB_BYTES > LIMIT - TEMPLATE_RESERVE || gpuReserved + gpuBytes > LIMIT) continue;
+            if (entry.ready || entry.built != null || entry.future != null || entry.failure != null || entry.sleeping && !entry.demanded) continue;
+            int gpuBytes = entry.sleeping ? entry.knownGpuBytes : entry.curve != null ? CreateTrackModels.MAX_CURVE_BYTES : CreateTrackModels.MAX_BYTES;
+            if (cpuReserved + JOB_BYTES > LIMIT - TEMPLATE_RESERVE) continue;
+            if (!PRESSURE_RESIDENCY && gpuReserved + gpuBytes > LIMIT) continue;
             boolean ready = true;
             for (var key : entry.templateKeys) {
                 var template = templates.get(key);
@@ -144,6 +163,10 @@ final class TrackClient {
                 if (template != null && template.failure() != null) entry.failure = template.failure();
             }
             if (!ready || entry.failure != null) continue;
+            if (gpuReserved + gpuBytes > LIMIT) {
+                if (PRESSURE_RESIDENCY) entry.waitingBytes = gpuBytes;
+                continue;
+            }
             Future<CreateTrackModels.Built> future;
             if (entry.curve != null) {
                 var data = entry.curve; var models = templates.get(data.material()).models();
@@ -155,9 +178,45 @@ final class TrackClient {
                 future = ObjectJobs.submit(() -> CreateTrackModels.buildStraight(blocks, sectionY, models));
             }
             if (future == null) break;
-            entry.future = future; entry.cpuReserved = JOB_BYTES; entry.gpuReserved = gpuBytes;
+            if (entry.sleeping) restored++;
+            entry.sleeping = false; entry.future = future; entry.cpuReserved = JOB_BYTES; entry.gpuReserved = gpuBytes;
             cpuReserved += entry.cpuReserved; gpuReserved += entry.gpuReserved; pending++;
         }
+    }
+    private static void reclaim(long required) {
+        if (residencyCursor == null) { Arrays.fill(reclaimCandidates, null); reclaimCount = 0; }
+        if (residencyCursor == null || !residencyCursor.hasNext()) residencyCursor = entries.values().iterator();
+        long now = System.nanoTime(), available = LIMIT - gpuReserved;
+        int count = 0;
+        for (int index = 0; index < reclaimCount; index++) {
+            var entry = reclaimCandidates[index]; reclaimCandidates[index] = null; residencyChecked++;
+            if (!entry.ready || entry.near || entry.demanded || now - entry.lastDraw < 2_000_000_000L) continue;
+            reclaimCandidates[count++] = entry; available += entry.gpuReserved;
+        }
+        while (available < required && residencyChecked < 8 && residencyCursor.hasNext()) {
+            var entry = residencyCursor.next(); residencyChecked++;
+            if (!entry.ready || entry.near || entry.demanded || now - entry.lastDraw < 2_000_000_000L) continue;
+            boolean duplicate = false;
+            for (int index = 0; index < count; index++) duplicate |= reclaimCandidates[index] == entry;
+            if (duplicate) continue;
+            if (count == 7) {
+                int smallest = 0;
+                for (int index = 1; index < count; index++) if (reclaimCandidates[index].gpuReserved < reclaimCandidates[smallest].gpuReserved) smallest = index;
+                if (reclaimCandidates[smallest].gpuReserved >= entry.gpuReserved) continue;
+                available -= reclaimCandidates[smallest].gpuReserved;
+                reclaimCandidates[smallest] = entry;
+            } else reclaimCandidates[count++] = entry;
+            available += entry.gpuReserved;
+        }
+        reclaimCount = count;
+        if (available < required) return;
+        for (int index = 0; index < count; index++) {
+            var entry = reclaimCandidates[index]; reclaimCandidates[index] = null;
+            for (var mesh : entry.meshes) mesh.free(); entry.meshes.clear();
+            gpuReserved -= entry.gpuReserved; entry.gpuReserved = entry.gpuBytes = 0;
+            entry.ready = false; entry.sleeping = true; entry.uploaded = 0; slept++;
+        }
+        reclaimCount = 0;
     }
     static boolean render(Viewport<?> view, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
         visible = vanilla = visibleSections = vanillaSections = visibleCoarse = uploads = waitingTemplates = 0; captureNanos = uploadNanos = 0;
@@ -202,16 +261,28 @@ final class TrackClient {
                 && net.minecraft.util.Mth.equal(com.mojang.blaze3d.systems.RenderSystem.getShaderFogColor()[3], 1.0f))
             nearDistance = Math.min(nearDistance, com.mojang.blaze3d.systems.RenderSystem.getShaderFogEnd() + .5f);
         int atlas = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
+        int waitingBytes = Integer.MAX_VALUE;
         for (var entry : entries.values()) {
             boolean near = entry.curve != null ? CreateTrackModels.near(entry.curve)
                     : mc.level.hasChunkAt(entry.origin) && mc.levelRenderer.isChunkCompiled(entry.origin)
                         && inNearRange(entry.origin, terrainCamera, nearDistance);
+            if (PRESSURE_RESIDENCY) {
+                var bounds = entry.sourceBounds;
+                double nearestX = Math.max(bounds.minX-view.cameraX, Math.max(0, view.cameraX-bounds.maxX));
+                double nearestY = Math.max(bounds.minY-view.cameraY, Math.max(0, view.cameraY-bounds.maxY));
+                double nearestZ = Math.max(bounds.minZ-view.cameraZ, Math.max(0, view.cameraZ-bounds.maxZ));
+                entry.demanded = !near && view.frustum.testAab((float)(bounds.minX-view.cameraX), (float)(bounds.minY-view.cameraY), (float)(bounds.minZ-view.cameraZ),
+                        (float)(bounds.maxX-view.cameraX), (float)(bounds.maxY-view.cameraY), (float)(bounds.maxZ-view.cameraZ))
+                        && nearestX*nearestX + nearestY*nearestY + nearestZ*nearestZ <= (double)subscription.radius()*subscription.radius();
+                if (entry.demanded && entry.waitingBytes > 0) waitingBytes = Math.min(waitingBytes, entry.waitingBytes);
+            }
             if (near) { entry.near = true; if (entry.curve != null) vanilla++; else vanillaSections++; continue; }
             if (entry.near) { entry.near = false; entry.history = reserveHistory(); }
             if (!entry.ready || entry.meshes.isEmpty()) continue;
             var origin = entry.origin;
             float dx = (float)(origin.getX() - view.cameraX), dy = (float)(origin.getY() - view.cameraY), dz = (float)(origin.getZ() - view.cameraZ);
             if (!view.frustum.testSphere(dx, dy, dz, entry.radius)) continue;
+            if (PRESSURE_RESIDENCY) { entry.demanded = true; entry.lastDraw = System.nanoTime(); }
             // Nearest sphere depth bounds the projected size, including off-centre and long curves.
             double depth = -(view.modelView.m02() * dx + view.modelView.m12() * dy + view.modelView.m22() * dz + view.modelView.m32());
             double pixelsPerBlock = .5 * view.height * Math.abs(view.projection.m11()) / Math.max(1, depth - entry.radius);
@@ -221,6 +292,7 @@ final class TrackClient {
             if (entry.coarse) visibleCoarse++;
             if (entry.curve != null) visible++; else visibleSections++;
         }
+        if (PRESSURE_RESIDENCY && waitingBytes != Integer.MAX_VALUE) reclaim(waitingBytes);
         return captured;
     }
     private static boolean inNearRange(BlockPos origin, me.jellysquid.mods.sodium.client.render.viewport.CameraTransform camera, float distance) {
@@ -236,13 +308,14 @@ final class TrackClient {
         return nearest - fraction;
     }
     private static void release(Entry entry) {
-        for (var mesh : entry.meshes) mesh.free(); entry.meshes.clear(); gpuReserved -= entry.gpuReserved;
+        for (var mesh : entry.meshes) mesh.free(); entry.meshes.clear();
         if (entry.future != null) retired.add(entry);
-        else cpuReserved -= entry.cpuReserved;
+        else { cpuReserved -= entry.cpuReserved; gpuReserved -= entry.gpuReserved; }
     }
-    private static void clear() { for (var entry : entries.values()) release(entry); entries.clear(); chunks.clear(); templates.clear(); templatesDirty = false; }
+    private static void clear() { for (var entry : entries.values()) release(entry); entries.clear(); chunks.clear(); templates.clear(); templatesDirty = false; residencyCursor = null; }
     static void close() { clear(); subscription = null; epoch = visible = vanilla = visibleSections = vanillaSections = 0; }
     static void reload() {
+        residencyCursor = null;
         for (var item : entries.entrySet()) {
             var old = item.getValue(); release(old);
             item.setValue(old.curve != null ? new Entry(old.curve) : new Entry((SectionKey)item.getKey(), old.blocks));
@@ -255,6 +328,10 @@ final class TrackClient {
         out.put("trackChunks", chunks.size()); out.put("visibleTrackSections", visibleSections); out.put("vanillaTrackSections", vanillaSections);
         out.put("trackBlocks", chunks.values().stream().mapToInt(c -> c.blocks().size()).sum()); out.put("trackUnsupportedBlocks", chunks.values().stream().mapToInt(TrackData.StraightChunk::unsupported).sum());
         out.put("trackCpuReserved", cpuReserved); out.put("trackGpuReserved", gpuReserved);
+        if (PRESSURE_RESIDENCY) {
+            out.put("trackSlept", slept); out.put("trackRestored", restored); out.put("trackResidencyChecked", residencyChecked);
+            out.put("trackSleeping", entries.values().stream().filter(e -> e.sleeping).count());
+        }
         out.put("trackMeshBytes", entries.values().stream().mapToInt(e -> e.gpuBytes).sum());
         out.put("trackReady", entries.values().stream().filter(e -> e.curve != null && e.ready).count());
         out.put("trackReadySections", entries.values().stream().filter(e -> e.curve == null && e.ready).count());
