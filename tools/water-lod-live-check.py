@@ -2,10 +2,9 @@
 import argparse,hashlib,json,os,re,shutil,socket,subprocess,time,traceback,zipfile
 from pathlib import Path
 
-p=argparse.ArgumentParser();p.add_argument('--output',type=Path,required=True);p.add_argument('--run',action='store_true');p.add_argument('--baseline',action='store_true');p.add_argument('--cost',action='store_true');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--output',type=Path,required=True);p.add_argument('--run',action='store_true');p.add_argument('--cost',action='store_true');a=p.parse_args()
 root=Path(__file__).resolve().parents[1];workspace=root.parent;client=workspace/'noxy/build/rebuild-check/client';server=root/'build/benchmarks/lod-square256-cache128/server';out=a.output.resolve()
 packages=[workspace/'noxy/versions/1.20.1-forge/build/libs/noxy-0.1.31+1.20.1-legacyforge-windows.jar',root/'build/libs/voxy-distant-0.2.63-forge-1.20.1-windows.jar',root/'build/libs/distant-smoke-render-acceptance-0.2.63-forge-1.20.1-test-only.jar']
-if a.baseline:packages[:2]=[workspace/'.dist/noxy/rendering-20261022/noxy-0.1.30+1.20.1-legacyforge-windows.jar',workspace/'.dist/noxy/rendering-20261022/voxy-distant-0.2.62-forge-1.20.1-windows.jar']
 photon=workspace/'.dist/noxy/rendering-20261022/Photon-Noxy-Rendering-20261022.zip'
 assert photon.is_file()
 prior_controller=json.loads((root/'build/render-acceptance/track-combined-controller-argv-03.json').read_text(encoding='utf8'))
@@ -56,8 +55,6 @@ try:
     for flag,value in [('--width','1920'),('--height','1080'),('--username','LodBench'),('--gameDir',str(client))]:client_args[client_args.index(flag)+1]=value
     folders=spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(root/'build/classes/java/smoke')+';distant_smoke%%'+str(root/'build/resources/smoke')
     server_args=[v for v in spec['args'] if not v.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))];server_args[1:1]=['-Xmx4G','-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(out/'server'),'-Dfml.modFolders='+folders]
-    if a.baseline:
-        old_build=root/'.tools/track-sample-worktree/build';old_spec=json.loads((old_build/'smoke-launch.json').read_text(encoding='utf8'));server_args=[v for v in old_spec['args'] if not v.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))];old_folders=old_spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(root/'build/classes/java/smoke')+';distant_smoke%%'+str(root/'build/resources/smoke');server_args[1:1]=['-Xmx4G','-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(out/'server'),'-Dfml.modFolders='+old_folders];folders=old_folders
     cp_at=server_args.index('-cp')+1;present=server_args[cp_at].split(';');server_args[cp_at]+=';'+';'.join(f for f in server_dependencies if f not in present)
     server_args+=['--port','25680','--nogui']
     for side,args,home in [('server',server_args,server),('client',client_args,client)]:
@@ -79,7 +76,7 @@ try:
         command('water-geometry',action='arm',x=912,y=408,width=96,height=64,suppressSides=True);wait(lambda:command('water-geometry',action='status').get('ready'),'local side ablation');ablation=command('water-geometry',action='status');(out/'local-side-ablation.json').write_text(json.dumps(ablation),encoding='utf8');shot=command('screenshot');shutil.copy2(Path(shot['path']),out/'normal-local-side-B.png')
         command('water-geometry',action='restore');shot=command('screenshot');shutil.copy2(Path(shot['path']),out/'normal-restored-A.png');result['localSideAblation']={'suppressed':ablation['snapshot']['suppressed']};save()
     request=out/'continue.json'
-    if a.cost:actions={'photon':not a.baseline,'reload':not a.baseline}
+    if a.cost:actions={'photon':True,'reload':True}
     else:wait(request.exists,'normal review and continuation',600);actions=json.loads(request.read_text(encoding='utf8'))
     if actions.get('photon'):
         command('p0-window',action='shader',enabled=True);command('p0-window',action='curvature',enabled=True);time.sleep(30);wait(drained,'photon mesh drain');result['photon']=command('p0-status');shot=command('screenshot');shutil.copy2(Path(shot['path']),out/'photon.png');result['status']='PHOTON_CAPTURED';save()
