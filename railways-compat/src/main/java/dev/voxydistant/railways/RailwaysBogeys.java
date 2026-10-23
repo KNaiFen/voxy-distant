@@ -42,7 +42,7 @@ import com.railwayteam.railways.content.custom_bogeys.renderer.wide.WideDefaultB
 import com.railwayteam.railways.content.custom_bogeys.renderer.wide.WideScotchYokeBogeyDisplay;
 import com.railwayteam.railways.content.custom_bogeys.special.monobogey.MonoBogeyDisplay;
 
-/** Exact registry of the 37 style/size combinations shipped in Railways 1.6.14-beta. */
+/** Exact registry of the 37 style/size combinations shipped in Railways 1.7.3. */
 final class RailwaysBogeys {
     private RailwaysBogeys() {}
     static void register() {

@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'dev.voxydistant'
-version = '1.0.0-forge-1.20.1'
+version = '1.0.1-forge-1.20.1'
 base.archivesName = 'noxy-railways-compat'
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
@@ -27,7 +27,7 @@ legacyForge {
 }
 dependencies {
     compileOnly project(':')
-    modCompileOnly 'dev.local.ncraft:steamrails:1.6.14-beta-local'
+    modCompileOnly 'dev.local.ncraft:steamrails:1.7.3-local'
     modCompileOnly 'com.simibubi.create:create-1.20.1:6.0.8-289:slim'
     modCompileOnly 'dev.engine-room.flywheel:flywheel-forge-api-1.20.1:1.0.5'
     modCompileOnly 'dev.engine-room.flywheel:flywheel-forge-1.20.1:1.0.5'

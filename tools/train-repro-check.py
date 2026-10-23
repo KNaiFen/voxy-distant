@@ -8,24 +8,26 @@ home=root/'build/benchmarks/lod-square256-cache128';out=root/'build/train-repro-
 fixture_y=128
 port=25579
 with socket.socket() as probe:probe.bind(('127.0.0.1',port))
-extra=[Path('C:/Users/15317/.gradle/caches/9.4.1/transforms/e3a52ebeca6e65cc23f39bcd202cf8c7/transformed/steamrails-1.6.14-beta-local.jar'),Path('C:/Users/15317/.gradle/caches/9.4.1/transforms/61a0de5a062a6a86fc97699d04516fd0/transformed/createbetterfps-1.1.2-local.jar')]
+extra=[Path('C:/Users/15317/.gradle/caches/9.4.1/transforms/7e0a94b9a323988b1d36d069b45397b8/transformed/steamrails-1.7.3-local.jar'),Path('C:/Users/15317/.gradle/caches/9.4.1/transforms/61a0de5a062a6a86fc97699d04516fd0/transformed/createbetterfps-1.1.2-local.jar')]
 if args.no_railways:extra=extra[1:]
 if args.patch:
-    patch=next((root/'railways-compat/build/devlibs').glob('*.jar')) if args.patch=='default' else Path(args.patch).resolve()
+    version=tomllib.loads((root/'railways-compat/src/main/resources/META-INF/mods.toml').read_text(encoding='utf8'))['mods'][0]['version']
+    patch=root/'railways-compat/build/devlibs'/f'noxy-railways-compat-{version}.jar' if args.patch=='default' else Path(args.patch).resolve()
     assert patch.is_file(),patch
     extra.append(patch)
-paths=[home/'server/server.properties',home/'server/config/voxy_distant.toml',home/'server/config/create-common.toml',home/'server/world/serverconfig/create-server.toml',home/'client/options.txt',home/'client/config/voxy_distant.toml',home/'client/config/noxy-config.json',home/'client/config/voxy-config.json',home/'client/config/oculus.properties',home/'client/shaderpacks/Photon-Noxy-SR-0.4.44.zip']
+paths=[home/'server/server.properties',home/'server/config/voxy_distant.toml',home/'server/config/create-common.toml',home/'server/world/serverconfig/create-server.toml',home/'client/options.txt',home/'client/config/voxy_distant.toml',home/'client/config/noxy-config.json',home/'client/config/voxy-config.json',home/'client/config/oculus.properties',home/'client/shaderpacks/Photon-Noxy-0.4.45.zip']
 saved={p:p.read_bytes() if p.exists() else None for p in paths};processes=[];logs=[]
 def launch(kind,driver=False):
     spec=json.loads((root/'build'/('smoke-launch.json' if kind=='server' else 'client-launch.json')).read_text(encoding='utf8'));folders=spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(root/'build/classes/java/smoke')+';distant_smoke%%'+str(root/'build/resources/smoke')
     command=[a for a in spec['args'] if not a.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
+    command.insert(command.index('-cp'),'-Dlog4j.configurationFile='+(root/'build/moddev'/(kind+'Log4j2.xml')).as_uri())
     libraries=extra+([Path('C:/Users/15317/.gradle/caches/9.4.1/transforms/17ac836be07cd5aa0fcf5a84143c9527/transformed/oculus-1.20.1-1.8.0.jar')] if kind=='client' else [])
     command[command.index('-cp')+1]+=';'+';'.join(map(str,libraries))
     output=out/('driver' if driver else kind);output.mkdir(exist_ok=True)
     statefile=output/'states.jsonl'
     if statefile.exists():statefile.unlink()
     legacy=root/'build/moddev'/(kind+'LegacyClasspath.txt');adjusted=out/(kind+'-legacy.txt');adjusted.write_text(legacy.read_text(encoding='utf8')+'\n'+'\n'.join(map(str,libraries)))
-    command[1:1]=['-Xmx3G','-Dfile.encoding=UTF-8','-Dfml.modFolders='+folders,'-DlegacyClassPath.file='+str(adjusted),'-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(output),'-DvoxyDistant.trainRepro=true','-DvoxyDistant.createShapeCommands=true']
+    command[1:1]=['-Xmx3G','-Dfile.encoding=UTF-8','-Dstdout.encoding=UTF-8','-Dstderr.encoding=UTF-8','-Dfml.modFolders='+folders,'-DlegacyClassPath.file='+str(adjusted),'-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(output),'-DvoxyDistant.trainRepro=true','-DvoxyDistant.createShapeCommands=true']
     if kind=='server':
         command[1:1]=['-DvoxyDistant.createAssemblySmoke=true','-DvoxyDistant.twoCarriages=true','-DvoxyDistant.curvedTrack=true',f'-DvoxyDistant.fixtureY={fixture_y}','-DvoxyDistant.trackEnd=256']
         if args.motion:command[1:1]=['-DvoxyDistant.bogeyMotionSmoke=true','-DvoxyDistant.driverSeat=true']
@@ -125,9 +127,9 @@ try:
     config=home/'client/config/noxy-config.json'
     if not config.exists():config=home/'client/config/voxy-config.json'
     value=json.loads(config.read_text(encoding='utf8'));value.update(enabled=True,ingest_enabled=False,section_render_distance=.5,service_threads=2);config.write_text(json.dumps(value))
-    (home/'client/config/oculus.properties').write_text('enableShaders='+str(args.photon).lower()+'\nshaderPack=Photon-Noxy-SR-0.4.44.zip\n')
+    (home/'client/config/oculus.properties').write_text('enableShaders='+str(args.photon).lower()+'\nshaderPack=Photon-Noxy-0.4.45.zip\n')
     if args.photon:
-        (home/'client/shaderpacks').mkdir(exist_ok=True);shutil.copyfile(root.parent.parent/'mc-shaders/.dist/photon/Photon-Noxy-SR-0.4.44.zip',home/'client/shaderpacks/Photon-Noxy-SR-0.4.44.zip')
+        (home/'client/shaderpacks').mkdir(exist_ok=True);shutil.copyfile(root.parent.parent/'mc-shaders/.dist/photon/Photon-Noxy-0.4.45.zip',home/'client/shaderpacks/Photon-Noxy-0.4.45.zip')
     service=launch('server');wait(lambda:'CREATE_REAL_ASSEMBLY_SUCCESS' in (out/'server/console.log').read_text(encoding='utf8'))
     configured=tomllib.loads((home/'server/config/voxy_distant.toml').read_text(encoding='utf8'))['server']['totalBandwidthMbps'];assert configured==(.25 if args.slow else 32),configured
     (out/'effective-config.json').write_text(json.dumps({'totalBandwidthMbps':configured}))

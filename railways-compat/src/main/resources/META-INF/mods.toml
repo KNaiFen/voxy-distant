@@ -3,10 +3,10 @@ loaderVersion="[47,)"
 license="MIT"
 [[mods]]
 modId="noxy_railways_compat"
-version="1.0.0-forge-1.20.1"
+version="1.0.1-forge-1.20.1"
 displayName="Noxy Railways Compat"
 displayTest="IGNORE_ALL_VERSION"
-description='''Client LOD bogey support for Steam 'n' Rails 1.6.14-beta, using Voxy Distant and Noxy. Java 21.'''
+description='''Client LOD bogey support for Steam 'n' Rails 1.7.3, using Voxy Distant and Noxy. Java 21.'''
 [[dependencies.noxy_railways_compat]]
 modId="forge"
 mandatory=true
