@@ -190,6 +190,8 @@ public final class RemoteServer {
         int backgroundKind;
         long backgroundVersion;
         boolean backgroundReading, backgroundResolved, waitingForeground;
+        CompletableFuture<Optional<net.minecraft.nbt.CompoundTag>> savedRead;
+        long savedReadBytes;
         int maintenanceResult = 1; // failed until a cache hit, successful write, or skipped input
         Work(Key key, long bytes) { this.key = key; this.bytes = bytes; }
     }
@@ -564,7 +566,7 @@ public final class RemoteServer {
             reason="正在应用服务端配置";
             // Waiting for vanilla generation owns no database operation. Release our ticket
             // and retry after reopening instead of making a settings save wait for terrain.
-            for(Work w:List.copyOf(work.values()))if(w.stage==1||w.stage==4||w.stage==5){
+            for(Work w:List.copyOf(work.values()))if(w.stage==1||w.stage==4||w.stage==5&&!w.backgroundReading){
                 release(w);
                 if(w.maintenance!=null){
                     var task=w.maintenance;
@@ -853,22 +855,29 @@ public final class RemoteServer {
     }
     private void submitSavedChunk(Work w,ServerLevel level){
         if(w.backgroundReading)return;
+        // Vanilla's read includes pending saves. Reserve the NBT while the IO lane
+        // owns it; no conversion worker waits for disk completion.
+        long bytes=32L<<20;
+        if(memory+cacheReadMemory+bytes>DistantConfig.SERVER_MEMORY.get()*1048576L){finish(w,1);return;}
+        w.savedReadBytes=bytes;memory+=bytes;
         w.backgroundReading=true;
+        w.savedRead=level.getChunkSource().chunkMap.read(new ChunkPos(w.key.x,w.key.z));
+    }
+    private void processSavedChunk(Work w,ServerLevel level){
+        if(w.savedRead==null||!w.savedRead.isDone())return;
+        Optional<net.minecraft.nbt.CompoundTag> saved;
+        try{saved=w.savedRead.join();}
+        catch(CompletionException ex){fail(new IllegalStateException("Saved chunk refresh failed",ex.getCause()));finish(w,1);return;}
+        w.savedRead=null;
+        if(configChange!=null||exclusiveImport()){finish(w,1);return;}
         workers.execute(()->{
             try{
-                var position=new ChunkPos(w.key.x,w.key.z);
-                Path directory=regionPath(server,level);
-                Path file=directory.resolve("r."+position.getRegionX()+"."+position.getRegionZ()+".mca");
-                List<ChunkSnapshot> snapshots=List.of();
-                if(Files.isRegularFile(file))try(var region=new RegionFile(file,directory,false)){
-                    try(var input=region.getChunkDataInputStream(position)){
-                        if(input!=null)snapshots=RegionNbtImporter.read(level.registryAccess(),level.getMinSection(),level.getSectionsCount(),w.key.x,w.key.z,
-                                RegionNbtImporter.readNbt(input,Math.max(32L<<20,w.bytes*2))).orElse(List.of());
-                    }
-                }
-                var result=snapshots;
+                var result=saved.isEmpty()?List.<ChunkSnapshot>of():RegionNbtImporter.read(level.registryAccess(),
+                        level.getMinSection(),level.getSectionsCount(),w.key.x,w.key.z,saved.get()).orElse(List.of());
                 complete(()->{
                     if(work.get(w.key)!=w)return;
+                    memory-=w.savedReadBytes;w.savedReadBytes=0;
+                    if(configChange!=null||exclusiveImport()){finish(w,1);return;}
                     if(!w.demands.isEmpty() && w.waitingForeground){
                         w.backgroundReading=false;w.waitingForeground=false;w.stage=1;w.snapshots.clear();return;
                     }
@@ -879,7 +888,7 @@ public final class RemoteServer {
                     }
                     w.snapshots.addAll(result);w.stage=2;submitConversion(w);
                 });
-            }catch(IOException|RuntimeException ex){complete(()->{fail(new IllegalStateException("Saved chunk refresh failed",ex));finish(w,1);});}
+            }catch(RuntimeException ex){complete(()->{fail(new IllegalStateException("Saved chunk refresh failed",ex));finish(w,1);});}
         });
     }
     private void schedule(DistantConfig.Limits limits) {
@@ -1095,6 +1104,7 @@ public final class RemoteServer {
         for(Work w:work.values())if(w.demands.isEmpty())ready.add(w);
         for(Work w:ready) {
             w.demands.removeIf(d -> {boolean stale=players.get(d.session.player.getUUID())!=d.session || !inRange(d.session,w.key.x,w.key.z);if(stale)detach(w,d);return stale;});
+            if(w.stage==5){processSavedChunk(w,server.getLevel(w.key.dimension));continue;}
             if(w.stage!=1)continue;
             if(exclusiveImport()){release(w);finish(w,-1);continue;}
             var level=server.getLevel(w.key.dimension); var pos=new ChunkPos(w.key.x,w.key.z);
@@ -1226,6 +1236,7 @@ public final class RemoteServer {
     private void finish(Work w,int status) {
         if(work.get(w.key)!=w)return;
         work.remove(w.key,w);releaseCache(w);
+        memory-=w.savedReadBytes;w.savedReadBytes=0;
         if(w.generationSlot){memory-=w.bytes;generationActive--;}
         if(w.backgroundKind!=0){backgroundActive--;refreshPending.remove(w.key);missingPending.remove(w.key);
             if(w.backgroundResolved)backgroundCompleted++;else if(status>=0)retryBackground(w);}
@@ -1847,7 +1858,7 @@ public final class RemoteServer {
         var importer=s.maintenance==null?null:s.maintenance.importWorkers;
         if(importer!=null)try{while(!importer.awaitTermination(1,TimeUnit.SECONDS))LOG.debug("Waiting for import columns");}
         catch(InterruptedException ex){Thread.currentThread().interrupt();throw new IllegalStateException(ex);}
-        for(Work w:s.work.values())s.release(w);
+        for(Work w:s.work.values()){s.release(w);if(w.savedRead!=null)w.savedRead.cancel(false);}
         var finalDirty=new HashMap<byte[],byte[]>();for(var entry:s.dirty.entrySet()){
             finalDirty.put(entry.getKey().key(2),ByteBuffer.allocate(8).putLong(entry.getValue()).array());
             finalDirty.put(entry.getKey().key(3),LodDatabase.pendingValue(entry.getValue(),0));
