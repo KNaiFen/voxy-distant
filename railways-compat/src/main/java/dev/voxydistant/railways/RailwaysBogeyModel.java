@@ -13,7 +13,6 @@ import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.nbt.CompoundTag;
 import dev.voxydistant.platform.ModelDataAccess;
 import org.joml.Matrix4f;
-import org.joml.Matrix4fc;
 import org.joml.Quaternionfc;
 
 import java.util.ArrayList;
@@ -48,25 +47,25 @@ final class RailwaysBogeyModel implements BogeyModel, ModelDataAccess.Virtual, E
         return shift == null ? v : v - shift.getOriginal().getV0() + shift.getTarget().getV0();
     }
 
-    @Override public Pose pose(double radians) {
-        boolean scrolling = false;
+    @Override public Pose createPose() { return Pose.workspace(this.parts(), this.elements.stream().anyMatch(element -> element.shift != null)); }
+    @Override public Pose pose(double radians) { return pose(radians, createPose()); }
+    @Override public Pose pose(double radians, Pose workspace) {
         for (var element : this.elements) {
             element.transform.identity(); element.scroll = 0;
-            scrolling |= element.shift != null;
         }
         this.display.update(this.data, (float) Math.toDegrees(radians));
-        var transforms = new Matrix4fc[this.elements.size()];
-        float[] offsets = scrolling ? new float[this.elements.size() * 2] : null;
+        var transforms = (Matrix4f[])workspace.transforms();
+        float[] offsets = workspace.uvOffsets();
         for (int i = 0; i < this.elements.size(); i++) {
             var element = this.elements.get(i);
-            transforms[i] = new Matrix4f(element.transform);
+            transforms[i].set(element.transform);
             if (element.shift != null) {
                 var target = element.shift.getTarget();
                 offsets[i * 2 + 1] = (element.scroll - (float)Math.floor(element.scroll))
                         * (target.getV1() - target.getV0()) * .5f;
             }
         }
-        return new Pose(transforms, offsets);
+        return workspace;
     }
 
     @Override public Element create(PartialModel model) {

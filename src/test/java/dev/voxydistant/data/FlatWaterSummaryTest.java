@@ -18,8 +18,8 @@ class FlatWaterSummaryTest {
         //?}
         net.minecraft.SharedConstants.tryDetectVersion();
         var boot = net.minecraft.server.Bootstrap.class.getDeclaredField("isBootstrapped");
-        boot.setAccessible(true);boot.setBoolean(null,true);
-        net.minecraft.core.registries.BuiltInRegistries.bootStrap();
+        boot.setAccessible(true);
+        if(!boot.getBoolean(null)){boot.setBoolean(null,true);net.minecraft.core.registries.BuiltInRegistries.bootStrap();}
     }
     @Test void realHeightSurvivesAllLevelsAndBothLayouts() {
         for (int height = 0; height <= 16; height++) {
@@ -46,6 +46,41 @@ class FlatWaterSummaryTest {
         assertEquals(0, FlatWaterSummary.merge(1,water,water,water,0,air,air,air,air));
         assertEquals(0, FlatWaterSummary.merge(1,air,air,air,air,water,water,water,water));
         assertEquals(0, FlatWaterSummary.merge(1,water,water,water,air,air,air,air,air));
+    }
+    @Test void encoderWorkspaceDoesNotLeakPalettesOrModifyEarlierPayloads() {
+        var air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        var stone = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+        var water = net.minecraft.world.level.block.Blocks.WATER.defaultBlockState();
+        var sections = new long[2][5][];
+        sections[0][3] = new long[8];
+        Arrays.fill(sections[0][3], LodColumn.voxel(1, 1, 13, 1));
+        sections[0][3][7] = LodColumn.voxel(2, 0, 30, 2);
+        sections[1][3] = new long[8];
+        var many = new LodColumn(3, -2, 4, 7, List.of(air, stone, water), List.of("minecraft:plains", "minecraft:desert"), sections);
+        byte[] first = ColumnCodec.encodeRaw(many, 8), original = first.clone();
+        var small = new LodColumn(0, 0, 0, 8, List.of(air), List.of("minecraft:plains"), new long[][][]{{null,null,null,null,{0}}});
+        var decoded = ColumnCodec.decodeRaw(ColumnCodec.encodeRaw(small, 16), 31);
+        assertEquals(List.of(air), decoded.states());
+        assertEquals(List.of("minecraft:plains"), decoded.biomes());
+        assertArrayEquals(original, first);
+        assertArrayEquals(original, ColumnCodec.encodeRaw(many, 8));
+        var second = ColumnCodec.decodeRaw(first, 31);
+        assertEquals(stone, second.states().get(LodColumn.state(second.sections()[0][3][0])));
+        assertEquals(water, second.states().get(LodColumn.state(second.sections()[0][3][7])));
+        long expected = LodColumn.voxel(0, second.biomes().indexOf("minecraft:plains"), 0, 0);
+        assertTrue(Arrays.stream(second.sections()[1][3]).allMatch(value -> value == expected));
+    }
+    @Test void compressionCopiesOnlyUsefulOutputAndKeepsRawFallback() {
+        byte[] raw = new byte[32 << 10];
+        var compressed = ColumnCodec.compress(raw, 1);
+        assertTrue(compressed.compressed());
+        assertArrayEquals(com.github.luben.zstd.Zstd.compress(raw, 1), compressed.bytes());
+        byte[] random = raw.clone();
+        new java.util.Random(9).nextBytes(random);
+        var uncompressed = ColumnCodec.compress(random, 1);
+        assertFalse(uncompressed.compressed());
+        assertSame(random, uncompressed.bytes());
+        assertArrayEquals(raw, ColumnCodec.uncompress(compressed));
     }
     @Test void legacyCacheUpgradesOnceAndNetworkRejectsInvalidHeight() {
         var water = net.minecraft.world.level.block.Blocks.WATER.defaultBlockState();

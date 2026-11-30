@@ -7,17 +7,21 @@ import dev.voxydistant.objects.TrainShapeCodec;
 import dev.voxydistant.objects.create.CarriageData;
 import dev.voxydistant.data.ColumnCodec;
 import dev.voxydistant.api.client.BogeyModels;
+import dev.voxydistant.api.client.BogeyModel;
 import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.client.core.rendering.objects.DistantObjectRenderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.inventory.InventoryMenu;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
+import org.joml.Vector3f;
 import org.joml.Vector4f;
 import java.util.*;
 import java.util.concurrent.*;
 
 /** The train part of the object scene. Network offers/chunks arrive through ObjectClient's bounded inbox. */
 final class TrainClient {
+    private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
     private static final long RECEIVE_LIMIT = 64L << 20, GPU_LIMIT = 64L << 20;
     private static final long BOGEY_GPU_LIMIT = 16L << 20;
     private static final Vector4f WHITE = new Vector4f(1);
@@ -31,7 +35,9 @@ final class TrainClient {
         final BogeyModels.Entry[] models = new BogeyModels.Entry[2];
         PoseTimeline.Sample lastDraw;
         PoseTimeline.Sample anchor;
-        Matrix4f root;
+        final Matrix4f root = new Matrix4f();
+        final Vector3f passengerPosition = new Vector3f();
+        final BogeyDraw[] bogeyDraws = new BogeyDraw[2];
         boolean vanillaChild, drawable, realtime;
         final long activeTick;
         long history, arrival;
@@ -43,6 +49,18 @@ final class TrainClient {
                 this.models[i] = BogeyModels.find(bogey.type(), bogey.style(), bogey.size());
                 this.bogeyAngles[i].add(new PoseTimeline.Sample(pose.tick(), pose.tick(), 0, 0, 0, bogey.yaw(), 0, bogey.pitch(), 0));
             }
+        }
+    }
+    private static final class BogeyDraw {
+        final BogeyMeshes asset;
+        final Matrix4f root = new Matrix4f();
+        final BogeyModel.Pose workspace;
+        final Matrix4fc[][] palettes;
+        final float[][] uvOffsets;
+        BogeyDraw(BogeyMeshes asset) {
+            this.asset = asset; workspace = asset.model.createPose();
+            palettes = new Matrix4fc[asset.meshes().size()][];
+            uvOffsets = new float[palettes.length][];
         }
     }
     private static final class Resource {
@@ -116,7 +134,7 @@ final class TrainClient {
     static PoseTimeline.Sample passenger(int handle, PoseTimeline.Sample local) {
         var train = trains.get(handle);
         if (train == null || !train.drawable || train.anchor == null) return null;
-        var position = train.root.transformPosition((float)local.x(), (float)local.y(), (float)local.z(), new org.joml.Vector3f());
+        var position = train.root.transformPosition((float)local.x(), (float)local.y(), (float)local.z(), train.passengerPosition);
         return new PoseTimeline.Sample(local.sequence(), local.tick(), train.anchor.x() + position.x, train.anchor.y() + position.y + local.worldYOffset(), train.anchor.z() + position.z,
                 local.bodyYaw() + train.anchor.bodyYaw(), local.headYaw() + train.anchor.bodyYaw(), local.pitch(), local.flags());
     }
@@ -201,7 +219,9 @@ final class TrainClient {
         for (var iterator = retiredDecodes.iterator(); iterator.hasNext();) {
             var resource = iterator.next();
             if (!resource.decode.isDone()) continue;
-            decoded(resource); reservation -= resource.reserved; iterator.remove();
+            iterator.remove(); reservation -= resource.reserved;
+            try { decoded(resource); }
+            catch (IllegalStateException e) { LOG.warn("Retired train decode failed", e); }
         }
     }
 
@@ -247,7 +267,7 @@ final class TrainClient {
             var pose = train.poses.sample(displayTick);
             if (realtime) pose = dev.voxydistant.compat.create.CreateClient.pose(entity, pose, mc.getTimer().getGameTimeDeltaPartialTick(false));
             train.anchor = pose;
-            train.root = new Matrix4f().translation(0, .5f, 0).rotateY((float)Math.toRadians(-pose.bodyYaw()))
+            train.root.translation(0, .5f, 0).rotateY((float)Math.toRadians(-pose.bodyYaw()))
                     .rotateZ((float)Math.toRadians(pose.pitch())).rotateY((float)Math.toRadians(train.state.initialYaw())).translate(-.5f, -.5f, -.5f);
             if (owned) { train.drawable = true; train.vanilla = true; train.lastDraw = null; vanilla++; continue; }
             if (train.vanilla) { train.vanilla = false; train.history = reserveHistory(); }
@@ -303,16 +323,27 @@ final class TrainClient {
                     bogeyYaw = actual.yaw(); bogeyPitch = actual.pitch(); phase = actual.wheelRadians();
                 }
                 float yaw = (float)Math.toRadians(90 - pose.bodyYaw()), pitch = (float)Math.toRadians(pose.pitch());
-                var transform = new Matrix4f().rotateY(yaw).rotateX(-pitch).rotateY((float)Math.PI).translate(0, 0, i == 0 ? 0 : -train.state.bogeySpacing())
+                var draw = train.bogeyDraws[i];
+                if (draw == null || draw.asset != asset) train.bogeyDraws[i] = draw = new BogeyDraw(asset);
+                var transform = draw.root.rotationY(yaw).rotateX(-pitch).rotateY((float)Math.PI).translate(0, 0, i == 0 ? 0 : -train.state.bogeySpacing())
                         .rotateY(-(float)Math.PI).rotateX(pitch).rotateY(-yaw).rotateY((float)Math.toRadians(bogeyYaw)).rotateX((float)Math.toRadians(bogeyPitch))
                         .translate(0, .5f, 0).rotateZ(bogey.upsideDown() ? (float)Math.PI : 0).translate(0, bogey.upsideDown() != train.state.bogeys().get(0).upsideDown() ? 2 : 0, 0)
                         .translate(0, -1.5f - 1 / 128f, 0); // BogeyStyle.render's shared local origin, after the upside-down transform.
-                var animation = asset.model.pose(phase); int chunk = 0;
+                var animation = asset.model.pose(phase, draw.workspace); int chunk = 0;
                 for (var mesh : asset.meshes()) {
-                    int first = mesh.firstPart(), end = first + mesh.mesh().parts;
-                    var palette = first == 0 && end == animation.transforms().length ? animation.transforms() : Arrays.copyOfRange(animation.transforms(), first, end);
+                    int first = mesh.firstPart(), count = mesh.mesh().parts;
+                    var palette = animation.transforms();
                     var offsets = animation.uvOffsets();
-                    if (offsets != null && (first != 0 || end * 2 != offsets.length)) offsets = Arrays.copyOfRange(offsets, first * 2, end * 2);
+                    if (first != 0 || count != palette.length) {
+                        if (draw.palettes[chunk] == null) draw.palettes[chunk] = new Matrix4fc[count];
+                        System.arraycopy(palette, first, draw.palettes[chunk], 0, count);
+                        palette = draw.palettes[chunk];
+                    }
+                    if (offsets != null && (first != 0 || count * 2 != offsets.length)) {
+                        if (draw.uvOffsets[chunk] == null) draw.uvOffsets[chunk] = new float[count * 2];
+                        System.arraycopy(offsets, first * 2, draw.uvOffsets[chunk], 0, count * 2);
+                        offsets = draw.uvOffsets[chunk];
+                    }
                     output.add(new DistantObjectRenderer.Instance(mesh.mesh(), pose.x(), pose.y(), pose.z(), transform, WHITE, atlas, 0, 1, 10000,
                             train.history + 512 + i * 32 + chunk++, palette, offsets));
                 }

@@ -9,6 +9,7 @@ import java.util.*;
 
 /** Static curves have their own capacity and never consume entity handles. */
 final class TrackServer {
+    private record Ranked<T>(T item, double distance) {}
     interface Sender { boolean send(Object message, int bytes, boolean permitted); }
     static final class View {
         final Map<TrackData.CurveKey, Long> known = new LinkedHashMap<>();
@@ -38,25 +39,31 @@ final class TrackServer {
         int x = player.blockPosition().getX() >> 4, y = player.blockPosition().getY() >> 4, z = player.blockPosition().getZ() >> 4;
         if (view.generation != generation || x != view.selectionX || y != view.selectionY || z != view.selectionZ
                 || enabled != view.lastEnabled || radius != view.lastRadius || capacity != view.lastCapacity || chunkCapacity != view.lastChunkCapacity) {
-            var selected = new ArrayList<TrackData.Curve>();
+            var selected = new ArrayList<Ranked<TrackData.Curve>>();
+            var chunks = new ArrayList<Ranked<TrackData.ChunkKey>>();
             if (enabled) {
                 var dimension = player.level().dimension().location();
-                for (var curve : TrackSources.values()) if (curve.key().dimension().equals(dimension)
-                        && distance(curve, player) <= (double)radius * radius) selected.add(curve);
-                selected.sort(Comparator.comparingDouble(curve -> distance(curve, player)));
+                double limit = (double)radius * radius;
+                var position = player.position();
+                for (var curve : TrackSources.values()) if (curve.key().dimension().equals(dimension)) {
+                    double distance = TrackSources.distanceToSqr(curve.key(), position);
+                    if (distance <= limit) selected.add(new Ranked<>(curve, distance));
+                }
+                selected.sort(Comparator.comparingDouble(Ranked::distance));
                 if (selected.size() > capacity) selected.subList(capacity, selected.size()).clear();
+                for (var key : TrackSources.candidates()) if (key.dimension().equals(dimension)) {
+                    double distance = chunkDistance(key, player);
+                    if (distance <= limit) chunks.add(new Ranked<>(key, distance));
+                }
+                chunks.sort(Comparator.comparingDouble(Ranked::distance));
+                if (chunks.size() > chunkCapacity) chunks.subList(chunkCapacity, chunks.size()).clear();
             }
-            view.desired = List.copyOf(selected); view.generation = generation;
+            view.desired = selected.stream().map(Ranked::item).toList(); view.generation = generation;
             var desiredByKey = new HashMap<TrackData.CurveKey, TrackData.Curve>();
-            for (var curve : selected) desiredByKey.put(curve.key(), curve);
+            for (var curve : view.desired) desiredByKey.put(curve.key(), curve);
             view.desiredByKey = Map.copyOf(desiredByKey);
-            var chunks = new ArrayList<TrackData.ChunkKey>();
-            if (enabled) for (var key : TrackSources.candidates()) if (key.dimension().equals(player.level().dimension().location())
-                    && chunkDistance(key, player) <= (double)radius * radius) chunks.add(key);
-            chunks.sort(Comparator.comparingDouble(key -> chunkDistance(key, player)));
-            if (chunks.size() > chunkCapacity) chunks.subList(chunkCapacity, chunks.size()).clear();
-            view.desiredChunks = List.copyOf(chunks);
-            view.desiredChunkSet = Set.copyOf(chunks);
+            view.desiredChunks = chunks.stream().map(Ranked::item).toList();
+            view.desiredChunkSet = Set.copyOf(view.desiredChunks);
             view.selectionX = x; view.selectionY = y; view.selectionZ = z;
             view.lastEnabled = enabled; view.lastRadius = radius; view.lastCapacity = capacity;
             view.lastChunkCapacity = chunkCapacity;
@@ -86,9 +93,6 @@ final class TrackServer {
             if (!sender.send(new TrackPackets.StraightAdded(epoch, chunk), StraightTrackSources.bytes(key), !sent)) return;
             view.chunks.put(key, chunk.version()); sent = true;
         }
-    }
-    private static double distance(TrackData.Curve c, ServerPlayer p) {
-        return TrackSources.distanceToSqr(c.key(), p.position());
     }
     private static double chunkDistance(TrackData.ChunkKey key, ServerPlayer player) {
         double dx = Math.max(key.x() * 16.0 - player.getX(), Math.max(0, player.getX() - (key.x() * 16.0 + 16)));

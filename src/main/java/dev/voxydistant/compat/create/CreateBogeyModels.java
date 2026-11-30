@@ -12,7 +12,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import dev.voxydistant.platform.ModelDataAccess;
 import dev.voxydistant.api.client.BogeyModel;
 import org.joml.Matrix4f;
-import org.joml.Matrix4fc;
 
 /** Create standard palettes. Add-on models belong to separately installed patches. */
 public final class CreateBogeyModels implements BogeyModel, ModelDataAccess.Virtual {
@@ -41,28 +40,26 @@ public final class CreateBogeyModels implements BogeyModel, ModelDataAccess.Virt
             default -> throw new IllegalArgumentException("Unknown standard bogey part");
         };
     }
-    public Pose pose(double phase) {
+    public Pose createPose() { return Pose.workspace(this.parts(), this.large); }
+    public Pose pose(double phase) { return pose(phase, createPose()); }
+    public Pose pose(double phase, Pose workspace) {
         float radians = (float)(phase % (Math.PI * 2));
-        var parts = new Matrix4fc[this.parts()];
-        for (int i = 0; i < 2; i++) parts[i] = new Matrix4f().translation(-.5f, .25f, -i).translate(.5f, .5f, .5f).rotateZ(radians).translate(-.5f, -.5f, -.5f);
+        var parts = (Matrix4f[])workspace.transforms();
+        for (int i = 0; i < 2; i++) parts[i].translation(-.5f, .25f, -i).translate(.5f, .5f, .5f).rotateZ(radians).translate(-.5f, -.5f, -.5f);
         if (!large) {
-            parts[2] = new Matrix4f().scaling(.9980469f);
-            parts[3] = new Matrix4f().translation(0, .75f, 1).rotateX(radians);
-            parts[4] = new Matrix4f().translation(0, .75f, -1).rotateX(radians);
+            parts[2].scaling(.9980469f);
+            parts[3].translation(0, .75f, 1).rotateX(radians);
+            parts[4].translation(0, .75f, -1).rotateX(radians);
         } else {
-            for (int i = 0; i < 2; i++) parts[2 + i] = new Matrix4f().translation(-.5f, .25f, .5f - 2*i).translate(.5f, .5f, .5f).rotateX(radians).translate(-.5f, -.5f, -.5f);
-            parts[4] = new Matrix4f().scaling(.9980469f); parts[5] = parts[4];
-            parts[6] = new Matrix4f().translation(0, 0, .25f * (float)Math.sin(radians));
-            parts[7] = new Matrix4f().translation(0, 1, 0).rotateX(radians);
-            parts[8] = new Matrix4f().translation(0, 1, 0).rotateX(radians).translate(0, .25f, 0).rotateX(-radians);
-        }
-        float[] offsets = null;
-        if (this.large) {
-            offsets = new float[this.parts() * 2];
+            for (int i = 0; i < 2; i++) parts[2 + i].translation(-.5f, .25f, .5f - 2*i).translate(.5f, .5f, .5f).rotateX(radians).translate(-.5f, -.5f, -.5f);
+            parts[4].scaling(.9980469f); parts[5].set(parts[4]);
+            parts[6].translation(0, 0, .25f * (float)Math.sin(radians));
+            parts[7].translation(0, 1, 0).rotateX(radians);
+            parts[8].translation(0, 1, 0).rotateX(radians).translate(0, .25f, 0).rotateX(-radians);
             double scroll = .0054541538 * Math.toDegrees(phase);
             var sprite = AllSpriteShifts.BOGEY_BELT.getTarget();
-            offsets[11] = (float)(scroll - Math.floor(scroll)) * (sprite.getV1() - sprite.getV0()) * .5f;
+            workspace.uvOffsets()[11] = (float)(scroll - Math.floor(scroll)) * (sprite.getV1() - sprite.getV0()) * .5f;
         }
-        return new Pose(parts, offsets);
+        return workspace;
     }
 }

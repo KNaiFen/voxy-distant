@@ -28,7 +28,7 @@ public final class RequestCompletionCheck {
         var engine=VoxyBridge.acquire(mc.level);check(engine!=null,"remote Voxy engine remains available with automatic local ingest disabled");
         var type=Class.forName("dev.voxydistant.client.RemoteClient$Session");var constructor=type.getDeclaredConstructors()[0];constructor.setAccessible(true);
         var greeting=RemoteClient.greeting();var hello=new Protocol.Hello(greeting.world(),greeting.dimension(),64,mc.level.getMinSection(),mc.level.getMaxSection(),List.of("4:0","64:2"));
-        Object session=constructor.newInstance(engine,mc.level,hello);int epoch=900000;
+        Object session=constructor.newInstance(engine,mc.level,hello,dev.voxydistant.config.DistanceBands.parse(hello.bands()));int epoch=900000;
         field(type,"epoch").setInt(session,epoch);field(type,"radius").setInt(session,64);field(type,"x").setInt(session,0);
         field(type,"shape").set(session,dev.voxydistant.movement.RequestShape.circle(0,0,64));
         field(type,"generation").setInt(session,2);sessionField.set(null,session);paused.setBoolean(null,true);

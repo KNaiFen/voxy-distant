@@ -12,6 +12,14 @@ import it.unimi.dsi.fastutil.longs.Long2IntLinkedOpenHashMap;
 
 public final class ColumnCodec {
     public static final int MAX_BYTES = 32 * 1024 * 1024;
+    private static final int RETAINED_BYTES = 1 << 20;
+    private static final ThreadLocal<Encoder> ENCODER = ThreadLocal.withInitial(Encoder::new);
+    private static final class Encoder {
+        final Int2IntLinkedOpenHashMap states = new Int2IntLinkedOpenHashMap(), biomes = new Int2IntLinkedOpenHashMap();
+        final Long2IntLinkedOpenHashMap palette = new Long2IntLinkedOpenHashMap();
+        FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
+        byte[] compressed = new byte[0];
+    }
     public record Encoded(boolean compressed, int rawLength, byte[] bytes) {}
 
     public static Encoded encode(LodColumn column, int mask) {
@@ -23,34 +31,44 @@ public final class ColumnCodec {
     }
 
     public static Encoded compress(byte[] raw,int compressionLevel) {
-        byte[] compressed = Zstd.compress(raw, compressionLevel);
-        return compressed.length + 16 < raw.length ? new Encoded(true, raw.length, compressed) : new Encoded(false, raw.length, raw);
+        var encoder = ENCODER.get();
+        int bound = (int) Zstd.compressBound(raw.length);
+        byte[] compressed = encoder.compressed;
+        if (bound > RETAINED_BYTES) compressed = new byte[bound];
+        else if (bound > compressed.length) compressed = encoder.compressed = new byte[Integer.highestOneBit(Math.max(1, bound - 1)) << 1];
+        long rc = Zstd.compressByteArray(compressed, 0, compressed.length, raw, 0, raw.length, compressionLevel);
+        if (Zstd.isError(rc)) throw new IllegalStateException("Zstd compression failed: " + Zstd.getErrorName(rc));
+        int length = (int) rc;
+        return length + 16 < raw.length ? new Encoded(true, raw.length, Arrays.copyOf(compressed, length)) : new Encoded(false, raw.length, raw);
     }
 
     public static byte[] encodeRaw(LodColumn column,int mask) {
-        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        var encoder = ENCODER.get();
+        var buf = encoder.buffer;
+        var states = encoder.states; states.clear(); states.put(0, 0);
+        var biomes = encoder.biomes; biomes.clear();
+        var palette = encoder.palette;
         try {
             buf.writeInt(3); buf.writeInt(column.x()); buf.writeInt(column.z()); buf.writeInt(column.minY());
             buf.writeLong(column.version()); buf.writeByte(mask);
             // Palette contains only values used by transmitted levels.
-            var states = new Int2IntLinkedOpenHashMap(); states.put(0, 0);
-            var biomes = new Int2IntLinkedOpenHashMap();
             for (var section : column.sections()) for (int l = 0; l < 5; l++) if ((mask & (1 << l)) != 0)
                 for (long v : section[l]) {
                     states.putIfAbsent(LodColumn.state(v), states.size());
                     biomes.putIfAbsent(LodColumn.biome(v), biomes.size());
                 }
             buf.writeVarInt(states.size());
-            for (int id : states.keySet()) buf.writeNbt(NbtUtils.writeBlockState(column.states().get(id)));
+            for (var it = states.keySet().iterator(); it.hasNext();) buf.writeNbt(NbtUtils.writeBlockState(column.states().get(it.nextInt())));
             buf.writeVarInt(biomes.size());
-            for (int id : biomes.keySet()) buf.writeUtf(column.biomes().get(id), 256);
+            for (var it = biomes.keySet().iterator(); it.hasNext();) buf.writeUtf(column.biomes().get(it.nextInt()), 256);
             buf.writeVarInt(column.sections().length);
             for (var section : column.sections()) for (int l = 0; l < 5; l++) if ((mask & (1 << l)) != 0) {
                 long[] values = section[l];
-                var palette = new Long2IntLinkedOpenHashMap();
+                palette.clear();
                 for (long v : values) palette.putIfAbsent(v, palette.size());
                 buf.writeVarInt(palette.size());
-                for (long v : palette.keySet()) {
+                for (var it = palette.keySet().iterator(); it.hasNext();) {
+                    long v = it.nextLong();
                     buf.writeVarInt(states.get(LodColumn.state(v))); buf.writeVarInt(biomes.get(LodColumn.biome(v)));
                     buf.writeByte(LodColumn.light(v)); buf.writeByte((int) (v >>> 48) & 15);
                     buf.writeByte(FlatWaterSummary.code(v));
@@ -59,7 +77,12 @@ public final class ColumnCodec {
             }
             byte[] raw = new byte[buf.readableBytes()]; buf.readBytes(raw);
             return raw;
-        } finally { buf.release(); }
+        } finally {
+            if (buf.capacity() > RETAINED_BYTES) {
+                buf.release();
+                encoder.buffer = new FriendlyByteBuf(Unpooled.buffer());
+            } else buf.clear();
+        }
     }
 
     public static LodColumn decode(Encoded encoded) {

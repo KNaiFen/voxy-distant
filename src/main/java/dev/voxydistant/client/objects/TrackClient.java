@@ -23,6 +23,7 @@ import java.util.concurrent.Future;
 
 /** Curves and straight sections share resource lifetime, one worker, upload budget and renderer. */
 final class TrackClient {
+    private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
     private static final long LIMIT = 64L << 20, JOB_BYTES = 16L << 20, TEMPLATE_RESERVE = 9L << 20;
     private static final boolean CREATE = dev.voxydistant.platform.Platform.isLoaded("create");
     private static final boolean PRESSURE_RESIDENCY = Boolean.getBoolean("voxyDistant.trackPressureResidency");
@@ -113,7 +114,9 @@ final class TrackClient {
         for (var iterator = retired.iterator(); iterator.hasNext();) {
             var entry = iterator.next();
             if (!entry.future.isDone()) continue;
-            result(entry.future); cpuReserved -= entry.cpuReserved; gpuReserved -= entry.gpuReserved; iterator.remove();
+            iterator.remove(); cpuReserved -= entry.cpuReserved; gpuReserved -= entry.gpuReserved;
+            try { result(entry.future); }
+            catch (IllegalStateException e) { LOG.warn("Retired track build failed", e); }
         }
     }
     private static CreateTrackModels.Built result(Future<CreateTrackModels.Built> job) {

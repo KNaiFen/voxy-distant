@@ -13,6 +13,7 @@ import dev.voxydistant.compat.create.CreateSources;
 import dev.voxydistant.server.RemoteServer;
 import dev.voxydistant.server.ObjectSendArbiter;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
@@ -26,6 +27,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,6 +38,11 @@ public final class ObjectServer {
     private static ObjectServer instance;
     private final MinecraftServer server;
     private final Map<UUID, Observer> observers = new LinkedHashMap<>();
+    private final Map<ServerLevel, List<ServerPlayer>> playersByLevel = new HashMap<>();
+    private final List<Observer> activeObservers = new ArrayList<>();
+    private final Set<UUID> desiredPlayers = new LinkedHashSet<>();
+    private final Set<Parent> desiredParents = new HashSet<>();
+    private final List<Known> relationSnapshot = new ArrayList<>(), poseQueue = new ArrayList<>(64);
     private final Map<UUID, PlayerSource> sources = new LinkedHashMap<>();
     private final Map<UUID, VehicleSource> vehicles = new LinkedHashMap<>();
     private final boolean create = dev.voxydistant.platform.Platform.isLoaded("create");
@@ -193,8 +200,11 @@ public final class ObjectServer {
         StraightTrackSources.begin();
         if (this.observers.isEmpty()) { StraightTrackSources.tick(); return; }
         boolean sampling = DistantConfig.SERVER_OBJECTS.get() && this.observers.values().stream().anyMatch(observer -> observer.enabled);
-        if (sampling && (this.tick & 3) == 0) {
+        boolean samplePose = (this.tick & 3) == 0;
+        if (sampling) {
             for (ServerPlayer player : this.server.getPlayerList().getPlayers()) {
+                this.playersByLevel.computeIfAbsent(player.serverLevel(), ignored -> new ArrayList<>()).add(player);
+                if (!samplePose) continue;
                 if (!this.appearances.containsKey(player.getUUID())) this.dirtyArmor.add(player.getUUID());
                 Entity riding = player.getVehicle();
                 ObjectPackets.VehicleKind kind = vehicleKind(riding);
@@ -236,6 +246,8 @@ public final class ObjectServer {
                 source.parent = parent; source.pose = pose;
                 if (this.dirtyTeleport.remove(player.getUUID())) this.lastTeleportSequence.put(player.getUUID(), this.tick);
             }
+        }
+        if (sampling && samplePose) {
             var retained = new HashSet<UUID>();
             for (var source : this.sources.values()) {
                 if (source.parent != null&&source.parent.vehicle()!=null) retained.add(source.parent.vehicle());
@@ -258,10 +270,14 @@ public final class ObjectServer {
             this.dirtyArmor.clear();
         }
         this.controlLeft = 128;
-        var active = new ArrayList<>(this.observers.values());
-        if (!active.isEmpty()) {
+        var active = this.activeObservers;
+        for (var observer : this.observers.values()) active.add(observer);
+        try {
             int first = Math.floorMod(this.observerCursor++, active.size());
             for (int i = 0; i < active.size(); i++) this.send(active.get((first + i) % active.size()));
+        } finally {
+            active.clear();
+            this.playersByLevel.values().forEach(List::clear);
         }
         StraightTrackSources.tick();
         if (dev.voxydistant.DebugLog.enabled()) {
@@ -297,7 +313,10 @@ public final class ObjectServer {
                 if (first != ObjectSendArbiter.Lane.TRACK) this.sendTracks(observer);
                 if (first != ObjectSendArbiter.Lane.TRAIN) this.sendTrainShapes(observer);
             }
-        } finally { RemoteServer.endObjectSend(observer.player); }
+        } finally {
+            this.desiredPlayers.clear(); this.desiredParents.clear(); this.relationSnapshot.clear(); this.poseQueue.clear();
+            RemoteServer.endObjectSend(observer.player);
+        }
     }
     private void sendTracks(Observer observer) {
         TrackServer.tick(observer.tracks, observer.player, observer.epoch, this.create, (message, bytes, permitted) -> this.trackControl(observer, message, bytes, permitted));
@@ -312,9 +331,9 @@ public final class ObjectServer {
         int radius = Math.min(observer.radius, DistantConfig.SERVER_OBJECT_RADIUS.get());
         int capacity = Math.min(observer.capacity, DistantConfig.SERVER_OBJECT_LIMIT.get());
         // Previous train slots yield before players and their vanilla parent closure.
-        var desiredPlayers = new java.util.LinkedHashSet<UUID>();
-        var desiredParents = new HashSet<Parent>();
-        if (enabled) for (ServerPlayer target : this.server.getPlayerList().getPlayers()) {
+        var desiredPlayers = this.desiredPlayers;
+        var desiredParents = this.desiredParents;
+        if (enabled) for (ServerPlayer target : this.playersByLevel.getOrDefault(observer.player.serverLevel(), List.of())) {
             UUID uuid = target.getUUID(); PlayerSource source = this.sources.get(uuid);
             Known old = observer.known.get(uuid);
             double range = radius + (old == null ? 0 : 64.0);
@@ -338,7 +357,8 @@ public final class ObjectServer {
             this.releasedParent(observer, known.parent, this.tick); entries.remove();
         }
         if (!this.removeVehicles(observer, desiredParents)) return;
-        for (Known known : new ArrayList<>(observer.known.values())) {
+        for (Known known : observer.known.values()) this.relationSnapshot.add(known);
+        for (Known known : this.relationSnapshot) {
             if (known.vehicle) continue;
             PlayerSource source = this.sources.get(known.uuid);
             if (known.relationVersion == source.version) continue;
@@ -389,7 +409,7 @@ public final class ObjectServer {
             Known known = new Known(uuid, handle, target.getId(), source.pose, appearance.version(), false);
             known.parent = source.parent; known.relationVersion = source.version; observer.known.put(uuid, known);
         }
-        var poses = new ArrayList<Known>(64);
+        var poses = this.poseQueue;
         for (Known known : observer.known.values()) {
             PoseTimeline.Sample latest = known.vehicle ? this.vehicles.get(known.uuid).pose : this.sources.get(known.uuid).pose;
             ObjectPackets.VehicleVisual visual = known.vehicle ? this.vehicles.get(known.uuid).visual : null;

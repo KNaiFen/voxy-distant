@@ -18,7 +18,6 @@ import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.resources.DefaultPlayerSkin;
 import net.minecraft.network.Connection;
 import org.joml.Matrix4f;
-import org.joml.Matrix4fc;
 import org.joml.Vector4f;
 import java.util.*;
 
@@ -91,12 +90,15 @@ public final class ObjectClient {
         int appearanceVersion;
         long historyBase;
         long parentHistory;
+        final Matrix4f root = new Matrix4f();
+        final Matrix4f[] parts = new Matrix4f[PARTS.length];
         Player(ObjectPackets.PlayerAdded add) {
             this.uuid = add.uuid(); this.entityId = add.entityId();
             this.activeTick = add.pose().tick();
             this.timeline = new RelationTimeline(add.relationVersion(), add.parentHandle(), add.pose());
             this.armor = add.armor(); this.appearanceVersion = add.appearanceVersion();
             this.historyBase = reserveHistory();
+            for (int i = 0; i < parts.length; i++) parts[i] = new Matrix4f();
         }
     }
 
@@ -109,6 +111,7 @@ public final class ObjectClient {
         long lastArrivalTick = localTick, historyBase = reserveHistory();
         boolean needed, vanillaChild, vanillaReady, drawable, realtime;
         PoseTimeline.Sample anchor;
+        final Matrix4f transform = new Matrix4f();
         Vehicle(ObjectPackets.VehicleAdded add) {
             this.uuid = add.uuid(); this.entityId = add.entityId(); this.kind = add.kind(); this.variant = add.variant();
             this.activeTick = add.pose().tick();
@@ -493,13 +496,13 @@ public final class ObjectClient {
             }
             player.previousDraw = pose; player.previousDisplayTick = displayTick;
             float swing = riding ? 0 : (float)Math.cos(player.walkPhase) * player.stride;
-            var root = new Matrix4f().rotateY((float)Math.toRadians(180 - pose.bodyYaw()));
+            var root = player.root.rotationY((float)Math.toRadians(180 - pose.bodyYaw()));
             if ((pose.flags() & 12) != 0) root.rotateX((float)Math.toRadians(-90 - pose.pitch()));
             if ((pose.flags() & 4) != 0) root.translate(0, -1, .3f);
             root.scale(-.9375f, -.9375f, .9375f).translate(0, crouch ? -1.35f : -1.5f, 0);
-            var parts = new Matrix4fc[PARTS.length];
+            var parts = player.parts;
             for (var part : PARTS) {
-                var transform = new Matrix4f().translation(part.pivotX / 16, part.pivotY(slim) / 16, 0);
+                var transform = parts[part.ordinal()].translation(part.pivotX / 16, part.pivotY(slim) / 16, 0);
                 if (part == PlayerMeshes.Part.HEAD) transform.rotateY((float)Math.toRadians(pose.headYaw() - pose.bodyYaw())).rotateX((float)Math.toRadians(pose.pitch()));
                 else if (crouch && part == PlayerMeshes.Part.BODY) transform.rotateX(.5f);
                 else if (part == PlayerMeshes.Part.LEFT_ARM || part == PlayerMeshes.Part.RIGHT_LEG) transform.rotateX(swing);
@@ -511,7 +514,6 @@ public final class ObjectClient {
                         transform.rotateZYX(side * .07853982f, side * (float)Math.PI / 10, -1.4137167f);
                     }
                 }
-                parts[part.ordinal()] = transform;
             }
             instances.add(new DistantObjectRenderer.Instance(meshes.mesh(slim), pose.x(), pose.y(), pose.z(), root, WHITE, texture, 0, 1, 10000, player.historyBase, parts));
             // One draw per equipped slot, sharing the body's part palette.
@@ -578,7 +580,7 @@ public final class ObjectClient {
         vehicle.drawable = true;
         float x = (float)(anchor.x() - view.cameraX), y = (float)(anchor.y() - view.cameraY), z = (float)(anchor.z() - view.cameraZ);
         if (!view.frustum.testSphere(x, y, z, 2) || x*x + y*y + z*z > Math.pow(subscription.radius() + 64, 2)) return;
-        var transform = new Matrix4f();
+        var transform = vehicle.transform.identity();
         if (vehicle.kind == ObjectPackets.VehicleKind.MINECART) {
             var body = vehicle.visual.sample(displayTick);
             if (tracked && vehicle.vanillaChild) {
