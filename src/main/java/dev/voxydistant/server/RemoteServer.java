@@ -284,7 +284,7 @@ public final class RemoteServer {
         boolean batching;List<Protocol.Member> encodingMembers;Set<Protocol.Member> encodingCancelled;long batchCredit,encodingBytes;int lastReadyAgedTick,lastSendAgedTick;
         final ByteBudget budget = new ByteBudget();
         final Map<Long,Long> vanilla=new HashMap<>();
-        ResourceKey<Level> dimension; int epoch, radius, view, bandwidth, capacity, advertisedCapacity, active, cacheActive, generating;
+        ResourceKey<Level> dimension; final int minEpoch; int epoch, radius, view, bandwidth, capacity, advertisedCapacity, active, cacheActive, generating;
         long bytes, cacheReadBytes, reserved, sent, requestTick=-1; int requestsThisTick,requestCredit;
         long payload,debugPayload,debugSent,debugAt;
         final long[] replies=new long[4];
@@ -294,7 +294,7 @@ public final class RemoteServer {
         final Map<String,Integer> blocks=new LinkedHashMap<>();
         void blocked(String reason){if(DebugLog.enabled())blocks.merge(reason,1,Integer::sum);}
         int deficit;
-        Session(ServerPlayer player) { this.player=player; this.dimension=player.level().dimension(); }
+        Session(ServerPlayer player, int minEpoch) { this.player=player; this.dimension=player.level().dimension(); this.minEpoch=minEpoch; }
     }
     private RemoteServer(MinecraftServer server) {
         this.server=server; int threads=DistantConfig.serverLimits().threads();
@@ -342,11 +342,14 @@ public final class RemoteServer {
         // Integrated owner's existing direct ingestion remains full precision, with no loopback transport.
         if (!server.isDedicatedServer() && server.isSingleplayerOwner(p.getGameProfile())) return;
         var previous=players.get(p.getUUID());
+        int minEpoch=0;
         if(previous!=null){
             if(previous.player==p&&previous.dimension==p.level().dimension())return;
+            // Reject stale in-flight requests from the replaced dimension session.
+            minEpoch=Math.max(previous.minEpoch,previous.epoch);
             removePlayer(p.getUUID());
         }
-        players.put(p.getUUID(),new Session(p)); if (world!=null) hello(p);
+        players.put(p.getUUID(),new Session(p,minEpoch)); if (world!=null) hello(p);
     }
     private void hello(ServerPlayer p) {
         if(DebugLog.enabled())DebugLog.log("SERVER hello player={} world={} dimension={} bands={}",p.getUUID(),world,p.level().dimension().location(),DistantConfig.BANDS.get());
@@ -437,9 +440,9 @@ public final class RemoteServer {
         Session s=players.get(player.getUUID()); if (s==null) return;
         ColumnCodec.bounded(r.radius(),0,2048); ColumnCodec.bounded(r.view(),0,64);
         ColumnCodec.bounded(r.bandwidth(),0,131072); ColumnCodec.bounded(r.capacity(),0,1<<30);
+        if(!acceptEpoch(r.epoch(),s.epoch,s.minEpoch))return;
         boolean newEpoch=s.epoch!=r.epoch();
         if (newEpoch) {
-            if(r.epoch()<s.epoch)return;
             clearDirectories(s);
             s.pending.clear();s.latestRequestIds.clear();s.latestRequestId=0; s.send.clear();s.sendOrder=null; s.inflight.clear();s.ready.clear();s.batchCredit=0; s.bytes=0; s.reserved=0;
             for (Work w:work.values()) w.demands.removeIf(d -> {if(d.session!=s)return false;detach(w,d);return true;});
@@ -485,6 +488,9 @@ public final class RemoteServer {
     private boolean inRange(Session s,int x,int z) {
         long dx=(long)x-s.player.chunkPosition().x,dz=(long)z-s.player.chunkPosition().z;
         return s.radius>0 && withinRadius(dx,dz,s.radius) && s.player.serverLevel().getWorldBorder().isWithinBounds(new ChunkPos(x,z));
+    }
+    static boolean acceptEpoch(int epoch,int currentEpoch,int minEpoch){
+        return epoch>minEpoch&&epoch>=currentEpoch;
     }
     static boolean withinRadius(long dx,long dz,int radius){
         return Math.abs(dx)<=radius&&Math.abs(dz)<=radius&&dx*dx+dz*dz<=(long)radius*radius;

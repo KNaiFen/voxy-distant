@@ -51,4 +51,13 @@ class RemoteServerRegressionTest {
             assertTrue(RemoteServer.terrainWritable(channel));
         } finally { channel.finishAndReleaseAll(); }
     }
+
+    @Test void replacedDimensionSessionRejectsPreviousEpochs() {
+        assertFalse(RemoteServer.acceptEpoch(2, 0, 2));
+        assertFalse(RemoteServer.acceptEpoch(1, 0, 2));
+        assertTrue(RemoteServer.acceptEpoch(3, 0, 2));
+        assertTrue(RemoteServer.acceptEpoch(3, 3, 2));
+        assertFalse(RemoteServer.acceptEpoch(2, 3, 2));
+        assertTrue(RemoteServer.acceptEpoch(1, 0, 0));
+    }
 }
