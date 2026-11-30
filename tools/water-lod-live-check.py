@@ -2,17 +2,49 @@
 import argparse,hashlib,json,os,re,shutil,socket,subprocess,time,traceback,zipfile
 from pathlib import Path
 
-p=argparse.ArgumentParser();p.add_argument('--output',type=Path,required=True);p.add_argument('--run',action='store_true');p.add_argument('--cost',action='store_true');a=p.parse_args()
+p=argparse.ArgumentParser()
+p.add_argument('--output',type=Path,required=True)
+p.add_argument('--run',action='store_true')
+p.add_argument('--cost',action='store_true')
+p.add_argument('--noxy-jar',type=Path)
+p.add_argument('--vd-jar',type=Path)
+p.add_argument('--smoke-jar',type=Path)
+p.add_argument('--photon',type=Path)
+p.add_argument('--install-launch',type=Path)
+p.add_argument('--runtime-mod',type=Path,action='append',default=[])
+a=p.parse_args()
 root=Path(__file__).resolve().parents[1];workspace=root.parent;client=workspace/'noxy/build/rebuild-check/client';server=root/'build/benchmarks/lod-square256-cache128/server';out=a.output.resolve()
-packages=[workspace/'noxy/versions/1.20.1-forge/build/libs/noxy-0.1.31+1.20.1-legacyforge-windows.jar',root/'build/libs/voxy-distant-0.2.63-forge-1.20.1-windows.jar',root/'build/libs/distant-smoke-render-acceptance-0.2.63-forge-1.20.1-test-only.jar']
-photon=workspace/'.dist/noxy/rendering-20261022/Photon-Noxy-Rendering-20261022.zip'
-assert photon.is_file()
-prior_controller=json.loads((root/'build/render-acceptance/track-combined-controller-argv-03.json').read_text(encoding='utf8'))
-client_dependencies=[Path(prior_controller[i+1]) for i,value in enumerate(prior_controller) if value=='--runtime-mod']
-prior=json.loads((root/'build/render-acceptance/track-combined-03/result.json').read_text(encoding='utf8'))['launch']['server']['argv']
-prior_cp=prior[prior.index('-cp')+1].split(';')
-server_dependencies=[f for f in prior_cp if any(name in Path(f).name.lower() for name in ['create-','flywheel-','ponder-','registrate-','createthreadedtrains-','embeddium-'])]
-assert len(server_dependencies)==6 and all(Path(f).is_file() for f in server_dependencies) and all(f.is_file() for f in client_dependencies)
+noxy_ver=next(line.split('=',1)[1].strip() for line in (workspace/'noxy/gradle.properties').read_text(encoding='utf8').splitlines() if line.startswith('mod_version'))
+vd_ver=re.search(r"(?m)^version\s*=\s*'([^']+)'",(root/'build.gradle').read_text(encoding='utf8')).group(1)
+def pick_existing(explicit,candidates,label):
+    if explicit is not None:return explicit.resolve()
+    for candidate in candidates:
+        if candidate.is_file():return candidate.resolve()
+    raise FileNotFoundError(f'Missing {label}; checked: {", ".join(str(c) for c in candidates)}')
+packages=[
+    pick_existing(a.noxy_jar,[workspace/f'noxy/versions/1.20.1-forge/build/libs/noxy-{noxy_ver}+1.20.1-legacyforge-windows.jar',workspace/'.dist/noxy/water-lod-20261023/noxy-0.1.31+1.20.1-legacyforge-windows.jar'],'noxy install jar'),
+    pick_existing(a.vd_jar,[root/f'build/libs/voxy-distant-{vd_ver}-windows.jar',workspace/f'.dist/voxy-distant/voxy-distant-{vd_ver}-windows.jar',workspace/'.dist/noxy/water-lod-20261023/voxy-distant-0.2.63-forge-1.20.1-windows.jar'],'voxy-distant install jar'),
+    pick_existing(a.smoke_jar,[root/f'build/render-acceptance/distant-smoke-render-acceptance-{vd_ver}-test-only.jar',root/f'build/libs/distant-smoke-render-acceptance-{vd_ver}-test-only.jar',*sorted((root/'build/render-acceptance').glob('distant-smoke-render-acceptance-*-test-only.jar'),reverse=True),*sorted((root/'build/libs').glob('distant-smoke-render-acceptance-*-test-only.jar'),reverse=True)],'render-acceptance smoke jar (build with -I tools/render-acceptance.gradle reobfRenderAcceptanceSmokeJar)'),
+]
+photon=pick_existing(a.photon,[workspace/'.dist/noxy/rendering-20261022/Photon-Noxy-Rendering-20261022.zip'],'Photon shader pack')
+install_launch=pick_existing(a.install_launch,[root/'build/render-acceptance/install-launch.json',root/'build/client-launch.json'],'client launch spec')
+smoke_launch=pick_existing(None,[root/'build/smoke-launch.json'],'server smoke launch spec')
+spec=json.loads(smoke_launch.read_text(encoding='utf8'))
+cp_candidates=[]
+for launch_spec in [spec,json.loads((root/'build/client-launch.json').read_text(encoding='utf8'))] if (root/'build/client-launch.json').is_file() else [spec]:
+    argv=launch_spec.get('args') or launch_spec.get('argv') or []
+    if '-cp' in argv:cp_candidates.extend(argv[argv.index('-cp')+1].split(os.pathsep))
+dep_prefixes=['create-','flywheel-','ponder-','registrate-','createthreadedtrains-','embeddium-']
+server_dependencies=[]
+for prefix in dep_prefixes:
+    found=next((f for f in cp_candidates if Path(f).name.lower().startswith(prefix) and Path(f).is_file()),None)
+    if found is None:
+        matches=sorted((Path.home()/'.gradle/caches').glob(f'*/transforms/*/transformed/{prefix}*.jar'),key=lambda item:item.stat().st_mtime,reverse=True)
+        found=str(matches[0]) if matches else None
+    if found:server_dependencies.append(found)
+client_dependencies=[m.resolve() for m in a.runtime_mod] if a.runtime_mod else sorted(p for p in (client/'mods').glob('*.jar') if not p.name.startswith(('noxy-','voxy-distant-','distant-smoke-')))
+assert len(server_dependencies)==6 and all(Path(f).is_file() for f in server_dependencies),f'Expected 6 server dependencies in smoke/client launch or Gradle transforms, found: {server_dependencies}'
+assert all(f.is_file() for f in client_dependencies),client_dependencies
 for package in packages:
     assert package.is_file(),package
     with zipfile.ZipFile(package) as jar:assert jar.testzip() is None
@@ -44,15 +76,20 @@ def command(name,**fields):
     wait(reply.exists,'command '+name,120);value=json.loads(reply.read_text(encoding='utf8'));assert value['result']=='ok',value;return value
 def console(text):processes['server'].stdin.write(text+'\n');processes['server'].stdin.flush()
 try:
+    mods_root=(client/'mods').resolve()
     (client/'mods').rename(out/'restore-mods');(client/'mods').mkdir()
     for package in packages:shutil.copy2(package,client/'mods'/package.name)
-    for dependency in client_dependencies:shutil.copy2(dependency,client/'mods'/dependency.name)
+    for dependency in client_dependencies:
+        source=out/'restore-mods'/dependency.relative_to(mods_root) if dependency.is_relative_to(mods_root) else dependency
+        shutil.copy2(source,client/'mods'/dependency.name)
     shutil.copy2(photon,client/'shaderpacks'/photon.name)
     (client/'shaderpacks'/(photon.name+'.txt')).write_text('NOXY_WORLD_CURVATURE=true\nPHOTON_SR=false\nTAAU=false\n',encoding='utf8')
     iris=client/'config/oculus.properties';text=iris.read_text(encoding='utf8');text=re.sub(r'(?m)^enableShaders=.*$','enableShaders=false',text);text=re.sub(r'(?m)^shaderPack=.*$','shaderPack='+photon.name,text);iris.write_text(text,encoding='utf8')
-    install=json.loads((root/'build/render-acceptance/track-combined-launch-03.json').read_text(encoding='utf8'));spec=json.loads((root/'build/smoke-launch.json').read_text(encoding='utf8'))
-    client_args=list(install['argv']);client_args[0]=spec['args'][0];client_args[1:1]=['-DvoxyDistant.hiddenWindow=true','-DvoxyDistant.fixedCamera=true','-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.renderAcceptance=true','-DvoxyDistant.benchmarkOutput='+str(out/'client')]
-    for flag,value in [('--width','1920'),('--height','1080'),('--username','LodBench'),('--gameDir',str(client))]:client_args[client_args.index(flag)+1]=value
+    install=json.loads(install_launch.read_text(encoding='utf8'))
+    client_args=list(install.get('argv') or install['args']);client_args[0]=spec['args'][0];client_args[1:1]=['-DvoxyDistant.hiddenWindow=true','-DvoxyDistant.fixedCamera=true','-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.renderAcceptance=true','-DvoxyDistant.benchmarkOutput='+str(out/'client')]
+    for flag,value in [('--width','1920'),('--height','1080'),('--username','LodBench'),('--gameDir',str(client))]:
+        if flag in client_args:client_args[client_args.index(flag)+1]=value
+        else:client_args+=[flag,value]
     folders=spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(root/'build/classes/java/smoke')+';distant_smoke%%'+str(root/'build/resources/smoke')
     server_args=[v for v in spec['args'] if not v.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))];server_args[1:1]=['-Xmx4G','-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(out/'server'),'-Dfml.modFolders='+folders]
     cp_at=server_args.index('-cp')+1;present=server_args[cp_at].split(';');server_args[cp_at]+=';'+';'.join(f for f in server_dependencies if f not in present)

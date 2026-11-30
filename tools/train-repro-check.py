@@ -8,7 +8,18 @@ home=root/'build/benchmarks/lod-square256-cache128';out=root/'build/train-repro-
 fixture_y=128
 port=25579
 with socket.socket() as probe:probe.bind(('127.0.0.1',port))
-extra=[Path('C:/Users/15317/.gradle/caches/9.4.1/transforms/7e0a94b9a323988b1d36d069b45397b8/transformed/steamrails-1.7.3-local.jar'),Path('C:/Users/15317/.gradle/caches/9.4.1/transforms/61a0de5a062a6a86fc97699d04516fd0/transformed/createbetterfps-1.1.2-local.jar')]
+def resolve_cached_mod(jar_name,*fallbacks):
+    caches=Path.home()/'.gradle/caches'
+    matches=sorted(caches.glob(f'*/transforms/*/transformed/{jar_name}'),key=lambda p:p.stat().st_mtime,reverse=True)
+    if matches:return matches[0]
+    for candidate in fallbacks:
+        if candidate.is_file():return candidate
+    raise FileNotFoundError(f'Missing transformed mod JAR {jar_name} in {caches}; run Gradle prepareClientRun/railways-compat build first')
+
+extra=[
+    resolve_cached_mod('steamrails-1.7.3-local.jar',root.parent/'.upstream/maven/dev/local/ncraft/steamrails/1.7.3-local/steamrails-1.7.3-local.jar'),
+    resolve_cached_mod('createbetterfps-1.1.2-local.jar',root.parent/'.upstream/maven/dev/local/ncraft/createbetterfps/1.1.2-local/createbetterfps-1.1.2-local.jar'),
+]
 if args.no_railways:extra=extra[1:]
 if args.patch:
     version=tomllib.loads((root/'railways-compat/src/main/resources/META-INF/mods.toml').read_text(encoding='utf8'))['mods'][0]['version']
@@ -21,7 +32,7 @@ def launch(kind,driver=False):
     spec=json.loads((root/'build'/('smoke-launch.json' if kind=='server' else 'client-launch.json')).read_text(encoding='utf8'));folders=spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(root/'build/classes/java/smoke')+';distant_smoke%%'+str(root/'build/resources/smoke')
     command=[a for a in spec['args'] if not a.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
     command.insert(command.index('-cp'),'-Dlog4j.configurationFile='+(root/'build/moddev'/(kind+'Log4j2.xml')).as_uri())
-    libraries=extra+([Path('C:/Users/15317/.gradle/caches/9.4.1/transforms/17ac836be07cd5aa0fcf5a84143c9527/transformed/oculus-1.20.1-1.8.0.jar')] if kind=='client' else [])
+    libraries=extra+([resolve_cached_mod('oculus-1.20.1-1.8.0.jar',root.parent/'noxy/build/rebuild-check/client/mods/oculus-1.20.1-1.8.0.jar')] if kind=='client' else [])
     command[command.index('-cp')+1]+=';'+';'.join(map(str,libraries))
     output=out/('driver' if driver else kind);output.mkdir(exist_ok=True)
     statefile=output/'states.jsonl'

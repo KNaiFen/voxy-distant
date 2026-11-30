@@ -139,7 +139,7 @@ for index,revision in enumerate(args.order.split(','),1):
         for launch in ('client','smoke')
         for item in json.loads((builds[revision]/(launch+'-launch.json')).read_text(encoding='utf-8'))['args']
         for part in item.split(';')
-        if 'voxy-0.2.15-beta-noxy.' in part and (p:=Path(part)).is_file()}
+        if ('noxy-' in Path(part).name or 'voxy-0.2.15-beta-noxy.' in part) and (p:=Path(part)).is_file()}
     result['main_class_hashes']={str(p.relative_to(builds[revision])):hashlib.sha256(p.read_bytes()).hexdigest()
                                  for p in (builds[revision]/'classes/java/main').rglob('Remote*.class')}
     results.append(result)
