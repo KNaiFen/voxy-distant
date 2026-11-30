@@ -279,7 +279,7 @@ public final class ClientSmoke {
         check(index.column(0,0,0,1).equals(new CoverageStore.Stamp(99,0)),"rebuild preserves version after disk reopen");
         world.free();
         var dispatcher=new com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>();
-        dev.voxydistant.client.CacheIndexRebuild.commands(new net.minecraftforge.client.event.RegisterClientCommandsEvent(dispatcher,null));
+        dev.voxydistant.client.CacheIndexRebuild.commands(dispatcher);
         check(dispatcher.getRoot().getChild("voxydistant").getChild("rebuildindex")!=null,"client command registered without an OP requirement");
         System.out.println("DISTANT_INDEX_REBUILD_PASS: real Voxy RocksDB with no coverage, false-ready marker, five LOD levels, AIR, force repeat, live save, unsafe guard, cancellation, reopen and client command");
     }

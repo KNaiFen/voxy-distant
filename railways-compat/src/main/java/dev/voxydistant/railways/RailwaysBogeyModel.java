@@ -9,10 +9,9 @@ import dev.engine_room.flywheel.lib.transform.Affine;
 import dev.voxydistant.api.client.BogeyModel;
 import net.createmod.catnip.data.Pair;
 import net.createmod.catnip.render.SpriteShiftEntry;
-import net.createmod.ponder.render.VirtualRenderHelper;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraftforge.client.model.data.ModelData;
+import dev.voxydistant.platform.ModelDataAccess;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Quaternionfc;
@@ -22,7 +21,7 @@ import java.util.List;
 import java.util.function.Function;
 
 /** Captures upstream's fixed parts once; only its pure matrix/scroll update runs for each draw. */
-final class RailwaysBogeyModel implements BogeyModel, ElementProvider<RailwaysBogeyModel.Element> {
+final class RailwaysBogeyModel implements BogeyModel, ModelDataAccess.Virtual, ElementProvider<RailwaysBogeyModel.Element> {
     private final List<Element> elements = new ArrayList<>();
     private final CompoundTag data = new CompoundTag();
     private final BogeyDisplay display;
@@ -39,7 +38,6 @@ final class RailwaysBogeyModel implements BogeyModel, ElementProvider<RailwaysBo
 
     @Override public int parts() { return this.elements.size(); }
     @Override public BakedModel model(int part) { return this.elements.get(part).model.get(); }
-    @Override public ModelData data() { return VirtualRenderHelper.VIRTUAL_DATA; }
     @Override public float radius() { return this.radius; }
     @Override public float u(int part, float u) {
         var shift = this.elements.get(part).shift;

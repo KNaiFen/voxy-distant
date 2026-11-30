@@ -169,7 +169,7 @@ public final class GenerationController {
                     if (!inRange(pending.pos)) { release(pending);discoveryRetries.add(pending.pos); iterator.remove(); }
                 }
             }
-            double ms = level.getServer().getAverageTickTime();
+            double ms = level.getServer().getAverageTickTimeNanos() / 1_000_000.0;
             if (ms > 45) tickOverloaded = true;
             else if (ms < 35) tickOverloaded = false;
             if (!enabled||desired.paused()) {

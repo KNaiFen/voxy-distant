@@ -1,10 +1,10 @@
 // Run with -I tools/render-acceptance.gradle reobfRenderAcceptanceSmokeJar.
 // The remapped smoke Mod is a test artifact and is never bundled into the extension.
 gradle.projectsEvaluated {
-    def project = gradle.rootProject
+    def project = gradle.rootProject.project(':1.20.1-forge')
     def smoke = project.sourceSets.smoke
     def oculusJar = project.providers.gradleProperty('oculusJar').orElse(
-            '../noxy/build/rebuild-check/client/mods/oculus-1.20.1-1.8.0.jar')
+            project.rootProject.file('../noxy/build/rebuild-check/client/mods/oculus-1.20.1-1.8.0.jar').absolutePath)
     smoke.compileClasspath += project.files(oculusJar)
     ['smokeRuntimeElements', 'smokeApiElements'].each { name ->
         project.configurations.create(name) {
@@ -20,7 +20,7 @@ gradle.projectsEvaluated {
             exclude 'distant_benchmark.mixins.json'
         }
         from(smokeRefmap)
-        from(project.file('src/smoke/resources/distant_benchmark.mixins.json')) {
+        from(project.rootProject.file('src/smoke/resources/distant_benchmark.mixins.json')) {
             filter { line -> line.replace('"required": true,', '"required": true, "refmap": "distant_smoke.refmap.json",') }
         }
         archiveBaseName = 'distant-smoke-render-acceptance'

@@ -8,6 +8,8 @@
 
 静态几何按需捕获并共享，每帧只复用 S&R 的动画变换。多于 16 个部件的转向架由 VD 分组提交，Noxy 无需添加 S&R 特例。资源重载会重新捕获模型。手摇车使用第三人称远景把手，第一人称乘坐由原版近景渲染；隐形转向架遵循原模型的无动态几何表现。本补丁不提供 Copycat 车体适配。
 
-从 VD 仓库根目录运行 `./gradlew :railways-compat:build`。当前开发依赖固定为本地 Maven 中与 NCraft 相同的 `dev.local.ncraft:steamrails:1.7.3-local`，位于工作区 `.upstream/maven/`；不将 S&R 或其资源打入补丁。正式包位于 `railways-compat/build/libs/`，开发包位于 `railways-compat/build/devlibs/`。
+NeoForge 1.21.1 变体使用 Create 6.0.10、Railways 0.3.0-beta.2 与 Noxy 0.1.32+，沿用同一套转向架注册。安装 `noxy-railways-compat-1.0.1-neoforge-1.21.1.jar`。
+
+从 VD 仓库根目录运行 `./gradlew :railways-compat:1.20.1-forge:build :railways-compat:1.21.1-neoforge:build`。Forge 开发依赖固定为本地 Maven 中与 NCraft 相同的 `dev.local.ncraft:steamrails:1.7.3-local`，位于工作区 `.upstream/maven/`；不将 S&R 或其资源打入补丁。NeoForge 默认从工作区 `.upstream/railways-1.21.1/` 读取 Railways 0.3.0-beta.2，可使用 `-PrailwaysJar=/绝对路径/railways.jar` 覆盖。正式包位于 `railways-compat/versions/<变体>/build/libs/`，Forge 开发包位于对应的 `build/devlibs/`。
 
 本次更新与验证结果见工作区报告：`docs/voxy-distant/reports/sr-bogey-compat-update-20261024.md`；旧版完整验证见 `docs/voxy-distant/reports/sr-bogey-compat-test-summary-20261018.md`。

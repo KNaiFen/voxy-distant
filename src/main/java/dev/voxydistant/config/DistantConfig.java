@@ -1,8 +1,13 @@
 package dev.voxydistant.config;
 
-import net.minecraftforge.common.ForgeConfigSpec;
+//? if >=1.21.1 {
+import net.neoforged.neoforge.common.ModConfigSpec;
+//?} else {
+/*import net.minecraftforge.common.ForgeConfigSpec;
+*///?}
 import com.electronwill.nightconfig.core.file.CommentedFileConfig;
-import net.minecraftforge.fml.loading.FMLPaths;
+import com.electronwill.nightconfig.core.CommentedConfig;
+import dev.voxydistant.platform.Platform;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -10,41 +15,42 @@ import java.util.List;
 
 public final class DistantConfig {
     public static final int CURRENT_CONFIG_VERSION = 7;
-    private static net.minecraftforge.fml.config.ModConfig registered;
+    private record ConfigFile(java.nio.file.Path path, CommentedConfig data) {}
+    private static volatile ConfigFile registered;
     public enum Preset { MINIMAL, LOW, BALANCED, AGGRESSIVE, FULL, CUSTOM }
     public record Limits(int threads, int concurrency, int perSecond, double snapshotMillis, double dutyCycle) {}
-    public static final ForgeConfigSpec SPEC;
-    public static final ForgeConfigSpec.BooleanValue DEBUG, DEBUG_VERBOSE, DEBUG_MESH;
-    public static final ForgeConfigSpec.IntValue DEBUG_INTERVAL;
-    public static final ForgeConfigSpec.ConfigValue<String> CONFIG_LANGUAGE;
-    public static final ForgeConfigSpec.ConfigValue<String> SERVER_UUID;
-    public static final ForgeConfigSpec.IntValue CONFIG_VERSION;
-    public static final ForgeConfigSpec.BooleanValue ENABLED;
-    public static final ForgeConfigSpec.EnumValue<Preset> PRESET;
-    public static final ForgeConfigSpec.IntValue RADIUS, THREADS, CONCURRENCY, PER_SECOND, QUEUE, MEMORY, LOCAL_SCAN_COLUMNS_PER_TICK;
-    public static final ForgeConfigSpec.DoubleValue SNAPSHOT_MS, DUTY;
-    public static final ForgeConfigSpec.BooleanValue MOVEMENT_PREDICTION;
-    public static final ForgeConfigSpec.DoubleValue MOVEMENT_START, MOVEMENT_MAXIMUM, MOVEMENT_SECONDS;
-    public static final ForgeConfigSpec.BooleanValue RECEIVE, SERVER_ENABLED, SERVER_GENERATE, AUTO_THROTTLE;
-    public static final ForgeConfigSpec.BooleanValue OBJECTS, SERVER_OBJECTS;
-    public static final ForgeConfigSpec.IntValue OBJECT_RADIUS, OBJECT_LIMIT, SERVER_OBJECT_RADIUS, SERVER_OBJECT_LIMIT;
-    public static final ForgeConfigSpec.BooleanValue TRACKS, SERVER_TRACKS, TRACK_SIMPLIFY;
-    public static final ForgeConfigSpec.IntValue TRACK_RADIUS, TRACK_LIMIT, SERVER_TRACK_RADIUS, SERVER_TRACK_LIMIT;
-    public static final ForgeConfigSpec.IntValue TRACK_CHUNK_LIMIT, SERVER_TRACK_CHUNK_LIMIT;
-    public static final ForgeConfigSpec.IntValue RECEIVE_RADIUS, DOWNLOAD_KBPS, RECEIVE_MIB, INDEX_MIB, REQUEST_WINDOW,
+    public static final ModConfigSpec SPEC;
+    public static final ModConfigSpec.BooleanValue DEBUG, DEBUG_VERBOSE, DEBUG_MESH;
+    public static final ModConfigSpec.IntValue DEBUG_INTERVAL;
+    public static final ModConfigSpec.ConfigValue<String> CONFIG_LANGUAGE;
+    public static final ModConfigSpec.ConfigValue<String> SERVER_UUID;
+    public static final ModConfigSpec.IntValue CONFIG_VERSION;
+    public static final ModConfigSpec.BooleanValue ENABLED;
+    public static final ModConfigSpec.EnumValue<Preset> PRESET;
+    public static final ModConfigSpec.IntValue RADIUS, THREADS, CONCURRENCY, PER_SECOND, QUEUE, MEMORY, LOCAL_SCAN_COLUMNS_PER_TICK;
+    public static final ModConfigSpec.DoubleValue SNAPSHOT_MS, DUTY;
+    public static final ModConfigSpec.BooleanValue MOVEMENT_PREDICTION;
+    public static final ModConfigSpec.DoubleValue MOVEMENT_START, MOVEMENT_MAXIMUM, MOVEMENT_SECONDS;
+    public static final ModConfigSpec.BooleanValue RECEIVE, SERVER_ENABLED, SERVER_GENERATE, AUTO_THROTTLE;
+    public static final ModConfigSpec.BooleanValue OBJECTS, SERVER_OBJECTS;
+    public static final ModConfigSpec.IntValue OBJECT_RADIUS, OBJECT_LIMIT, SERVER_OBJECT_RADIUS, SERVER_OBJECT_LIMIT;
+    public static final ModConfigSpec.BooleanValue TRACKS, SERVER_TRACKS, TRACK_SIMPLIFY;
+    public static final ModConfigSpec.IntValue TRACK_RADIUS, TRACK_LIMIT, SERVER_TRACK_RADIUS, SERVER_TRACK_LIMIT;
+    public static final ModConfigSpec.IntValue TRACK_CHUNK_LIMIT, SERVER_TRACK_CHUNK_LIMIT;
+    public static final ModConfigSpec.IntValue RECEIVE_RADIUS, DOWNLOAD_KBPS, RECEIVE_MIB, INDEX_MIB, REQUEST_WINDOW,
             REQUEST_COLUMNS_PER_TICK, REGION_QUERY_WINDOW;
-    public static final ForgeConfigSpec.IntValue SERVER_RADIUS, PLAYER_CONCURRENCY, SERVER_QUEUE, SERVER_MEMORY,
+    public static final ModConfigSpec.IntValue SERVER_RADIUS, PLAYER_CONCURRENCY, SERVER_QUEUE, SERVER_MEMORY,
             PLAYER_SEND_MIB, TOTAL_SEND_MIB, PLAYER_KBPS, DIRTY_TICKS, SERVER_THREADS, SERVER_CONCURRENCY, SERVER_RATE, SERVER_CACHE_MIB, COMPRESSION_LEVEL, MAX_BATCH_COLUMNS, PLAYER_REQUEST_QUEUE, BACKGROUND_CONCURRENCY, BACKGROUND_RATE,
             PLAYER_REQUESTS_PER_TICK, DIRTY_COLUMNS_PER_FLUSH, MISSING_CHECKS_PER_FLUSH, BACKGROUND_SCAN_COLUMNS_PER_PASS, LIGHT_CHANGES_PER_TICK;
-    public static final ForgeConfigSpec.DoubleValue TOTAL_MBPS, SLOW_MS, PAUSE_MS, RESUME_MS, PAUSE_TPS, RESUME_TPS,
+    public static final ModConfigSpec.DoubleValue TOTAL_MBPS, SLOW_MS, PAUSE_MS, RESUME_MS, PAUSE_TPS, RESUME_TPS,
             RESUME_SECONDS, RECOVERY_SECONDS, SERVER_SNAPSHOT_MS, SERVER_DUTY, RECEIVE_DUTY;
-    public static final ForgeConfigSpec.IntValue SLOW_TICKS, PAUSE_TICKS, GENERATION_TIMEOUT;
-    public static final ForgeConfigSpec.EnumValue<Preset> SERVER_PRESET;
-    public static final ForgeConfigSpec.IntValue IMPORT_THREADS, IMPORT_MEMORY;
-    public static final ForgeConfigSpec.ConfigValue<List<? extends String>> BANDS;
+    public static final ModConfigSpec.IntValue SLOW_TICKS, PAUSE_TICKS, GENERATION_TIMEOUT;
+    public static final ModConfigSpec.EnumValue<Preset> SERVER_PRESET;
+    public static final ModConfigSpec.IntValue IMPORT_THREADS, IMPORT_MEMORY;
+    public static final ModConfigSpec.ConfigValue<List<? extends String>> BANDS;
 
     static {
-        var b = new ForgeConfigSpec.Builder();
+        var b = new ModConfigSpec.Builder();
         CONFIG_VERSION = b.comment(ConfigLanguage.comment("configVersion")).defineInRange("configVersion", CURRENT_CONFIG_VERSION, 0, Integer.MAX_VALUE);
         CONFIG_LANGUAGE = b.comment(ConfigLanguage.comment("configLanguage")).define("configLanguage", "auto", value -> value instanceof String text && List.of("auto", "zh_cn", "en_us").contains(text));
         b.push("client");
@@ -199,20 +205,26 @@ public final class DistantConfig {
         if (!(RESUME_MS.get() < SLOW_MS.get() && SLOW_MS.get() < PAUSE_MS.get()) || RESUME_TPS.get() < PAUSE_TPS.get())
             throw new IllegalArgumentException("恢复 MSPT < 减速 MSPT < 暂停 MSPT，恢复 TPS >= 暂停 TPS");
     }
-    public static void register(net.minecraftforge.fml.config.ModConfig config){
-        registered=config;
-        // FileWatcher reloads by clearing the live config on another thread. A new session can
-        // then cache defaults. File edits use our explicit reload; screen edits already set values.
-        com.electronwill.nightconfig.core.file.FileWatcher.defaultInstance().removeWatch(((CommentedFileConfig)config.getConfigData()).getNioPath());
+    public static void register(java.nio.file.Path path, CommentedConfig config) {
+        registered = new ConfigFile(path, config);
+        validate();
+        dev.voxydistant.DebugLog.configuration();
     }
     public static void reload(){
-        var data=(CommentedFileConfig)registered.getConfigData();data.load();SPEC.afterReload();validate();
+        //? if 1.20.1 {
+        /*((CommentedFileConfig)registered.data()).load();SPEC.afterReload();validate();
         dev.voxydistant.DebugLog.configuration();
+        *///?} else {
+        var state=registered;
+        try(var disk=CommentedFileConfig.of(state.path())) {
+            disk.load(); state.data().putAll(disk); SPEC.afterReload(); validate();
+            dev.voxydistant.DebugLog.configuration();
+        }
+        //?}
     }
 
     public static ServerSettings.Snapshot readServerFile() {
-        var live=(CommentedFileConfig)registered.getConfigData();
-        try(var file=CommentedFileConfig.of(live.getNioPath())) {
+        try(var file=CommentedFileConfig.of(registered.path())) {
             file.load();
             var values=new java.util.ArrayList<String>();
             for(var field:ServerSettings.FIELDS) values.add(field.format(file.getOrElse(field.value().getPath(),field.value()::getDefault)));
@@ -221,12 +233,12 @@ public final class DistantConfig {
     }
 
     public static void reloadDebug() {
-        var live=(CommentedFileConfig)registered.getConfigData();
-        try(var file=CommentedFileConfig.of(live.getNioPath())){
+        var state=registered;var live=state.data();
+        try(var file=CommentedFileConfig.of(state.path())){
             file.load();var debug=file.<com.electronwill.nightconfig.core.CommentedConfig>get("debug");
             if(debug!=null){
                 for(var value:java.util.List.of(DEBUG,DEBUG_VERBOSE,DEBUG_MESH,DEBUG_INTERVAL)){
-                    var spec=SPEC.getSpec().<ForgeConfigSpec.ValueSpec>get(value.getPath());
+                    var spec=SPEC.getSpec().<ModConfigSpec.ValueSpec>get(value.getPath());
                     if(!spec.test(file.get(value.getPath())))throw new IllegalArgumentException("诊断配置无效："+String.join(".",value.getPath()));
                 }
                 live.valueMap().put("debug",debug);SPEC.afterReload();
@@ -235,22 +247,22 @@ public final class DistantConfig {
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
-    public static void saveClient(java.util.Map<ForgeConfigSpec.ConfigValue<?>, Object> values) {
-        var live=(CommentedFileConfig)registered.getConfigData();
-        try(var disk=CommentedFileConfig.of(live.getNioPath())){
+    public static void saveClient(java.util.Map<ModConfigSpec.ConfigValue<?>, Object> values) {
+        var state=registered;var live=state.data();
+        try(var disk=CommentedFileConfig.of(state.path())){
             disk.load();
             live.<com.electronwill.nightconfig.core.CommentedConfig>get("server").valueMap()
                     .put("uuid",disk.getOrElse(SERVER_UUID.getPath(),SERVER_UUID::get));
         }
         SPEC.afterReload();
-        values.forEach((value, result)->((ForgeConfigSpec.ConfigValue)value).set(result));
+        values.forEach((value, result)->((ModConfigSpec.ConfigValue)value).set(result));
         SPEC.save();
     }
 
     /** Save server settings, diagnostics and comment language before exposing them to running workers. */
     public static void saveServer(ServerSettings.Snapshot snapshot) {
-        var parsed=snapshot.validate();var live=(CommentedFileConfig)registered.getConfigData();
-        var path=live.getNioPath();var temporary=path.resolveSibling(path.getFileName()+".remote.tmp");
+        var parsed=snapshot.validate();var state=registered;var live=state.data();
+        var path=state.path();var temporary=path.resolveSibling(path.getFileName()+".remote.tmp");
         var section=com.electronwill.nightconfig.core.CommentedConfig.inMemory();
         var debug=com.electronwill.nightconfig.core.CommentedConfig.inMemory();
         try {
@@ -280,7 +292,7 @@ public final class DistantConfig {
     }
 
     public static void migrate() {
-        var root = FMLPaths.CONFIGDIR.get();
+        var root = Platform.configDirectory();
         var old = root.resolve("voxy_distant-client.toml");
         var target = root.resolve("voxy_distant.toml");
         try {

@@ -8,12 +8,9 @@ import dev.voxydistant.movement.RequestShape;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.fml.DistExecutor;
-import net.minecraftforge.network.*;
-import net.minecraftforge.network.simple.SimpleChannel;
 import java.util.*;
-import java.util.function.Supplier;
+import java.util.function.Consumer;
+import net.minecraft.network.Connection;
 
 public final class Protocol {
     public static final int FRAGMENT_BYTES = 32768;
@@ -24,9 +21,10 @@ public final class Protocol {
         long scratch=0;for(Member m:members)scratch=Math.max(scratch,(long)sections*(37448>>(m.level()*3))+(2L<<20));
         return total+raw*3L+scratch;
     }
-    public static final ResourceLocation CHANNEL_ID = new ResourceLocation("voxy_distant", "lod");
-    public static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(CHANNEL_ID,
-            () -> "20", NetworkRegistry.acceptMissingOr("20"), NetworkRegistry.acceptMissingOr("20"));
+    public static final PacketTransport TRANSPORT = new PacketTransport(ResourceLocation.fromNamespaceAndPath("voxy_distant", "lod"), "20");
+    public record Context(Connection connection, ServerPlayer sender, Consumer<Runnable> work) {
+        public void enqueueWork(Runnable action) { work.accept(action); }
+    }
     public record Hello(String world,String dimension, int radius, int minY, int maxY, List<String> bands) {}
     public record Maintenance(boolean paused) {}
     public record Want(int x, int z, long version, int level, long requestId,int desired) {
@@ -65,16 +63,16 @@ public final class Protocol {
     public record RegionCancel(int epoch,List<Long> ids) {}
 
     public static void register() {
-        CHANNEL.registerMessage(16,RevisionRequest.class,(m,b)->{b.writeInt(m.epoch);b.writeInt(m.x);b.writeInt(m.z);b.writeLong(m.requestId);},b->new RevisionRequest(b.readInt(),b.readInt(),b.readInt(),b.readLong()),(m,c)->{var ctx=c.get();ctx.enqueueWork(()->RemoteServer.revision(ctx.getSender(),m));ctx.setPacketHandled(true);},Optional.of(NetworkDirection.PLAY_TO_SERVER));
-        CHANNEL.registerMessage(17,RevisionReply.class,(m,b)->{b.writeInt(m.epoch);b.writeInt(m.x);b.writeInt(m.z);b.writeLong(m.requestId);b.writeLong(m.version);},b->new RevisionReply(b.readInt(),b.readInt(),b.readInt(),b.readLong(),b.readLong()),(m,c)->client(c,()->RemoteClient.revision(m)),Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(15,RegionCancel.class,(m,b)->{b.writeInt(m.epoch);b.writeVarInt(m.ids.size());m.ids.forEach(b::writeLong);},b->{int epoch=b.readInt(),count=ColumnCodec.bounded(b.readVarInt(),0,MAX_REGION_QUERIES);var ids=new ArrayList<Long>();for(int i=0;i<count;i++)ids.add(b.readLong());return new RegionCancel(epoch,List.copyOf(ids));},(m,c)->{var ctx=c.get();ctx.enqueueWork(()->RemoteServer.regionCancel(ctx.getSender(),m));ctx.setPacketHandled(true);},Optional.of(NetworkDirection.PLAY_TO_SERVER));
-        CHANNEL.registerMessage(13,RegionQuery.class,(m,b)->{b.writeInt(m.epoch);b.writeLong(m.id);b.writeInt(m.x);b.writeInt(m.z);},
-                b->new RegionQuery(b.readInt(),b.readLong(),b.readInt(),b.readInt()),(m,c)->{var ctx=c.get();ctx.enqueueWork(()->RemoteServer.regionQuery(ctx.getSender(),m));ctx.setPacketHandled(true);},Optional.of(NetworkDirection.PLAY_TO_SERVER));
-        CHANNEL.registerMessage(14,RegionSummary.class,Protocol::writeRegion,Protocol::readRegion,
-                (m,c)->clientAsync(c,()->RemoteClient.regionSummary(m)),Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(10, Maintenance.class, (m,b)->b.writeBoolean(m.paused), b->new Maintenance(b.readBoolean()),
-                (m,c)->clientAsync(c,()->RemoteClient.maintenance(m)), Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(0, Hello.class, (m,b) -> {
+        TRANSPORT.register(16,RevisionRequest.class,(m,b)->{b.writeInt(m.epoch);b.writeInt(m.x);b.writeInt(m.z);b.writeLong(m.requestId);},b->new RevisionRequest(b.readInt(),b.readInt(),b.readInt(),b.readLong()),(m,c)->{c.enqueueWork(()->RemoteServer.revision(c.sender(),m));},false);
+        TRANSPORT.register(17,RevisionReply.class,(m,b)->{b.writeInt(m.epoch);b.writeInt(m.x);b.writeInt(m.z);b.writeLong(m.requestId);b.writeLong(m.version);},b->new RevisionReply(b.readInt(),b.readInt(),b.readInt(),b.readLong(),b.readLong()),(m,c)->c.enqueueWork(()->RemoteClient.revision(m)),true);
+        TRANSPORT.register(15,RegionCancel.class,(m,b)->{b.writeInt(m.epoch);b.writeVarInt(m.ids.size());m.ids.forEach(b::writeLong);},b->{int epoch=b.readInt(),count=ColumnCodec.bounded(b.readVarInt(),0,MAX_REGION_QUERIES);var ids=new ArrayList<Long>();for(int i=0;i<count;i++)ids.add(b.readLong());return new RegionCancel(epoch,List.copyOf(ids));},(m,c)->{c.enqueueWork(()->RemoteServer.regionCancel(c.sender(),m));},false);
+        TRANSPORT.register(13,RegionQuery.class,(m,b)->{b.writeInt(m.epoch);b.writeLong(m.id);b.writeInt(m.x);b.writeInt(m.z);},
+                b->new RegionQuery(b.readInt(),b.readLong(),b.readInt(),b.readInt()),(m,c)->{c.enqueueWork(()->RemoteServer.regionQuery(c.sender(),m));},false);
+        TRANSPORT.register(14,RegionSummary.class,Protocol::writeRegion,Protocol::readRegion,
+                (m,c)->RemoteClient.regionSummary(m),true);
+        TRANSPORT.register(10, Maintenance.class, (m,b)->b.writeBoolean(m.paused), b->new Maintenance(b.readBoolean()),
+                (m,c)->RemoteClient.maintenance(m), true);
+        TRANSPORT.register(0, Hello.class, (m,b) -> {
             b.writeUtf(m.world,70);b.writeUtf(m.dimension,256); b.writeVarInt(m.radius); b.writeInt(m.minY); b.writeInt(m.maxY);
             b.writeVarInt(m.bands.size()); m.bands.forEach(s -> b.writeUtf(s, 32));
         }, b -> {
@@ -82,8 +80,8 @@ public final class Protocol {
             if(!id.matches("[A-Za-z0-9_-]{1,64}-[A-Za-z0-9_-]{5}"))throw new IllegalArgumentException("Invalid server map identity");
             int count = ColumnCodec.bounded(b.readVarInt(), 1, 32); var bands = new ArrayList<String>();
             for (int i = 0; i < count; i++) bands.add(b.readUtf(32)); return new Hello(id,dimension, radius, min, max, bands);
-        }, (m,c) -> client(c, () -> RemoteClient.hello(m)), Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(1, Requests.class, (m,b) -> {
+        }, (m,c) -> c.enqueueWork(() -> RemoteClient.hello(m)), true);
+        TRANSPORT.register(1, Requests.class, (m,b) -> {
             b.writeInt(m.epoch); b.writeVarInt(m.radius); b.writeVarInt(m.view); b.writeVarInt(m.bandwidth); b.writeVarInt(m.capacity);
             b.writeVarInt(m.wants.size()); for (var w : m.wants) { b.writeInt(w.x); b.writeInt(w.z); b.writeLong(w.version); b.writeByte(w.level); b.writeLong(w.requestId);b.writeByte(w.desired); }
             b.writeVarInt(m.cancels.size()); for(var cancel:m.cancels){b.writeInt(cancel.x);b.writeInt(cancel.z);b.writeLong(cancel.requestId);}
@@ -96,43 +94,44 @@ public final class Protocol {
             for(int i=0;i<cancelled;i++)cancels.add(new Cancel(b.readInt(),b.readInt(),b.readLong()));
             RequestShape shape=null;if(b.readBoolean()){double x=b.readDouble(),z=b.readDouble(),dx=b.readDouble(),dz=b.readDouble(),amount=b.readDouble();if(!Double.isFinite(x)||!Double.isFinite(z)||Math.abs(x)>1875000||Math.abs(z)>1875000||!Double.isFinite(dx)||!Double.isFinite(dz)||Math.abs(dx*dx+dz*dz-1)>1e-6||!Double.isFinite(amount)||amount<0||amount>1)throw new IllegalArgumentException("Invalid request shape");shape=new RequestShape(0,0,x,z,dx,dz,amount,radius,radius);}
             return new Requests(epoch, radius, view, bandwidth, capacity, List.copyOf(wants),List.copyOf(cancels),shape);
-        }, (m,c) -> { var ctx=c.get(); long queued=DebugLog.start();ctx.enqueueWork(() -> {DebugLog.end(DebugLog.Metric.SERVER_REQUEST_CONTROL,queued);RemoteServer.requests(ctx.getSender(),m);}); ctx.setPacketHandled(true); }, Optional.of(NetworkDirection.PLAY_TO_SERVER));
-        CHANNEL.registerMessage(2, Fragment.class, (m,b) -> {
-            b.writeInt(m.epoch); b.writeLong(m.transfer); b.writeInt(m.x); b.writeInt(m.z); b.writeLong(m.version); b.writeByte(m.level);
-            b.writeLong(m.requestId);b.writeBoolean(m.compressed); b.writeInt(m.rawLength); b.writeInt(m.totalLength); b.writeInt(m.offset); b.writeVarInt(m.payloadLength);b.writeBytes(m.bytes,m.payloadOffset,m.payloadLength);
-        }, b -> new Fragment(b.readInt(),b.readLong(),b.readInt(),b.readInt(),b.readLong(),b.readUnsignedByte(),b.readLong(),b.readBoolean(),
+        }, (m,c) -> { long queued=DebugLog.start();c.enqueueWork(() -> {DebugLog.end(DebugLog.Metric.SERVER_REQUEST_CONTROL,queued);RemoteServer.requests(c.sender(),m);}); }, false);
+        TRANSPORT.register(2, Fragment.class, Protocol::writeFragment, b -> new Fragment(b.readInt(),b.readLong(),b.readInt(),b.readInt(),b.readLong(),b.readUnsignedByte(),b.readLong(),b.readBoolean(),
                 b.readInt(),b.readInt(),b.readInt(),b.readByteArray(FRAGMENT_BYTES)), (m,c) -> {
             // Queue only; decoding and applying happen in the bounded client worker.
-            DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> RemoteClient.fragment(m)); c.get().setPacketHandled(true);
-        }, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(3, Reply.class, (m,b) -> { b.writeInt(m.epoch); b.writeInt(m.x); b.writeInt(m.z); b.writeLong(m.version); b.writeByte(m.level); b.writeLong(m.requestId);b.writeByte(m.status); },
+            RemoteClient.fragment(m);
+        }, true);
+        TRANSPORT.register(3, Reply.class, (m,b) -> { b.writeInt(m.epoch); b.writeInt(m.x); b.writeInt(m.z); b.writeLong(m.version); b.writeByte(m.level); b.writeLong(m.requestId);b.writeByte(m.status); },
                 b -> new Reply(b.readInt(),b.readInt(),b.readInt(),b.readLong(),b.readUnsignedByte(),b.readLong(),b.readUnsignedByte()),
-                (m,c) -> clientAsync(c, () -> RemoteClient.reply(m)), Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(4, Receipt.class, (m,b) -> { b.writeInt(m.epoch); b.writeLong(m.transfer); }, b -> new Receipt(b.readInt(),b.readLong()),
-                (m,c) -> { var ctx=c.get(); long queued=DebugLog.start();ctx.enqueueWork(() -> {DebugLog.end(DebugLog.Metric.SERVER_RECEIPT_CONTROL,queued);RemoteServer.receipt(ctx.getSender(),m);}); ctx.setPacketHandled(true); }, Optional.of(NetworkDirection.PLAY_TO_SERVER));
-        CHANNEL.registerMessage(5, Dirty.class, (m,b) -> {b.writeUtf(m.dimension,256); b.writeInt(m.x); b.writeInt(m.z); b.writeLong(m.version); b.writeBoolean(m.vanilla); },
+                (m,c) -> RemoteClient.reply(m), true);
+        TRANSPORT.register(4, Receipt.class, (m,b) -> { b.writeInt(m.epoch); b.writeLong(m.transfer); }, b -> new Receipt(b.readInt(),b.readLong()),
+                (m,c) -> { long queued=DebugLog.start();c.enqueueWork(() -> {DebugLog.end(DebugLog.Metric.SERVER_RECEIPT_CONTROL,queued);RemoteServer.receipt(c.sender(),m);}); }, false);
+        TRANSPORT.register(5, Dirty.class, (m,b) -> {b.writeUtf(m.dimension,256); b.writeInt(m.x); b.writeInt(m.z); b.writeLong(m.version); b.writeBoolean(m.vanilla); },
                 b -> new Dirty(b.readUtf(256),b.readInt(),b.readInt(),b.readLong(),b.readBoolean()), (m,c) -> {
                     // Vanilla revision intent stays ordered with the following vanilla packet.
                     // The hook only invalidates snapshots and publishes work to the receive lane.
-                    if(m.vanilla())client(c,()->RemoteClient.dirty(m));else clientAsync(c,()->RemoteClient.dirty(m));
-                }, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(6,Abort.class,(m,b)->{b.writeInt(m.epoch);b.writeLong(m.transfer);},b->new Abort(b.readInt(),b.readLong()),(m,c)->clientAsync(c,()->RemoteClient.abort(m)),Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(7,BatchFragment.class,Protocol::writeBatch,Protocol::readBatch,(m,c)->{
-            DistExecutor.unsafeRunWhenOn(Dist.CLIENT,()->()->RemoteClient.batchFragment(m));c.get().setPacketHandled(true);
-        },Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(8,ConfigRequest.class,Protocol::writeConfigRequest,Protocol::readConfigRequest,(m,c)->{
-            var ctx=c.get();ctx.enqueueWork(()->RemoteServer.configuration(ctx.getSender(),m));ctx.setPacketHandled(true);
-        },Optional.of(NetworkDirection.PLAY_TO_SERVER));
-        CHANNEL.registerMessage(9,ConfigResult.class,(m,b)->{
+                    if(m.vanilla())c.enqueueWork(()->RemoteClient.dirty(m));else RemoteClient.dirty(m);
+                }, true);
+        TRANSPORT.register(6,Abort.class,(m,b)->{b.writeInt(m.epoch);b.writeLong(m.transfer);},b->new Abort(b.readInt(),b.readLong()),(m,c)->RemoteClient.abort(m),true);
+        TRANSPORT.register(7,BatchFragment.class,Protocol::writeBatch,Protocol::readBatch,(m,c)->{
+            RemoteClient.batchFragment(m);
+        },true);
+        TRANSPORT.register(8,ConfigRequest.class,Protocol::writeConfigRequest,Protocol::readConfigRequest,(m,c)->{
+            c.enqueueWork(()->RemoteServer.configuration(c.sender(),m));
+        },false);
+        TRANSPORT.register(9,ConfigResult.class,(m,b)->{
             b.writeLong(m.id);b.writeLong(m.revision);b.writeBoolean(m.success);b.writeUtf(m.message,2048);writeSettings(b,m.values);
         },b->new ConfigResult(b.readLong(),b.readLong(),b.readBoolean(),b.readUtf(2048),readSettings(b)),
-            (m,c)->{var ctx=c.get();ctx.enqueueWork(()->DistExecutor.unsafeRunWhenOn(Dist.CLIENT,()->()->dev.voxydistant.client.ServerConfigScreen.result(ctx.getNetworkManager(),m)));ctx.setPacketHandled(true);},Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(11,CacheStatsRequest.class,(m,b)->{},b->new CacheStatsRequest(),(m,c)->{
-            var ctx=c.get();ctx.enqueueWork(()->RemoteServer.cacheStats(ctx.getSender()));ctx.setPacketHandled(true);
-        },Optional.of(NetworkDirection.PLAY_TO_SERVER));
-        CHANNEL.registerMessage(12,CacheStats.class,(m,b)->{b.writeLong(m.bytes);b.writeLong(m.columns);},
+            (m,c)->{c.enqueueWork(()->dev.voxydistant.client.ServerConfigScreen.result(c.connection(),m));},true);
+        TRANSPORT.register(11,CacheStatsRequest.class,(m,b)->{},b->new CacheStatsRequest(),(m,c)->{
+            c.enqueueWork(()->RemoteServer.cacheStats(c.sender()));
+        },false);
+        TRANSPORT.register(12,CacheStats.class,(m,b)->{b.writeLong(m.bytes);b.writeLong(m.columns);},
                 b->new CacheStats(b.readLong(),b.readLong()),
-                (m,c)->{var ctx=c.get();ctx.enqueueWork(()->DistExecutor.unsafeRunWhenOn(Dist.CLIENT,()->()->RemoteClient.cacheStats(ctx.getNetworkManager(),m)));ctx.setPacketHandled(true);},Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+                (m,c)->{c.enqueueWork(()->RemoteClient.cacheStats(c.connection(),m));},true);
+    }
+    public static void writeFragment(Fragment m,FriendlyByteBuf b) {
+            b.writeInt(m.epoch); b.writeLong(m.transfer); b.writeInt(m.x); b.writeInt(m.z); b.writeLong(m.version); b.writeByte(m.level);
+            b.writeLong(m.requestId);b.writeBoolean(m.compressed); b.writeInt(m.rawLength); b.writeInt(m.totalLength); b.writeInt(m.offset); b.writeVarInt(m.payloadLength);b.writeBytes(m.bytes,m.payloadOffset,m.payloadLength);
     }
     public static void writeRegion(RegionSummary m,FriendlyByteBuf b){
         b.writeInt(m.epoch);b.writeLong(m.id);b.writeInt(m.x);b.writeInt(m.z);
@@ -158,14 +157,9 @@ public final class Protocol {
         if(offset==0){int count=ColumnCodec.bounded(b.readVarInt(),1,128);for(int i=0;i<count;i++)members.add(new Member(b.readInt(),b.readInt(),b.readLong(),ColumnCodec.bounded(b.readUnsignedByte(),0,4),b.readLong(),ColumnCodec.bounded(b.readInt(),1,ColumnCodec.MAX_BYTES)));}
         return new BatchFragment(epoch,transfer,compressed,raw,total,offset,List.copyOf(members),b.readByteArray(FRAGMENT_BYTES));
     }
-    private static void client(Supplier<NetworkEvent.Context> context, Runnable action) {
-        context.get().enqueueWork(() -> DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> action.run()));
-        context.get().setPacketHandled(true);
-    }
-    private static void clientAsync(Supplier<NetworkEvent.Context> context,Runnable action){
-        DistExecutor.unsafeRunWhenOn(Dist.CLIENT,()->()->action.run());
-        context.get().setPacketHandled(true);
-    }
-    public static void send(ServerPlayer player, Object message) { CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), message); }
+    public static boolean isRemotePresent(Connection connection) { return TRANSPORT.isRemotePresent(connection); }
+    public static boolean hasClientChannel(ServerPlayer player) { return TRANSPORT.hasClientChannel(player); }
+    public static void sendToServer(Object message) { TRANSPORT.sendToServer(message); }
+    public static void send(ServerPlayer player, Object message) { TRANSPORT.send(player, message); }
     private Protocol() {}
 }

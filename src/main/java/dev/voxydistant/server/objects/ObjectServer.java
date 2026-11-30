@@ -20,12 +20,6 @@ import net.minecraft.world.entity.vehicle.Boat;
 import net.minecraft.world.entity.vehicle.ChestBoat;
 import net.minecraft.world.entity.vehicle.Minecart;
 import net.minecraft.world.phys.Vec3;
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.event.TickEvent;
-import net.minecraftforge.event.entity.living.LivingEquipmentChangeEvent;
-import net.minecraftforge.event.entity.player.PlayerEvent;
-import net.minecraftforge.event.server.ServerStartedEvent;
-import net.minecraftforge.event.server.ServerStoppingEvent;
 import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.HashMap;
@@ -44,7 +38,7 @@ public final class ObjectServer {
     private final Map<UUID, Observer> observers = new LinkedHashMap<>();
     private final Map<UUID, PlayerSource> sources = new LinkedHashMap<>();
     private final Map<UUID, VehicleSource> vehicles = new LinkedHashMap<>();
-    private final boolean create = net.minecraftforge.fml.ModList.get().isLoaded("create");
+    private final boolean create = dev.voxydistant.platform.Platform.isLoaded("create");
     private final TrainShapes trainShapes = new TrainShapes();
     private Map<CarriageData.Key,CarriageData.Pose> trains=Map.of();
     private static final class TrainKnown {
@@ -120,36 +114,20 @@ public final class ObjectServer {
 
     private ObjectServer(MinecraftServer server) { this.server = server; }
 
-    public static void register() {
-        var bus = MinecraftForge.EVENT_BUS;
-        bus.addListener((ServerStartedEvent event) -> { StraightTrackSources.reset(); instance = new ObjectServer(event.getServer()); });
-        bus.addListener((ServerStoppingEvent event) -> {if(instance!=null)instance.trainShapes.close(); StraightTrackSources.reset(); instance = null;});
-        bus.addListener((PlayerEvent.PlayerLoggedInEvent event) -> {
-            if (instance != null && event.getEntity() instanceof ServerPlayer player) instance.add(player);
-        });
-        bus.addListener((PlayerEvent.PlayerLoggedOutEvent event) -> {
-            if (instance != null) instance.remove(event.getEntity().getUUID());
-        });
-        bus.addListener((PlayerEvent.PlayerChangedDimensionEvent event) -> {
-            if (instance != null && event.getEntity() instanceof ServerPlayer player) instance.replace(player);
-        });
-        bus.addListener((PlayerEvent.PlayerRespawnEvent event) -> {
-            if (instance != null && event.getEntity() instanceof ServerPlayer player) instance.replace(player);
-        });
-        bus.addListener((LivingEquipmentChangeEvent event) -> {
-            if (instance != null && event.getEntity() instanceof ServerPlayer player) {
-                switch (event.getSlot()) {
-                    case HEAD, CHEST, LEGS, FEET -> instance.dirtyArmor.add(player.getUUID());
-                }
-            }
-        });
-        bus.addListener((TickEvent.ServerTickEvent event) -> {
-            if (instance != null && event.phase == TickEvent.Phase.END) instance.tick();
-        });
+    public static void start(MinecraftServer server) { StraightTrackSources.reset(); instance = new ObjectServer(server); }
+    public static void stop() { if(instance!=null)instance.trainShapes.close(); StraightTrackSources.reset(); instance=null; }
+    public static void playerJoined(ServerPlayer player) { if(instance!=null)instance.add(player); }
+    public static void playerLeft(UUID player) { if(instance!=null)instance.remove(player); }
+    public static void playerReplaced(ServerPlayer player) { if(instance!=null)instance.replace(player); }
+    public static void equipmentChanged(ServerPlayer player, net.minecraft.world.entity.EquipmentSlot slot) {
+        if(instance!=null) switch(slot) {
+            case HEAD, CHEST, LEGS, FEET -> instance.dirtyArmor.add(player.getUUID());
+        }
     }
+    public static void serverTick() { if(instance!=null)instance.tick(); }
 
     private void add(ServerPlayer player) {
-        if (ObjectProtocol.present(player.connection.connection)) {
+        if (ObjectProtocol.hasClientChannel(player)) {
             this.nextEpoch = Math.incrementExact(this.nextEpoch);
             this.observers.put(player.getUUID(), new Observer(player, this.nextEpoch));
         }
@@ -304,7 +282,7 @@ public final class ObjectServer {
     }
 
     private void send(Observer observer) {
-        var connection = observer.player.connection.connection;
+        var connection = observer.player.connection.getConnection();
         if (connection.channel() == null || !connection.channel().isWritable()) { RemoteServer.clearObjectSends(observer.player.getUUID()); return; }
         observer.controls = 0;
         RemoteServer.beginObjectSend(observer.player);

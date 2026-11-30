@@ -255,8 +255,8 @@ public final class ServerSmoke {
             int offset=17003;byte[] slice=Arrays.copyOfRange(data,offset,offset+length);
             var actual=new FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());var expected=new FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
             try{
-                Protocol.CHANNEL.encodeMessage(new Protocol.Fragment(7,91,40,-8,19,2,93,false,70000,70000,offset,data,offset,length),actual);
-                Protocol.CHANNEL.encodeMessage(new Protocol.Fragment(7,91,40,-8,19,2,93,false,70000,70000,offset,slice),expected);
+                Protocol.writeFragment(new Protocol.Fragment(7,91,40,-8,19,2,93,false,70000,70000,offset,data,offset,length),actual);
+                Protocol.writeFragment(new Protocol.Fragment(7,91,40,-8,19,2,93,false,70000,70000,offset,slice),expected);
                 check(io.netty.buffer.ByteBufUtil.equals(actual,expected),"single fragment slice keeps exact wire bytes");
                 for(int transferOffset:new int[]{0,offset}){
                     actual.clear();expected.clear();var members=transferOffset==0?List.of(new Protocol.Member(40,-8,19,2,93,70000)):List.<Protocol.Member>of();

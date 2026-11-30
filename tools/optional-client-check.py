@@ -29,13 +29,13 @@ def launch(kind, mode='server'):
     else:
         (home / 'options.txt').write_text('maxFps:30\nrenderDistance:2\npauseOnLostFocus:false\ntutorialStep:none\n')
         (home / 'config/voxy_distant.toml').write_text('[client]\nreceiveServerLods=false\n[client.localGeneration]\nenabled=false\n')
-    spec = json.loads((root / 'build' / ('smoke-launch.json' if kind == 'server' else 'client-launch.json')).read_text(encoding='utf-8'))
+    spec = json.loads((root / 'versions/1.20.1-forge/build' / ('smoke-launch.json' if kind == 'server' else 'client-launch.json')).read_text(encoding='utf-8'))
     args = []
     for arg in spec['args']:
         args.extend(shlex.split(Path(arg[1:]).read_text(encoding='utf-8'), comments=True) if arg.startswith('@') else [arg])
     absent = mode == 'absent'
-    native_dependencies = [str(p) for p in (root / 'build/generated/jarJar/META-INF/jarjar').glob('*.jar') if p.name.startswith(('rocksdbjni-', 'zstd-jni-'))] if kind == 'server' else []
-    excluded = {str(root / 'build/classes/java/main'), str(root / 'build/resources/main')}
+    native_dependencies = [str(p) for p in (root / 'versions/1.20.1-forge/build/generated/jarJar/META-INF/jarjar').glob('*.jar') if p.name.startswith(('rocksdbjni-', 'zstd-jni-'))] if kind == 'server' else []
+    excluded = {str(root / 'versions/1.20.1-forge/build/classes/java/main'), str(root / 'versions/1.20.1-forge/build/resources/main')}
     for index, arg in enumerate(args):
         if index and args[index-1] == '-cp':
             args[index] = ';'.join([p for p in arg.split(';') if not (absent and p in excluded) and not ((absent or kind == 'server') and 'noxy-' in p)] + native_dependencies)
@@ -48,14 +48,14 @@ def launch(kind, mode='server'):
     if absent:
         smoke = home / 'smoke-classes'
         (smoke / 'dev/voxydistant/smoke').mkdir(parents=True)
-        for file in (root / 'build/classes/java/smoke/dev/voxydistant/smoke').glob('OptionalConnectionCheck*.class'):
+        for file in (root / 'versions/1.20.1-forge/build/classes/java/smoke/dev/voxydistant/smoke').glob('OptionalConnectionCheck*.class'):
             shutil.copy2(file, smoke / 'dev/voxydistant/smoke' / file.name)
-        (smoke / 'dev/voxydistant/smoke/ServerSmoke.class').write_bytes((root / 'build/classes/java/smoke/dev/voxydistant/smoke/ServerSmoke.class').read_bytes())
+        (smoke / 'dev/voxydistant/smoke/ServerSmoke.class').write_bytes((root / 'versions/1.20.1-forge/build/classes/java/smoke/dev/voxydistant/smoke/ServerSmoke.class').read_bytes())
         for index in range(len(args)-2, -1, -1):
             if args[index] == '--mixin.config' and args[index+1] == 'voxy_distant.mixins.json':
                 del args[index:index+2]
     folders = '' if absent else spec['mod_classes'].split(';distant_smoke')[0] + ';'
-    folders += f'distant_smoke%%{smoke if absent else root / "build/classes/java/smoke"};distant_smoke%%{root / "build/resources/smoke"}'
+    folders += f'distant_smoke%%{smoke if absent else root / "versions/1.20.1-forge/build/classes/java/smoke"};distant_smoke%%{root / "versions/1.20.1-forge/build/resources/smoke"}'
     args[1:1] = ['-Xmx3G', '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8',
                  '-Dfml.modFolders=' + folders, '-DvoxyDistant.optionalConnectionCheck=true',
                  '-DvoxyDistant.optionalMode=' + mode, '-DvoxyDistant.benchmarkOutput=' + str(output)]

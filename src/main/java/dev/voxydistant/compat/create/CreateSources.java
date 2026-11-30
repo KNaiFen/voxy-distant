@@ -20,11 +20,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.event.TickEvent;
-import net.minecraftforge.event.server.ServerStartedEvent;
-import net.minecraftforge.event.server.ServerStoppedEvent;
-import net.minecraftforge.fml.ModList;
 import java.util.*;
 
 /** Main-thread adapter. CTT callers enter only after their railway Future joined successfully. */
@@ -33,7 +28,7 @@ public final class CreateSources {
     private static final Map<CarriageKey, Source> sources = new LinkedHashMap<>();
     private static List<Pose> samples = List.of();
     private static MinecraftServer server;
-    private static boolean threaded;
+    private static final boolean threaded = dev.voxydistant.platform.Platform.isLoaded("createthreadedtrains");
     private static int retainedBlocks, workLastTick, captures, rejected;
     private static long captureNanos, maxCaptureNanos, maxItemNanos, sampleNanos, maxSampleNanos;
     private static String lastSampleThread;
@@ -69,14 +64,8 @@ public final class CreateSources {
     }
 
     private CreateSources() {}
-    public static void register() {
-        threaded = ModList.get().isLoaded("createthreadedtrains");
-        var bus = MinecraftForge.EVENT_BUS;
-        bus.addListener((ServerStartedEvent event) -> start(event.getServer()));
-        bus.addListener((ServerStoppedEvent event) -> stop());
-        bus.addListener((TickEvent.ServerTickEvent event) -> {
-            if (!threaded && event.phase == TickEvent.Phase.END) afterRailTick(event.getServer());
-        });
+    public static void serverTick(MinecraftServer server) {
+        if (!threaded) afterRailTick(server);
     }
     public static void start(MinecraftServer active) { stop(); server = active; TrackSources.start(active); }
     public static void stop() {
@@ -93,8 +82,16 @@ public final class CreateSources {
         var contraption=entity.getContraption();if(contraption==null)return null;
         var seat=contraption.getSeatOf(player.getUUID());if(seat==null)return null;
         var carriage=entity.getCarriage();double height=player.getBoundingBox().getYsize();
+//? if >=1.21.1 {
+        double y = -player.getVehicleAttachmentPoint(entity).y + height + .125
+                - com.simibubi.create.content.contraptions.actors.seat.SeatEntity.getCustomEntitySeatOffset(player);
+        float worldY = (float) -height;
+//?} else {
+/*        double y = player.getMyRidingOffset() + height - .15000000596046448;
+        float worldY = (float) (.375 - height);
+*///?}
         return new Rider(new Key(new CarriageKey(carriage.train.id,carriage.id),player.level().dimension().location().toString()),
-                seat.getX()+.5,seat.getY()+player.getMyRidingOffset()+height-.15000000596046448,seat.getZ()+.5,(float)(.375-height));
+                seat.getX()+.5,seat.getY()+y,seat.getZ()+.5,worldY);
     }
     public static void requestShape(CarriageKey key, int version) {
         var source = sources.get(key);

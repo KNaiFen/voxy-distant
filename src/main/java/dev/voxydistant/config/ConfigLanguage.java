@@ -1,8 +1,6 @@
 package dev.voxydistant.config;
 
 import com.electronwill.nightconfig.core.file.CommentedFileConfig;
-import net.minecraftforge.fml.loading.FMLLoader;
-import net.minecraftforge.fml.loading.FMLPaths;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
@@ -16,8 +14,8 @@ public final class ConfigLanguage {
     private static Properties comments = read("en_us");
 
     public static void initialize() {
-        comments = read(detect(FMLPaths.CONFIGDIR.get().resolve("voxy_distant.toml"),
-                FMLPaths.GAMEDIR.get().resolve("options.txt"), FMLLoader.getDist().isClient()));
+        comments = read(detect(dev.voxydistant.platform.Platform.configDirectory().resolve("voxy_distant.toml"),
+                dev.voxydistant.platform.Platform.gameDirectory().resolve("options.txt"), dev.voxydistant.platform.Platform.isClient()));
     }
 
     static String detect(java.nio.file.Path config, java.nio.file.Path options, boolean client) {

@@ -12,6 +12,10 @@ import static org.junit.jupiter.api.Assertions.*;
 class FlatWaterSummaryTest {
     @TempDir Path directory;
     @BeforeAll static void bootstrap() throws Exception {
+        //? if >=1.21.1 {
+        // NeoForge asks the loading list for feature flags while bootstrapping the vanilla registries.
+        net.neoforged.fml.loading.LoadingModList.of(List.of(), List.of(), List.of(), List.of(), java.util.Map.of());
+        //?}
         net.minecraft.SharedConstants.tryDetectVersion();
         var boot = net.minecraft.server.Bootstrap.class.getDeclaredField("isBootstrapped");
         boot.setAccessible(true);boot.setBoolean(null,true);

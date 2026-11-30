@@ -1,5 +1,10 @@
 package dev.voxydistant;
 
+//? if >=1.21.1 {
+import net.neoforged.neoforge.common.ModConfigSpec;
+//?} else {
+/*import net.minecraftforge.common.ForgeConfigSpec;
+*///?}
 import dev.voxydistant.config.DistantConfig;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -38,7 +43,7 @@ public final class DebugLog {
         log("CONFIG snapshot values={}",settings);
     }
     private static void configuration(Map<String,Object> settings,String path,Object value){
-        if(value instanceof net.minecraftforge.common.ForgeConfigSpec.ConfigValue<?> setting)settings.put(path,setting.get());
+        if(value instanceof ModConfigSpec.ConfigValue<?> setting)settings.put(path,setting.get());
         else if(value instanceof com.electronwill.nightconfig.core.UnmodifiableConfig config)config.entrySet().forEach(entry->configuration(settings,path+"."+entry.getKey(),entry.getValue()));
     }
     public static long end(Metric metric, long start) {

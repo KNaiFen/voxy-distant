@@ -52,8 +52,8 @@ public final class ObjectClient {
     private static final PlayerArmor.Slot[] ARMOR_SLOTS = PlayerArmor.Slot.values();
     private static final net.minecraft.resources.ResourceLocation[][] ARMOR_TEXTURES = armorTextures();
     private static final net.minecraft.resources.ResourceLocation[] LEATHER_OVERLAYS = {
-            new net.minecraft.resources.ResourceLocation("minecraft", "textures/models/armor/leather_layer_1_overlay.png"),
-            new net.minecraft.resources.ResourceLocation("minecraft", "textures/models/armor/leather_layer_2_overlay.png")};
+            net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("minecraft", "textures/models/armor/leather_layer_1_overlay.png"),
+            net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("minecraft", "textures/models/armor/leather_layer_2_overlay.png")};
     private static AbstractRenderPipeline pipeline;
     private static PlayerMeshes meshes;
     private static ArmorMeshes armorMeshes;
@@ -358,7 +358,7 @@ public final class ObjectClient {
             boolean enabled = DistantConfig.OBJECTS.get() && rendering;
             var next = new ObjectPackets.Subscription(epoch, enabled, DistantConfig.OBJECT_RADIUS.get(),
                     Math.min(capacity, DistantConfig.OBJECT_LIMIT.get()), 0);
-            if (!next.equals(subscription)) { ObjectProtocol.CHANNEL.sendToServer(next); subscription = next; }
+            if (!next.equals(subscription)) { ObjectProtocol.sendToServer(next); subscription = next; }
             TrainClient.tick(enabled);
             TrackClient.tick(rendering);
             if (!enabled) {
@@ -418,7 +418,7 @@ public final class ObjectClient {
     private static boolean renderObjects(Viewport<?> view, boolean allowCapture) {
         var mc = Minecraft.getInstance();
         if (meshes == null && !players.isEmpty()) meshes = new PlayerMeshes();
-        double displayTick = Math.min(newestServerTick + 2, localTick + (mc.isPaused() ? 0 : mc.getFrameTime()) + clockOffset - 4);
+        double displayTick = Math.min(newestServerTick + 2, localTick + (mc.isPaused() ? 0 : mc.getTimer().getGameTimeDeltaPartialTick(false)) + clockOffset - 4);
         if (mc.isPaused() && Double.isFinite(lastDisplayTick)) displayTick = lastDisplayTick;
         lastDisplayTick = displayTick;
         retireObjects(displayTick);
@@ -472,8 +472,14 @@ public final class ObjectClient {
             if (distance > subscription.radius() + 64 || pixelHeight < 1) continue;
             player.armorDetail = pixelHeight >= (player.armorDetail ? 6.4 : 8);
             var info = mc.getConnection().getPlayerInfo(player.uuid);
-            var skin = info == null ? DefaultPlayerSkin.getDefaultSkin(player.uuid) : info.getSkinLocation();
+//? if >=1.21.1 {
+            var playerSkin = info == null ? DefaultPlayerSkin.get(player.uuid) : info.getSkin();
+            var skin = playerSkin.texture();
+            boolean slim = playerSkin.model() == net.minecraft.client.resources.PlayerSkin.Model.SLIM;
+//?} else {
+/*            var skin = info == null ? DefaultPlayerSkin.getDefaultSkin(player.uuid) : info.getSkinLocation();
             boolean slim = "slim".equals(info == null ? DefaultPlayerSkin.getSkinModelName(player.uuid) : info.getModelName());
+*///?}
             int texture = boundedTexture(skin);
             if (texture == 0) continue;
             boolean crouch = (pose.flags() & 1) != 0;
@@ -537,7 +543,7 @@ public final class ObjectClient {
         var mc = Minecraft.getInstance(); var camera = mc.gameRenderer.getMainCamera(); var p = camera.getPosition();
         return (mc.getEntityRenderDispatcher().shouldRender(entity, mc.levelRenderer.getFrustum(), p.x, p.y, p.z)
                     || entity.hasIndirectPassenger(mc.player))
-                && (mc.level.isOutsideBuildHeight(entity.blockPosition().getY()) || mc.levelRenderer.isChunkCompiled(entity.blockPosition()))
+                && (mc.level.isOutsideBuildHeight(entity.blockPosition().getY()) || mc.levelRenderer.isSectionCompiled(entity.blockPosition()))
                 && (entity != camera.getEntity() || camera.isDetached()
                     || entity instanceof net.minecraft.world.entity.LivingEntity living && living.isSleeping());
     }
@@ -555,7 +561,7 @@ public final class ObjectClient {
         // Mixed ownership follows the same current-frame logical parent used by vanilla riders.
         // Decorative boat rocking and minecart rail pitch never enter this seat frame.
         if (realtime) {
-            float partial = mc.getFrameTime();
+            float partial = mc.getTimer().getGameTimeDeltaPartialTick(false);
             double x = real.tickCount == 0 ? real.getX() : net.minecraft.util.Mth.lerp(partial, real.xOld, real.getX());
             double y = real.tickCount == 0 ? real.getY() : net.minecraft.util.Mth.lerp(partial, real.yOld, real.getY());
             double z = real.tickCount == 0 ? real.getZ() : net.minecraft.util.Mth.lerp(partial, real.zOld, real.getZ());
@@ -688,7 +694,7 @@ public final class ObjectClient {
             if (entity != null) {
                 var p = mc.gameRenderer.getMainCamera().getPosition();
                 result.put("vanillaShouldRender", mc.getEntityRenderDispatcher().shouldRender(entity, mc.levelRenderer.getFrustum(), p.x, p.y, p.z));
-                result.put("chunkCompiled", mc.levelRenderer.isChunkCompiled(entity.blockPosition()));
+                result.put("chunkCompiled", mc.levelRenderer.isSectionCompiled(entity.blockPosition()));
             }
         }
         return result;
@@ -708,7 +714,7 @@ public final class ObjectClient {
         var result = new net.minecraft.resources.ResourceLocation[6][2];
         String[] names = {"leather", "chainmail", "iron", "gold", "diamond", "netherite"};
         for (int material = 0; material < names.length; material++) for (int layer = 0; layer < 2; layer++)
-            result[material][layer] = new net.minecraft.resources.ResourceLocation("minecraft", "textures/models/armor/" + names[material] + "_layer_" + (layer + 1) + ".png");
+            result[material][layer] = net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("minecraft", "textures/models/armor/" + names[material] + "_layer_" + (layer + 1) + ".png");
         return result;
     }
     private ObjectClient() {}

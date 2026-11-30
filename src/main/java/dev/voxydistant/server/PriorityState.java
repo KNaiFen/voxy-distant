@@ -3,7 +3,7 @@ package dev.voxydistant.server;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.chunk.ChunkStatus;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -22,12 +22,26 @@ public final class PriorityState {
     }
     public interface QueueAccess { void distant$priority(Context context); }
     public interface MapAccess { void distant$attach(Context context); }
+    static boolean inVanillaRange(int x,int z,int centerX,int centerZ,int radius) {
+//? if >=1.21.1 {
+        return net.minecraft.server.level.ChunkTrackingView.isInViewDistance(centerX, centerZ, radius, x, z);
+//?} else {
+/*        return net.minecraft.server.level.ChunkMap.isChunkInRange(x, z, centerX, centerZ, radius);
+*///?}
+    }
+    private static int dependencyRadius() {
+        //? if >=1.21.1 {
+        return net.minecraft.world.level.chunk.status.ChunkPyramid.GENERATION_PYRAMID.getStepTo(ChunkStatus.FULL).getAccumulatedRadiusOf(ChunkStatus.EMPTY);
+//?} else {
+/*        return ChunkStatus.maxDistance();
+*///?}
+    }
     public static final class Context {
         public volatile View view=new View(0,List.of(),List.of());
         private final Set<Long> extra=new HashSet<>();
         private List<Area> players=List.of();
         private void publish() {
-            var areas=new ArrayList<Area>();for(long p:extra)areas.add(new Area(ChunkPos.getX(p),ChunkPos.getZ(p),ChunkStatus.maxDistance()));
+            var areas=new ArrayList<Area>();for(long p:extra)areas.add(new Area(ChunkPos.getX(p),ChunkPos.getZ(p),dependencyRadius()));
             view=new View(REVISIONS.incrementAndGet(),players,List.copyOf(areas));
         }
     }
@@ -41,7 +55,7 @@ public final class PriorityState {
         int view=server.getPlayerList().getViewDistance();
         for(var e:LEVELS.entrySet()) {
             var foreground=new ArrayList<Area>();
-            for(var p:e.getKey().players())foreground.add(new Area(p.chunkPosition().x,p.chunkPosition().z,view+ChunkStatus.maxDistance()+1));
+            for(var p:e.getKey().players())foreground.add(new Area(p.chunkPosition().x,p.chunkPosition().z,view+dependencyRadius()+1));
             Context c=e.getValue();if(!foreground.equals(c.players)){c.players=List.copyOf(foreground);c.publish();pending=1;scanPlayer=scanCell=scanPending=0;}
         }
         var players=server.getPlayerList().getPlayers();if(players.isEmpty()){pending=0;return;}
@@ -50,7 +64,7 @@ public final class PriorityState {
             if(scanPlayer>=players.size()){pending=scanPending;scanPlayer=scanCell=scanPending=0;break;}
             var p=players.get(scanPlayer);int x=p.chunkPosition().x+scanCell%width-view,z=p.chunkPosition().z+scanCell/width-view;
             var chunk=p.serverLevel().getChunkSource().getChunkNow(x,z);
-            if(net.minecraft.server.level.ChunkMap.isChunkInRange(x,z,p.chunkPosition().x,p.chunkPosition().z,view)
+            if(inVanillaRange(x,z,p.chunkPosition().x,p.chunkPosition().z,view)
                     && (chunk==null || !chunk.isLightCorrect())){scanPending++;pending=Math.max(pending,1);}
             if(++scanCell>=width*width){scanCell=0;scanPlayer++;}
         }

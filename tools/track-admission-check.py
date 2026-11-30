@@ -13,8 +13,8 @@ out = root / ('build/sender-fairness-evidence' if options.sender else 'build/p1-
 out.mkdir(exist_ok=True)
 config_paths = [home / p for p in ['config/voxy_distant.toml', 'config/create-common.toml', 'world/serverconfig/create-server.toml']]
 configs = {p: p.read_bytes() if p.exists() else None for p in config_paths}
-launch = json.loads((root / 'build/smoke-launch.json').read_text())
-folders = launch['mod_classes'] + ';distant_smoke%%' + str(root / 'build/classes/java/smoke') + ';distant_smoke%%' + str(root / 'build/resources/smoke')
+launch = json.loads((root / 'versions/1.20.1-forge/build/smoke-launch.json').read_text(encoding='utf-8'))
+folders = launch['mod_classes'] + ';distant_smoke%%' + str(root / 'versions/1.20.1-forge/build/classes/java/smoke') + ';distant_smoke%%' + str(root / 'versions/1.20.1-forge/build/resources/smoke')
 args = [a for a in launch['args'] if not a.startswith(('-Dfml.modFolders=', '-Xmx', '-Xms'))]
 args[1:1] = ['-Xmx3G', '-Dfile.encoding=UTF-8', '-DvoxyDistant.lodBenchmark=true', '-DvoxyDistant.benchmarkOutput=' + str(out), '-DvoxyDistant.createTrackSmoke=true', '-DvoxyDistant.trackFixtureReadOnly=true', '-Dfml.modFolders=' + folders]
 args += ['--mixin.config', 'distant_benchmark.mixins.json', 'nogui']

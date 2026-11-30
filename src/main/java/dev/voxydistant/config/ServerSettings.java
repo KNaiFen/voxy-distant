@@ -1,6 +1,10 @@
 package dev.voxydistant.config;
 
-import net.minecraftforge.common.ForgeConfigSpec;
+//? if >=1.21.1 {
+import net.neoforged.neoforge.common.ModConfigSpec;
+//?} else {
+/*import net.minecraftforge.common.ForgeConfigSpec;
+*///?}
 import java.util.*;
 import static dev.voxydistant.config.DistantConfig.*;
 
@@ -8,7 +12,7 @@ import static dev.voxydistant.config.DistantConfig.*;
 public final class ServerSettings {
     public static final int LEGACY_FIELD_COUNT = 47;
     public static final List<String> OBJECT_SETTINGS_REQUEST = List.of("objects-tracks-v1");
-    public record Field(String group, String label, ForgeConfigSpec.ConfigValue<?> value) {
+    public record Field(String group, String label, ModConfigSpec.ConfigValue<?> value) {
         public String key() { return String.join(".", value.getPath()); }
         public String format(Object input) {
             return input instanceof List<?> list ? String.join(",", list.stream().map(Object::toString).toList()) : input.toString();
@@ -17,18 +21,18 @@ public final class ServerSettings {
         public Object parse(String text) {
             Object parsed;
             try {
-                if (value instanceof ForgeConfigSpec.BooleanValue) {
+                if (value instanceof ModConfigSpec.BooleanValue) {
                     if (!text.equals("true") && !text.equals("false")) throw new IllegalArgumentException("须为 true 或 false");
                     parsed = Boolean.parseBoolean(text);
-                } else if (value instanceof ForgeConfigSpec.IntValue) parsed = Integer.parseInt(text.trim());
-                else if (value instanceof ForgeConfigSpec.DoubleValue) {
+                } else if (value instanceof ModConfigSpec.IntValue) parsed = Integer.parseInt(text.trim());
+                else if (value instanceof ModConfigSpec.DoubleValue) {
                     double number = Double.parseDouble(text.trim());
                     if (!Double.isFinite(number)) throw new IllegalArgumentException("须为有限数字");
                     parsed = number;
                 } else if (value == SERVER_PRESET) parsed = Preset.valueOf(text);
                 else if (value == CONFIG_LANGUAGE) parsed = text.trim();
                 else parsed = Arrays.stream(text.split(",", -1)).map(String::trim).toList();
-                ForgeConfigSpec.ValueSpec spec = SPEC.getSpec().get(value.getPath());
+                ModConfigSpec.ValueSpec spec = SPEC.getSpec().get(value.getPath());
                 if (!spec.test(parsed)) throw new IllegalArgumentException("有效范围 " + hint());
                 if (value == BANDS) DistanceBands.parse((List<String>) parsed);
             } catch (IllegalArgumentException ex) { throw new IllegalArgumentException(label + "：" + ex.getMessage(), ex); }
@@ -51,8 +55,8 @@ public final class ServerSettings {
             if (value == SERVER_OBJECTS) return "同步 LOD 玩家、支持的原版载具与 Create 火车，包含单人房主；独立于地形接收和轨道开关";
             if (value == SERVER_TRACKS) return "同步 Create 远景轨道；独立于玩家与火车开关";
             if (value == SERVER_OBJECT_RADIUS || value == SERVER_TRACK_RADIUS) return "单位为方块；与客户端设置取较小范围，64～8192";
-            if (value instanceof ForgeConfigSpec.BooleanValue) return "开启 / 关闭";
-            ForgeConfigSpec.ValueSpec spec = SPEC.getSpec().get(value.getPath());
+            if (value instanceof ModConfigSpec.BooleanValue) return "开启 / 关闭";
+            ModConfigSpec.ValueSpec spec = SPEC.getSpec().get(value.getPath());
             return spec.getRange().toString();
         }
     }
@@ -134,10 +138,10 @@ public final class ServerSettings {
                 throw new IllegalArgumentException("自动节流：恢复 MSPT < 减速 MSPT < 暂停 MSPT，恢复 TPS >= 暂停 TPS");
             return parsed;
         }
-        public String get(ForgeConfigSpec.ConfigValue<?> value) { return values.get(index(value)); }
-        public double number(ForgeConfigSpec.ConfigValue<?> value) { return Double.parseDouble(get(value)); }
+        public String get(ModConfigSpec.ConfigValue<?> value) { return values.get(index(value)); }
+        public double number(ModConfigSpec.ConfigValue<?> value) { return Double.parseDouble(get(value)); }
     }
-    public static int index(ForgeConfigSpec.ConfigValue<?> value) {
+    public static int index(ModConfigSpec.ConfigValue<?> value) {
         for (int i=0;i<FIELDS.size();i++) if (FIELDS.get(i).value() == value) return i;
         throw new IllegalArgumentException("不是服务端配置字段");
     }

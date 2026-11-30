@@ -15,7 +15,7 @@ class TrackPacketsTest {
             var subscription = new TrackPackets.Subscription(7, true, 2048, 256, 128);
             TrackPackets.writeSubscription(subscription, buffer);
             assertEquals(subscription, TrackPackets.readSubscription(buffer));
-            var key = new TrackData.ChunkKey(new ResourceLocation("minecraft", "overworld"), -17, 21);
+            var key = new TrackData.ChunkKey(ResourceLocation.fromNamespaceAndPath("minecraft", "overworld"), -17, 21);
             var removed = new TrackPackets.StraightRemoved(7, key, 123);
             TrackPackets.writeStraightRemoved(removed, buffer);
             assertEquals(removed, TrackPackets.readStraightRemoved(buffer));

@@ -21,7 +21,7 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraftforge.client.model.data.ModelData;
+import dev.voxydistant.platform.ModelDataAccess;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.AABB;
 import org.joml.Vector3f;
@@ -95,7 +95,7 @@ public final class CreateTrackModels {
                     }
                 } else if (this.layers == null) {
                     this.random.setSeed(42);
-                    this.layers = this.model().getRenderTypes(this.state, this.random, this.models.length == 1 ? ModelData.EMPTY : VirtualRenderHelper.VIRTUAL_DATA).iterator();
+                    this.layers = this.model().getRenderTypes(this.state, this.random, this.models.length == 1 ? ModelDataAccess.EMPTY : VirtualRenderHelper.VIRTUAL_DATA).iterator();
                     this.layer = null;
                 } else if (this.layer == null || this.face == FACES.length) {
                     if (this.layers.hasNext()) {
@@ -108,7 +108,7 @@ public final class CreateTrackModels {
                 } else {
                     this.random.setSeed(42);
                     this.quads = this.model().getQuads(this.state, FACES[this.face++], this.random,
-                            this.models.length == 1 ? ModelData.EMPTY : VirtualRenderHelper.VIRTUAL_DATA, this.layer).iterator();
+                            this.models.length == 1 ? ModelDataAccess.EMPTY : VirtualRenderHelper.VIRTUAL_DATA, this.layer).iterator();
                 }
                 this.maxItemNanos = Math.max(this.maxItemNanos, System.nanoTime() - item);
             }

@@ -9,17 +9,15 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
-import net.createmod.ponder.render.VirtualRenderHelper;
-import net.minecraftforge.client.model.data.ModelData;
+import dev.voxydistant.platform.ModelDataAccess;
 import dev.voxydistant.api.client.BogeyModel;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 
 /** Create standard palettes. Add-on models belong to separately installed patches. */
-public final class CreateBogeyModels implements BogeyModel {
+public final class CreateBogeyModels implements BogeyModel, ModelDataAccess.Virtual {
     private final boolean large;
     public CreateBogeyModels(boolean large) { this.large = large; }
-    public ModelData data() { return VirtualRenderHelper.VIRTUAL_DATA; }
     public int parts() { return this.large ? 9 : 5; }
     public float radius() { return 3; }
     public float u(int part, float u) { return this.large && part == 5 ? u - AllSpriteShifts.BOGEY_BELT.getOriginal().getU0() + AllSpriteShifts.BOGEY_BELT.getTarget().getU0() : u; }

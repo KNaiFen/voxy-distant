@@ -31,7 +31,7 @@ public final class CoarseLodReceiver {
         int[] states=new int[column.states().size()],biomes=new int[column.biomes().size()];
         for(int i=0;i<states.length;i++)states[i]=mapper.getIdForBlockState(column.states().get(i));
         var registry=registries.registryOrThrow(Registries.BIOME);
-        for(int i=0;i<biomes.length;i++)biomes[i]=mapper.getIdForBiome(registry.getHolderOrThrow(net.minecraft.resources.ResourceKey.create(Registries.BIOME,new ResourceLocation(column.biomes().get(i)))));
+        for(int i=0;i<biomes.length;i++)biomes[i]=mapper.getIdForBiome(registry.getHolderOrThrow(net.minecraft.resources.ResourceKey.create(Registries.BIOME,ResourceLocation.parse(column.biomes().get(i)))));
         var coverage=VoxyBridge.coverage(world);
         DebugLog.end(CLIENT_MAP,mapping);
         synchronized(coverage) {

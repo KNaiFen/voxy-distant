@@ -37,7 +37,7 @@ final class StraightTrackReader {
     static Set<Integer> unsupported(LevelChunk chunk) {
         var result = new HashSet<Integer>();
         for (var entry : chunk.getBlockEntities().entrySet()) if (entry.getValue() instanceof TrackBlockEntity track
-                && (track.isTilted() || track.saveWithoutMetadata().contains("Casing"))) result.add(pack(entry.getKey()));
+                && (track.isTilted() || track.saveWithoutMetadata(track.getLevel().registryAccess()).contains("Casing"))) result.add(pack(entry.getKey()));
         return Set.copyOf(result);
     }
     static TrackData.StraightChunk read(TrackData.ChunkKey key, long version, List<ChunkSnapshot> snapshots, Set<Integer> unsupported, Set<Integer> supportedSaved, boolean saved) {

@@ -24,7 +24,7 @@ import java.util.concurrent.Future;
 /** Curves and straight sections share resource lifetime, one worker, upload budget and renderer. */
 final class TrackClient {
     private static final long LIMIT = 64L << 20, JOB_BYTES = 16L << 20, TEMPLATE_RESERVE = 9L << 20;
-    private static final boolean CREATE = net.minecraftforge.fml.ModList.get().isLoaded("create");
+    private static final boolean CREATE = dev.voxydistant.platform.Platform.isLoaded("create");
     private static final boolean PRESSURE_RESIDENCY = Boolean.getBoolean("voxyDistant.trackPressureResidency");
     private static final Matrix4f IDENTITY = new Matrix4f();
     private static final Vector4f WHITE = new Vector4f(1);
@@ -128,7 +128,7 @@ final class TrackClient {
         var next = new TrackPackets.Subscription(epoch, enabled, DistantConfig.TRACK_RADIUS.get(), DistantConfig.TRACK_LIMIT.get(), DistantConfig.TRACK_CHUNK_LIMIT.get());
         // Keep metadata until ordered Removed arrives; a quick off/on need not trigger a server resend.
         if (subscription != null && subscription.enabled() && !enabled) reload();
-        if (!next.equals(subscription)) { ObjectProtocol.CHANNEL.sendToServer(next); subscription = next; }
+        if (!next.equals(subscription)) { ObjectProtocol.sendToServer(next); subscription = next; }
         if (!enabled) { visible = vanilla = visibleSections = vanillaSections = 0; return; }
         if (templatesDirty) {
             var used = new HashSet<Object>(); for (var entry : entries.values()) used.addAll(entry.templateKeys);
@@ -253,18 +253,22 @@ final class TrackClient {
         }
         var mc = Minecraft.getInstance();
         var camera = mc.gameRenderer.getMainCamera().getPosition();
-        var terrainCamera = new me.jellysquid.mods.sodium.client.render.viewport.CameraTransform(camera.x, camera.y, camera.z);
+        var terrainCamera = new net.caffeinemc.mods.sodium.client.render.viewport.CameraTransform(camera.x, camera.y, camera.z);
         float nearDistance = mc.options.getEffectiveRenderDistance() * 16.0f;
-        // Match Embeddium's search radius, including its optional non-shader fog culling.
-        if (me.jellysquid.mods.sodium.client.SodiumClientMod.options().performance.useFogOcclusion
-                && !org.embeddedt.embeddium.render.ShaderModBridge.areShadersEnabled()
+        // Match the terrain renderer's search radius and its non-shader fog culling.
+        if (net.caffeinemc.mods.sodium.client.SodiumClientMod.options().performance.useFogOcclusion
+                //? if >=1.21.1 {
+                && !me.cortex.voxy.client.core.util.IrisUtil.irisShaderPackEnabled()
+                //?} else {
+                /*&& !org.embeddedt.embeddium.render.ShaderModBridge.areShadersEnabled()
+                *///?}
                 && net.minecraft.util.Mth.equal(com.mojang.blaze3d.systems.RenderSystem.getShaderFogColor()[3], 1.0f))
             nearDistance = Math.min(nearDistance, com.mojang.blaze3d.systems.RenderSystem.getShaderFogEnd() + .5f);
         int atlas = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
         int waitingBytes = Integer.MAX_VALUE;
         for (var entry : entries.values()) {
             boolean near = entry.curve != null ? CreateTrackModels.near(entry.curve)
-                    : mc.level.hasChunkAt(entry.origin) && mc.levelRenderer.isChunkCompiled(entry.origin)
+                    : mc.level.hasChunkAt(entry.origin) && mc.levelRenderer.isSectionCompiled(entry.origin)
                         && inNearRange(entry.origin, terrainCamera, nearDistance);
             if (PRESSURE_RESIDENCY) {
                 var bounds = entry.sourceBounds;
@@ -295,16 +299,24 @@ final class TrackClient {
         if (PRESSURE_RESIDENCY && waitingBytes != Integer.MAX_VALUE) reclaim(waitingBytes);
         return captured;
     }
-    private static boolean inNearRange(BlockPos origin, me.jellysquid.mods.sodium.client.render.viewport.CameraTransform camera, float distance) {
+    private static boolean inNearRange(BlockPos origin, net.caffeinemc.mods.sodium.client.render.viewport.CameraTransform camera, float distance) {
         // A built section may still be cached outside the terrain renderer's draw distance.
         // Use its AABB, not its origin, and do not turn occlusion rejection into LOD ownership.
         float dx = sectionDistance(origin.getX() - camera.intX, camera.fracX);
         float dy = sectionDistance(origin.getY() - camera.intY, camera.fracY);
         float dz = sectionDistance(origin.getZ() - camera.intZ, camera.fracZ);
-        return org.embeddedt.embeddium.api.render.chunk.RenderSectionDistanceFilter.DEFAULT.isWithinDistance(dx, dy, dz, distance);
+        //? if >=1.21.1 {
+        return dx * dx + dz * dz < distance * distance && Math.abs(dy) < distance;
+        //?} else {
+        /*return org.embeddedt.embeddium.api.render.chunk.RenderSectionDistanceFilter.DEFAULT.isWithinDistance(dx, dy, dz, distance);
+        *///?}
     }
     private static float sectionDistance(int min, float fraction) {
-        int nearest = min > 0 ? min : min + 16 < 0 ? min + 16 : 0;
+        //? if >=1.21.1 {
+        int nearest = min > 1 ? min - 1 : min + 17 < 0 ? min + 17 : 0;
+        //?} else {
+        /*int nearest = min > 0 ? min : min + 16 < 0 ? min + 16 : 0;
+        *///?}
         return nearest - fraction;
     }
     private static void release(Entry entry) {

@@ -23,14 +23,15 @@ public final class VoxyDistant {
         DistantConfig.migrate();
         ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, DistantConfig.SPEC, "voxy_distant.toml");
         net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().getModEventBus().addListener((net.minecraftforge.fml.event.config.ModConfigEvent.Loading e)->{
-            if(e.getConfig().getSpec()==DistantConfig.SPEC){DistantConfig.register(e.getConfig());DistantConfig.validate();DebugLog.configuration();}
+            if (e.getConfig().getSpec() == DistantConfig.SPEC) {
+                var file = (com.electronwill.nightconfig.core.file.CommentedFileConfig) e.getConfig().getConfigData();
+                com.electronwill.nightconfig.core.file.FileWatcher.defaultInstance().removeWatch(file.getNioPath());
+                DistantConfig.register(file.getNioPath(), file);
+            }
         });
         dev.voxydistant.network.Protocol.register();
         dev.voxydistant.objects.ObjectProtocol.register();
-        dev.voxydistant.server.RemoteServer.register();
-        dev.voxydistant.server.objects.ObjectServer.register();
-        if (net.minecraftforge.fml.ModList.get().isLoaded("create"))
-            dev.voxydistant.compat.create.CreateSources.register();
+        dev.voxydistant.platform.ServerEvents.register();
         DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> ClientEvents.register());
     }
 }

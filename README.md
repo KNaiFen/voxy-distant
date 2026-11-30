@@ -23,13 +23,14 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 
 ## 安装
 
-支持 **Minecraft 1.20.1、Forge 47.4.0～47.x、Java 21**；Windows x64、Linux x64 和 macOS ARM64 原生库分别打包。macOS ARM64 包已恢复所需依赖，客户端 OpenGL 渲染兼容性尚未在真机验证。
+支持 **Minecraft 1.20.1（Forge 47.4.0～47.x）** 和 **Minecraft 1.21.1（NeoForge 21.1.228+）**，均需要 Java 21；Windows x64、Linux x64 和 macOS ARM64 原生库分别打包。macOS ARM64 包已恢复所需依赖，客户端 OpenGL 渲染兼容性尚未在真机验证。
 
 | 安装位置 | 所需 Mod |
 | --- | --- |
-| 客户端（当前源码） | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.31+`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
+| Forge 1.20.1 客户端 | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.31+`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
+| NeoForge 1.21.1 客户端 | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.32+`、Sodium（实测 `0.8.13`） |
 | S&R 转向架远景（客户端可选） | 独立 [Noxy Railways Compat](railways-compat/README.md)，配合已有 Create 和 Steam 'n' Rails |
-| 专用服务器 | Voxy Distant；无需安装 Voxy 或 Embeddium |
+| 专用服务器 | Voxy Distant；无需安装 Noxy 或客户端渲染 Mod |
 
 把对应平台的安装版 JAR 放入游戏或服务器的 `mods/`：文件名以 `-windows.jar`、`-linux.jar` 或 `-macos-arm64.jar` 结尾。Windows 客户端配套 Noxy 使用 `noxy-0.1.31+1.20.1-legacyforge-windows.jar`，其他平台选择同名平台后缀；替换旧 Voxy/Noxy JAR，并移除已迁入本体的独立 Voxy SR/Shadows；开发包仅用于编译。服务器安装 Voxy Distant 不会强制客户端安装；未安装的客户端可正常进服，仅不接收服务端远景。多人远景传输需要两端安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
 
@@ -104,13 +105,14 @@ intervalSeconds = 5
 源码构建使用 Java 21 和配套 Noxy 的开发版 JAR。需在同级 `noxy/` 检出配套源码，日志实现由两项目共用源码编译：
 
 ```sh
-./gradlew build
+./gradlew :1.20.1-forge:build :1.21.1-neoforge:build
+./gradlew :railways-compat:1.20.1-forge:build :railways-compat:1.21.1-neoforge:build
 # 单独构建其他平台
-./gradlew build -PnativePlatform=linux
-./gradlew build -PnativePlatform=macos-arm64
+./gradlew :1.21.1-neoforge:build -PnativePlatform=linux
+./gradlew :1.21.1-neoforge:build -PnativePlatform=macos-arm64
 ```
 
-本地 `build` 默认只生成 Windows x64 包，可安装 JAR 输出到 `build/libs/`。可用 `-PvoxyJar=/绝对路径/开发包.jar` 指定 Noxy 开发包。Windows 使用 `./gradlew.bat`；依赖的固定提交及完整步骤见开发指南。
+本地 `build` 默认只生成 Windows x64 包，可安装 JAR 输出到对应 `versions/<变体>/build/libs/`。可用 `-PvoxyJar=/绝对路径/包.jar` 覆盖单个变体的 Noxy 依赖。NeoForge 默认从 Maven 解析 Create；离线有 Create 6.0.10 完整发行包时，可用 `-PcreateJar=/绝对路径/create-1.21.1-6.0.10.jar` 作为编译依赖。Windows 使用 `./gradlew.bat`；依赖的固定提交及完整步骤见开发指南。
 
 ## 致谢与许可
 

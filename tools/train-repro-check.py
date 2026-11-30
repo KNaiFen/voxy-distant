@@ -23,13 +23,13 @@ extra=[
 if args.no_railways:extra=extra[1:]
 if args.patch:
     version=tomllib.loads((root/'railways-compat/src/main/resources/META-INF/mods.toml').read_text(encoding='utf8'))['mods'][0]['version']
-    patch=root/'railways-compat/build/devlibs'/f'noxy-railways-compat-{version}.jar' if args.patch=='default' else Path(args.patch).resolve()
+    patch=root/'railways-compat/versions/1.20.1-forge/build/devlibs'/f'noxy-railways-compat-{version}.jar' if args.patch=='default' else Path(args.patch).resolve()
     assert patch.is_file(),patch
     extra.append(patch)
 paths=[home/'server/server.properties',home/'server/config/voxy_distant.toml',home/'server/config/create-common.toml',home/'server/world/serverconfig/create-server.toml',home/'client/options.txt',home/'client/config/voxy_distant.toml',home/'client/config/noxy-config.json',home/'client/config/voxy-config.json',home/'client/config/oculus.properties',home/'client/shaderpacks/Photon-Noxy-0.4.45.zip']
 saved={p:p.read_bytes() if p.exists() else None for p in paths};processes=[];logs=[]
 def launch(kind,driver=False):
-    spec=json.loads((root/'build'/('smoke-launch.json' if kind=='server' else 'client-launch.json')).read_text(encoding='utf8'));folders=spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(root/'build/classes/java/smoke')+';distant_smoke%%'+str(root/'build/resources/smoke')
+    spec=json.loads((root/'versions/1.20.1-forge/build'/('smoke-launch.json' if kind=='server' else 'client-launch.json')).read_text(encoding='utf8'));folders=spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(root/'versions/1.20.1-forge/build/classes/java/smoke')+';distant_smoke%%'+str(root/'versions/1.20.1-forge/build/resources/smoke')
     command=[a for a in spec['args'] if not a.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))]
     command.insert(command.index('-cp'),'-Dlog4j.configurationFile='+(root/'build/moddev'/(kind+'Log4j2.xml')).as_uri())
     libraries=extra+([resolve_cached_mod('oculus-1.20.1-1.8.0.jar',root.parent/'noxy/build/rebuild-check/client/mods/oculus-1.20.1-1.8.0.jar')] if kind=='client' else [])

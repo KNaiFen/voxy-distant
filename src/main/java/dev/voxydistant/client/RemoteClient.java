@@ -18,6 +18,7 @@ import net.minecraft.network.Connection;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.*;
 import net.minecraft.world.level.chunk.*;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
@@ -183,7 +184,7 @@ public final class RemoteClient {
         if(greeting==null)return;
         if(maintenancePaused&&mc.player.tickCount%20==0)mc.gui.setOverlayMessage(net.minecraft.network.chat.Component.literal("服务端正在导入远景"),false);
         if(!mc.level.dimension().location().toString().equals(greeting.dimension()))return;
-        if(!DistantConfig.RECEIVE.get()||!VoxyBridge.enabled()){if(session!=null){var old=session;Protocol.CHANNEL.sendToServer(new Protocol.Requests(old.epoch,0,old.view,DistantConfig.DOWNLOAD_KBPS.get(),old.networkCapacity,List.of()));close();}return;}
+        if(!DistantConfig.RECEIVE.get()||!VoxyBridge.enabled()){if(session!=null){var old=session;Protocol.sendToServer(new Protocol.Requests(old.epoch,0,old.view,DistantConfig.DOWNLOAD_KBPS.get(),old.networkCapacity,List.of()));close();}return;}
         if(session==null){
             try{DistantConfig.validateReceiveMemory(mc.level.getSectionsCount(),DistantConfig.RECEIVE_MIB.get());}
             catch(IllegalArgumentException ex){failure=ex.getMessage();if(mc.player.tickCount%100==0)mc.gui.setOverlayMessage(net.minecraft.network.chat.Component.literal(failure),false);return;}
@@ -259,7 +260,7 @@ public final class RemoteClient {
             if(teleport){s.discovery.reset();s.regionQueries.clear();}
             s.movementRevision=motion.revision();s.shape=motion.shape(radius,s.hello.radius()).precision(requested==0?1:(double)radius/requested);s.discovery.move(s.shape);
             var regionCancels=new ArrayList<Long>();for(var it=s.regionQueries.entrySet().iterator();it.hasNext();){var entry=it.next();var r=entry.getValue().region();if(s.discovery.regions.get(RegionDiscovery.key(r.x,r.z))!=r){regionCancels.add(entry.getKey());it.remove();}}
-            if(!regionCancels.isEmpty())Protocol.CHANNEL.sendToServer(new Protocol.RegionCancel(s.epoch,List.copyOf(regionCancels)));
+            if(!regionCancels.isEmpty())Protocol.sendToServer(new Protocol.RegionCancel(s.epoch,List.copyOf(regionCancels)));
             if(DebugLog.verbose()&&!regionCancels.isEmpty())DebugLog.log("CLIENT region_cancel count={}",regionCancels.size());
             var cancels=new ArrayList<Protocol.Cancel>();for(var entry:s.pending.entrySet()){var request=entry.getValue();long p=entry.getKey();if(!inRange(s,ChunkPos.getX(p),ChunkPos.getZ(p)))synchronized(request){if(!request.receiving&&!request.applying&&s.pending.remove(p,request))cancels.add(new Protocol.Cancel(ChunkPos.getX(p),ChunkPos.getZ(p),request.id()));}}
             for(int i=0;i<cancels.size();i+=16)send(s,List.of(),cancels.subList(i,Math.min(i+16,cancels.size())));
@@ -279,11 +280,11 @@ public final class RemoteClient {
         requestMore(s);
     }
     public static void requestCacheStats() {
-        if(cacheConnection==null||!Protocol.CHANNEL.isRemotePresent(cacheConnection))return;
+        if(cacheConnection==null||!Protocol.isRemotePresent(cacheConnection))return;
         long now=System.nanoTime();
         if(lastCacheRequest!=0&&now-lastCacheRequest<TimeUnit.SECONDS.toNanos(5))return;
         lastCacheRequest=now;
-        Protocol.CHANNEL.sendToServer(new Protocol.CacheStatsRequest());
+        Protocol.sendToServer(new Protocol.CacheStatsRequest());
     }
     public static void cacheStats(Connection source,Protocol.CacheStats stats) {
         if(source!=cacheConnection)return;
@@ -291,7 +292,7 @@ public final class RemoteClient {
     }
     public static String cacheStatus() {
         if(cacheConnection==null)return "服务器缓存：未连接";
-        if(!Protocol.CHANNEL.isRemotePresent(cacheConnection))return "服务器缓存：未安装兼容扩展";
+        if(!Protocol.isRemotePresent(cacheConnection))return "服务器缓存：未安装兼容扩展";
         return cacheColumns<0?(cacheBytes<0?"服务器缓存：查询中…":String.format(Locale.ROOT,"服务器缓存 %.1f MiB · 列数统计中…",cacheBytes/1048576.0)):String.format(Locale.ROOT,"服务器缓存 %.1f MiB · %,d 列",cacheBytes/1048576.0,cacheColumns);
     }
     public static String receiveSpeed() {
@@ -341,7 +342,7 @@ public final class RemoteClient {
     private static void discoverRegions(Session s){
         long now=System.nanoTime();
         for(var it=s.regionQueries.entrySet().iterator();it.hasNext();){var q=it.next();if(now-q.getValue().sent()>TimeUnit.SECONDS.toNanos(30)){var region=q.getValue().region();region.queried=false;region.query=true;it.remove();}}
-        while(s.regionQueries.size()<DistantConfig.REGION_QUERY_WINDOW.get()){var region=s.discovery.nextQuery();if(region==null)break;long id=++s.regionSequence;s.regionQueries.put(id,new RegionRequest(region,now));Protocol.CHANNEL.sendToServer(new Protocol.RegionQuery(s.epoch,id,region.x,region.z));}
+        while(s.regionQueries.size()<DistantConfig.REGION_QUERY_WINDOW.get()){var region=s.discovery.nextQuery();if(region==null)break;long id=++s.regionSequence;s.regionQueries.put(id,new RegionRequest(region,now));Protocol.sendToServer(new Protocol.RegionQuery(s.epoch,id,region.x,region.z));}
         if(s.directoryTick==s.ticks||s.worker.getQueue().size()>=256)return;
         var tasks=new ArrayList<RegionDiscovery.Region>();
         for(var r:s.discovery.regions.values())if(r.maskPending||r.prepare&&!r.migrate)tasks.add(r);
@@ -425,7 +426,7 @@ public final class RemoteClient {
         if(DebugLog.verbose())for(var w:wants)DebugLog.log("CLIENT want epoch={} generation={} x={} z={} request_id={} version={} level={} desired={}",s.epoch,s.generation,w.x(),w.z(),w.requestId(),w.version(),w.level(),desired(s,ChunkPos.asLong(w.x(),w.z())));
         if(s.epoch==epoch){send(s,wants,cancels);for(var revision:revisions){
             if(DebugLog.verbose())DebugLog.log("CLIENT revision_request epoch={} x={} z={} request_id={}",epoch,revision.x(),revision.z(),revision.requestId());
-            Protocol.CHANNEL.sendToServer(revision);
+            Protocol.sendToServer(revision);
         }}DebugLog.end(CLIENT_INDEX,timing);
     }
     private static void refill(Session s){
@@ -509,7 +510,7 @@ public final class RemoteClient {
         int px=s.input==null?s.x:s.input.x(),pz=s.input==null?s.z:s.input.z();
         int envelope=s.shape==null||s.radius==0?s.radius:Math.min(s.hello.radius(),(int)Math.ceil(Math.hypot(s.shape.centerX()-px,s.shape.centerZ()-pz)+s.radius*(1+.5*s.shape.amount())));
         if(s.radius>0)for(var entry:s.pending.entrySet())if(entry.getValue().receiving){long p=entry.getKey();envelope=Math.min(s.hello.radius(),Math.max(envelope,(int)Math.ceil(Math.sqrt((double)(ChunkPos.getX(p)-px)*(ChunkPos.getX(p)-px)+(double)(ChunkPos.getZ(p)-pz)*(ChunkPos.getZ(p)-pz)))));}
-        Protocol.CHANNEL.sendToServer(new Protocol.Requests(s.epoch,envelope,s.view,DistantConfig.DOWNLOAD_KBPS.get(),s.networkCapacity,wants,cancels,s.shape));
+        Protocol.sendToServer(new Protocol.Requests(s.epoch,envelope,s.view,DistantConfig.DOWNLOAD_KBPS.get(),s.networkCapacity,wants,cancels,s.shape));
     }}
     private static long reserve(Session s,Protocol.Fragment f){return Protocol.reservation(f.totalLength(),f.rawLength(),f.level(),s.hello.maxY()-s.hello.minY());}
     private static void validateColumn(Session s,LodColumn column,int x,int z,long version,int level,long transfer,long requestId){
@@ -554,7 +555,7 @@ public final class RemoteClient {
                     if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} payload_bytes={} raw_bytes={} reservation={} applied={}",s.epoch,f.transfer(),f.x(),f.z(),f.requestId(),f.level(),f.version(),latest,complete.bytes.length,f.rawLength(),complete.reservation,applied);
                     completed(s,f.epoch(),ChunkPos.asLong(f.x(),f.z()),f.requestId(),f.version(),"column");
                 }catch(RuntimeException e){result="failed";if(DebugLog.enabled())DebugLog.log("CLIENT failed epoch={} transfer={} error={}",f.epoch(),f.transfer(),e.toString());failed(s,e);}
-                finally{long paced=System.nanoTime();pace(s,started+lockWait);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();Protocol.CHANNEL.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}}
+                finally{long paced=System.nanoTime();pace(s,started+lockWait);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();Protocol.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}}
             }
         }catch(RuntimeException e){failed(s,e);}
     }
@@ -594,7 +595,7 @@ public final class RemoteClient {
                 if(discarded!=null){
                     if(discarded.totalLength!=f.totalLength()||discarded.offset!=f.offset())throw new IllegalArgumentException("Inconsistent discarded batch fragments");
                     discarded.offset+=f.bytes().length;
-                    if(discarded.offset==discarded.totalLength){s.discardedBatches.remove(f.transfer());Protocol.CHANNEL.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}
+                    if(discarded.offset==discarded.totalLength){s.discardedBatches.remove(f.transfer());Protocol.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}
                     return;
                 }
                 BatchAssembly a=s.batchAssemblies.get(f.transfer());
@@ -602,7 +603,7 @@ public final class RemoteClient {
                     if(f.offset()!=0)return;
                     if(f.members().stream().noneMatch(m->currentRequest(s,ChunkPos.asLong(m.x(),m.z()),m.requestId()))){
                         int offset=f.bytes().length;
-                        if(offset==f.totalLength())Protocol.CHANNEL.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));
+                        if(offset==f.totalLength())Protocol.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));
                         else s.discardedBatches.put(f.transfer(),new DiscardedBatch(f.totalLength(),offset));
                         return;
                     }
@@ -654,12 +655,12 @@ public final class RemoteClient {
                     }
                     result="ok";
                 }catch(RuntimeException e){result="failed";if(DebugLog.enabled())DebugLog.log("CLIENT failed epoch={} transfer={} error={}",f.epoch(),f.transfer(),e.toString());failed(s,e);}
-                finally{long paced=System.nanoTime();pace(s,started+lockWait);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();Protocol.CHANNEL.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}}
+                finally{long paced=System.nanoTime();pace(s,started+lockWait);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();Protocol.sendToServer(new Protocol.Receipt(f.epoch(),f.transfer()));}}
             }
         }catch(RuntimeException e){failed(s,e);}
     }
     public static void abort(Protocol.Abort a){Session s=session;if(s!=null)s.receive(()->{try{abort(s,a);}catch(RuntimeException e){failed(s,e);}});}
-    private static void abort(Session s,Protocol.Abort a){if(s.closed||s.epoch!=a.epoch())return;synchronized(s.assemblies){s.discardedBatches.remove(a.transfer());Assembly removed=s.assemblies.remove(a.transfer());if(removed!=null){s.memory.addAndGet(-removed.reservation);long p=ChunkPos.asLong(removed.header.x(),removed.header.z());if(currentRequest(s,p,removed.header.requestId())){s.pending.remove(p);s.invalid.add(p);}}BatchAssembly batch=s.batchAssemblies.remove(a.transfer());if(batch!=null){s.memory.addAndGet(-batch.reservation);for(var m:batch.header.members()){long p=ChunkPos.asLong(m.x(),m.z());if(currentRequest(s,p,m.requestId())){s.pending.remove(p);s.invalid.add(p);}}}}Protocol.CHANNEL.sendToServer(new Protocol.Receipt(a.epoch(),a.transfer()));}
+    private static void abort(Session s,Protocol.Abort a){if(s.closed||s.epoch!=a.epoch())return;synchronized(s.assemblies){s.discardedBatches.remove(a.transfer());Assembly removed=s.assemblies.remove(a.transfer());if(removed!=null){s.memory.addAndGet(-removed.reservation);long p=ChunkPos.asLong(removed.header.x(),removed.header.z());if(currentRequest(s,p,removed.header.requestId())){s.pending.remove(p);s.invalid.add(p);}}BatchAssembly batch=s.batchAssemblies.remove(a.transfer());if(batch!=null){s.memory.addAndGet(-batch.reservation);for(var m:batch.header.members()){long p=ChunkPos.asLong(m.x(),m.z());if(currentRequest(s,p,m.requestId())){s.pending.remove(p);s.invalid.add(p);}}}}Protocol.sendToServer(new Protocol.Receipt(a.epoch(),a.transfer()));}
     public static void dirty(Protocol.Dirty d) {
         var hello=greeting;if(hello==null||!hello.dimension().equals(d.dimension())){
             if(DebugLog.verbose())DebugLog.log("CLIENT revision_discard dimension={} x={} z={} version={} reason=inactive_dimension",d.dimension(),d.x(),d.z(),d.version());
@@ -794,7 +795,7 @@ public final class RemoteClient {
         }
         s.paceAt=System.nanoTime();
     }
-    private static void failed(Session s,RuntimeException e){failure=e.toString();LOG.error("Voxy Distant receive failed: world={} dimension={} epoch={} pending={} reserved_bytes={} worker_queue={} request_state={}",s.hello.world(),s.hello.dimension(),s.epoch,s.pending.size(),s.memory.get(),s.worker.getQueue().size(),s.requestState,e);Minecraft.getInstance().execute(()->{if(session==s){Protocol.CHANNEL.sendToServer(new Protocol.Requests(s.epoch,0,s.view,DistantConfig.DOWNLOAD_KBPS.get(),s.networkCapacity,List.of()));close();greeting=null;}});}
+    private static void failed(Session s,RuntimeException e){failure=e.toString();LOG.error("Voxy Distant receive failed: world={} dimension={} epoch={} pending={} reserved_bytes={} worker_queue={} request_state={}",s.hello.world(),s.hello.dimension(),s.epoch,s.pending.size(),s.memory.get(),s.worker.getQueue().size(),s.requestState,e);Minecraft.getInstance().execute(()->{if(session==s){Protocol.sendToServer(new Protocol.Requests(s.epoch,0,s.view,DistantConfig.DOWNLOAD_KBPS.get(),s.networkCapacity,List.of()));close();greeting=null;}});}
     public static String status(){
         if(maintenancePaused)return "服务端正在导入远景";
         Session s=session;

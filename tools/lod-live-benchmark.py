@@ -142,7 +142,7 @@ bands.update({f'l{i}': [f'256:{i}'] for i in range(5)})
 def launch(kind, directory, output):
     spec = json.loads((base / f'{kind}-launch.json').read_text())
     folders = spec['mod_classes'].split(';distant_smoke')[0]
-    folders += f';distant_smoke%%{root / "build/classes/java/smoke"};distant_smoke%%{root / "build/resources/smoke"}'
+    folders += f';distant_smoke%%{root / "versions/1.20.1-forge/build/classes/java/smoke"};distant_smoke%%{root / "versions/1.20.1-forge/build/resources/smoke"}'
     args = [a for a in spec['args'] if not a.startswith(('-Dfml.modFolders=', '-Xmx', '-Xms'))]
     args[1:1] = ['-Xmx6G', '-Xms1G', '-Dfile.encoding=UTF-8', '-Dfml.modFolders=' + folders,
                  '-DvoxyDistant.lodBenchmark=true', '-DvoxyDistant.benchmarkOutput=' + str(output)]
@@ -673,9 +673,9 @@ meshDetails = {str(options.verbose).lower()}
             'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
             'working_tree': subprocess.check_output(['git', 'status', '--short'], cwd=root, text=True)}), encoding='utf-8')
         (run / 'source.patch').write_bytes(subprocess.check_output(['git', 'diff', 'HEAD', '--binary'], cwd=root))
-        artifacts = [*sorted((root / 'build/libs').glob('*.jar')),
-                     *sorted((root / 'build/classes/java/main').rglob('*.class')),
-                     *sorted((root / 'build/classes/java/smoke').rglob('*.class'))]
+        artifacts = [*sorted((root / 'versions/1.20.1-forge/build/libs').glob('*.jar')),
+                     *sorted((root / 'versions/1.20.1-forge/build/classes/java/main').rglob('*.class')),
+                     *sorted((root / 'versions/1.20.1-forge/build/classes/java/smoke').rglob('*.class'))]
         (run / 'build-hashes.json').write_text(json.dumps({str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in artifacts}, indent=2))
         if options.acceptance:
             (run / 'excluded.json').write_text(json.dumps({'reason': 'Functional acceptance / diagnostics; not a performance benchmark'}))

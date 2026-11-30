@@ -56,7 +56,7 @@ final class RegionNbtImporter {
     /** Track-only callers also inspect saved BE appearance flags; normal terrain reads still skip them. */
     static CompoundTag readNbt(DataInput input, long budget, boolean trackEntities) throws IOException {
         if (input.readUnsignedByte() != Tag.TAG_COMPOUND) throw new IOException("Chunk NBT root must be a compound");
-        var accounter = new NbtAccounter(budget);
+        var accounter = NbtAccounter.create(budget);
         accounter.accountBytes(53); // Root type, object and compound allocation, as in NbtIo/CompoundTag.
         accounter.readUTF(input.readUTF());
         var chunk = new CompoundTag();
@@ -68,9 +68,9 @@ final class RegionNbtImporter {
                 accounter.accountBytes(1);
                 accounter.readUTF(name);
                 accounter.accountBytes(68L + 2L * name.length());
-                chunk.put(name, TagTypes.getType(type).load(input, 1, accounter));
+                chunk.put(name, TagTypes.getType(type).load(input, accounter));
             } else {
-                TagTypes.getType(type).skip(input);
+                TagTypes.getType(type).skip(input, accounter);
             }
         }
         accounter.accountBytes(1);

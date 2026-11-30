@@ -61,7 +61,7 @@ public final class TrackSources {
         if (block.getLevel() == null || block.getLevel().isClientSide || server == null) return;
         var chunk = new TrackData.ChunkKey(block.getLevel().dimension().location(), block.getBlockPos().getX() >> 4, block.getBlockPos().getZ() >> 4);
         if (dev.voxydistant.server.objects.StraightTrackSources.tracked(chunk)) {
-            var saved = block.saveWithoutMetadata(); var appearance = new net.minecraft.nbt.CompoundTag();
+            var saved = block.saveWithoutMetadata(block.getLevel().registryAccess()); var appearance = new net.minecraft.nbt.CompoundTag();
             for (var name : List.of("Smoothing", "Casing", "Alternate")) if (saved.contains(name)) appearance.put(name, saved.get(name).copy());
             var previous = blockAppearances.computeIfAbsent(chunk, ignored -> new HashMap<>()).put(block.getBlockPos().asLong(), appearance);
             if (!appearance.equals(previous)) dev.voxydistant.server.objects.StraightTrackSources.invalidate(chunk);

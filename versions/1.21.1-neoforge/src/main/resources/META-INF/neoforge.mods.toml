@@ -1,0 +1,36 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+issueTrackerURL="https://github.com/KNaiFen/voxy-distant/issues"
+[[mods]]
+modId="${modId}"
+version="${version}"
+displayName="Voxy Distant"
+displayURL="https://github.com/KNaiFen/voxy-distant"
+description='''Distant generation, server LOD streaming and progressive Voxy rendering. Java 21.'''
+[[mixins]]
+config="voxy_distant.mixins.json"
+[[dependencies.${modId}]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.228,)"
+ordering="NONE"
+side="BOTH"
+[[dependencies.${modId}]]
+modId="minecraft"
+type="required"
+versionRange="[${minecraft}]"
+ordering="NONE"
+side="BOTH"
+[[dependencies.${modId}]]
+modId="voxy"
+type="required"
+versionRange="[0.1.32,)"
+ordering="AFTER"
+side="CLIENT"
+[[dependencies.${modId}]]
+modId="create"
+type="optional"
+versionRange="[6.0.10,)"
+ordering="AFTER"
+side="BOTH"

@@ -23,15 +23,15 @@ def pick_existing(explicit,candidates,label):
     raise FileNotFoundError(f'Missing {label}; checked: {", ".join(str(c) for c in candidates)}')
 packages=[
     pick_existing(a.noxy_jar,[workspace/f'noxy/versions/1.20.1-forge/build/libs/noxy-{noxy_ver}+1.20.1-legacyforge-windows.jar',workspace/'.dist/noxy/water-lod-20261023/noxy-0.1.31+1.20.1-legacyforge-windows.jar'],'noxy install jar'),
-    pick_existing(a.vd_jar,[root/f'build/libs/voxy-distant-{vd_ver}-windows.jar',workspace/f'.dist/voxy-distant/voxy-distant-{vd_ver}-windows.jar',workspace/'.dist/noxy/water-lod-20261023/voxy-distant-0.2.63-forge-1.20.1-windows.jar'],'voxy-distant install jar'),
-    pick_existing(a.smoke_jar,[root/f'build/render-acceptance/distant-smoke-render-acceptance-{vd_ver}-test-only.jar',root/f'build/libs/distant-smoke-render-acceptance-{vd_ver}-test-only.jar',*sorted((root/'build/render-acceptance').glob('distant-smoke-render-acceptance-*-test-only.jar'),reverse=True),*sorted((root/'build/libs').glob('distant-smoke-render-acceptance-*-test-only.jar'),reverse=True)],'render-acceptance smoke jar (build with -I tools/render-acceptance.gradle reobfRenderAcceptanceSmokeJar)'),
+    pick_existing(a.vd_jar,[root/f'versions/1.20.1-forge/build/libs/voxy-distant-{vd_ver}-windows.jar',workspace/f'.dist/voxy-distant/voxy-distant-{vd_ver}-windows.jar',workspace/'.dist/noxy/water-lod-20261023/voxy-distant-0.2.63-forge-1.20.1-windows.jar'],'voxy-distant install jar'),
+    pick_existing(a.smoke_jar,[root/f'versions/1.20.1-forge/build/render-acceptance/distant-smoke-render-acceptance-{vd_ver}-test-only.jar',root/f'versions/1.20.1-forge/build/libs/distant-smoke-render-acceptance-{vd_ver}-test-only.jar',*sorted((root/'versions/1.20.1-forge/build/render-acceptance').glob('distant-smoke-render-acceptance-*-test-only.jar'),reverse=True),*sorted((root/'build/libs').glob('distant-smoke-render-acceptance-*-test-only.jar'),reverse=True)],'render-acceptance smoke jar (build with -I tools/render-acceptance.gradle reobfRenderAcceptanceSmokeJar)'),
 ]
 photon=pick_existing(a.photon,[workspace/'.dist/noxy/rendering-20261022/Photon-Noxy-Rendering-20261022.zip'],'Photon shader pack')
-install_launch=pick_existing(a.install_launch,[root/'build/render-acceptance/install-launch.json',root/'build/client-launch.json'],'client launch spec')
-smoke_launch=pick_existing(None,[root/'build/smoke-launch.json'],'server smoke launch spec')
+install_launch=pick_existing(a.install_launch,[root/'build/render-acceptance/install-launch.json',root/'versions/1.20.1-forge/build/client-launch.json'],'client launch spec')
+smoke_launch=pick_existing(None,[root/'versions/1.20.1-forge/build/smoke-launch.json'],'server smoke launch spec')
 spec=json.loads(smoke_launch.read_text(encoding='utf8'))
 cp_candidates=[]
-for launch_spec in [spec,json.loads((root/'build/client-launch.json').read_text(encoding='utf8'))] if (root/'build/client-launch.json').is_file() else [spec]:
+for launch_spec in [spec,json.loads((root/'versions/1.20.1-forge/build/client-launch.json').read_text(encoding='utf8'))] if (root/'versions/1.20.1-forge/build/client-launch.json').is_file() else [spec]:
     argv=launch_spec.get('args') or launch_spec.get('argv') or []
     if '-cp' in argv:cp_candidates.extend(argv[argv.index('-cp')+1].split(os.pathsep))
 dep_prefixes=['create-','flywheel-','ponder-','registrate-','createthreadedtrains-','embeddium-']
@@ -90,7 +90,7 @@ try:
     for flag,value in [('--width','1920'),('--height','1080'),('--username','LodBench'),('--gameDir',str(client))]:
         if flag in client_args:client_args[client_args.index(flag)+1]=value
         else:client_args+=[flag,value]
-    folders=spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(root/'build/classes/java/smoke')+';distant_smoke%%'+str(root/'build/resources/smoke')
+    folders=spec['mod_classes'].split(';distant_smoke')[0]+';distant_smoke%%'+str(root/'versions/1.20.1-forge/build/classes/java/smoke')+';distant_smoke%%'+str(root/'versions/1.20.1-forge/build/resources/smoke')
     server_args=[v for v in spec['args'] if not v.startswith(('-Dfml.modFolders=','-Xmx','-Xms'))];server_args[1:1]=['-Xmx4G','-DvoxyDistant.lodBenchmark=true','-DvoxyDistant.benchmarkOutput='+str(out/'server'),'-Dfml.modFolders='+folders]
     cp_at=server_args.index('-cp')+1;present=server_args[cp_at].split(';');server_args[cp_at]+=';'+';'.join(f for f in server_dependencies if f not in present)
     server_args+=['--port','25680','--nogui']

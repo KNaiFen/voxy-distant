@@ -56,7 +56,7 @@ public final class VoxyBridge {
             public boolean isStorageReady(){
                 var mc=net.minecraft.client.Minecraft.getInstance();
                 return mc.getSingleplayerServer()!=null||RemoteLodHooks.worldId!=null
-                        ||!dev.voxydistant.network.Protocol.CHANNEL.isRemotePresent(((dev.voxydistant.compat.mixin.GameModeAccessor)mc.gameMode).distant$connection().getConnection());
+                        ||!dev.voxydistant.network.Protocol.isRemotePresent(((dev.voxydistant.compat.mixin.GameModeAccessor)mc.gameMode).distant$connection().getConnection());
             }
             public void worldCreated(WorldEngine world,WorldIdentifier id){attach(world,id);}
             public void beforeShutdown(){dev.voxydistant.client.CacheIndexRebuild.shutdown();dev.voxydistant.client.RemoteClient.shutdown();dev.voxydistant.generation.GenerationController.beforeVoxyShutdown();}

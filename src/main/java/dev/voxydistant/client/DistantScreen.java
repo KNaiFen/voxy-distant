@@ -1,5 +1,10 @@
 package dev.voxydistant.client;
 
+//? if >=1.21.1 {
+import net.neoforged.neoforge.common.ModConfigSpec;
+//?} else {
+/*import net.minecraftforge.common.ForgeConfigSpec;
+*///?}
 import dev.voxydistant.config.DistantConfig;
 import dev.voxydistant.generation.GenerationController;
 import net.minecraft.client.Minecraft;
@@ -9,9 +14,6 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-import net.minecraftforge.client.event.ScreenEvent;
-import net.minecraftforge.common.ForgeConfigSpec;
-import net.minecraftforge.common.MinecraftForge;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,8 +21,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /** A local draft shared by the category pages; server settings have their own draft and permission flow. */
-public final class DistantScreen extends Screen {
-    private record Setting(String label, String hint, ForgeConfigSpec.ConfigValue<?> value) {}
+public final class DistantScreen extends SettingsScreen {
+    private record Setting(String label, String hint, ModConfigSpec.ConfigValue<?> value) {}
 
     private static final List<Setting> LOCAL = List.of(
             new Setting("本地生成", "在原版视距外生成真实区块供 Voxy 显示。", DistantConfig.ENABLED),
@@ -68,7 +70,7 @@ public final class DistantScreen extends Screen {
     private static final List<List<Setting>> PAGES = List.of(LOCAL, RECEIVE, MOVEMENT, DEBUG, OBJECTS, TRACKS);
     private static final String[] TITLES = {"本地生成", "服务端接收", "移动预测", "诊断日志", "LOD 玩家与载具", "LOD 轨道"};
     private final Screen parent;
-    private final Map<ForgeConfigSpec.ConfigValue<?>, String> draft = new LinkedHashMap<>();
+    private final Map<ModConfigSpec.ConfigValue<?>, String> draft = new LinkedHashMap<>();
     private int page = -1;
     private int scroll;
     private String error = "";
@@ -102,7 +104,7 @@ public final class DistantScreen extends Screen {
             for (int row = 0; row < visibleRows() && scroll + row < settings.size(); row++) {
                 var setting = settings.get(scroll + row);
                 int x = left + labelWidth + 8, y = 48 + row * 29, controlWidth = span - labelWidth - 8;
-                if (setting.value() instanceof ForgeConfigSpec.BooleanValue || setting.value() == DistantConfig.PRESET
+                if (setting.value() instanceof ModConfigSpec.BooleanValue || setting.value() == DistantConfig.PRESET
                         || setting.value() == DistantConfig.CONFIG_LANGUAGE) {
                     var button = Button.builder(valueText(setting.value()), pressed -> {
                         cycle(setting.value()); pressed.setMessage(valueText(setting.value()));
@@ -127,15 +129,15 @@ public final class DistantScreen extends Screen {
                 .bounds(left + 2 * (buttonWidth + 8), height - 28, buttonWidth, 20).build());
     }
 
-    private Component valueText(ForgeConfigSpec.ConfigValue<?> value) {
+    private Component valueText(ModConfigSpec.ConfigValue<?> value) {
         String text = draft.get(value);
-        if (value instanceof ForgeConfigSpec.BooleanValue) text = Boolean.parseBoolean(text) ? "开启" : "关闭";
+        if (value instanceof ModConfigSpec.BooleanValue) text = Boolean.parseBoolean(text) ? "开启" : "关闭";
         return Component.literal(text);
     }
 
-    private void cycle(ForgeConfigSpec.ConfigValue<?> value) {
+    private void cycle(ModConfigSpec.ConfigValue<?> value) {
         String current = draft.get(value);
-        if (value instanceof ForgeConfigSpec.BooleanValue) draft.put(value, Boolean.toString(!Boolean.parseBoolean(current)));
+        if (value instanceof ModConfigSpec.BooleanValue) draft.put(value, Boolean.toString(!Boolean.parseBoolean(current)));
         else if (value == DistantConfig.PRESET) {
             var choices = DistantConfig.Preset.values();
             draft.put(value, choices[(DistantConfig.Preset.valueOf(current).ordinal() + 1) % choices.length].name());
@@ -146,18 +148,18 @@ public final class DistantScreen extends Screen {
     }
 
     private void save() {
-        var parsed = new LinkedHashMap<ForgeConfigSpec.ConfigValue<?>, Object>();
+        var parsed = new LinkedHashMap<ModConfigSpec.ConfigValue<?>, Object>();
         for (var settings : PAGES) for (var setting : settings) {
             var value = setting.value(); String input = draft.get(value);
             Object result;
             try {
-                if (value instanceof ForgeConfigSpec.IntValue) result = Integer.parseInt(input.trim());
-                else if (value instanceof ForgeConfigSpec.DoubleValue) result = Double.parseDouble(input.trim());
+                if (value instanceof ModConfigSpec.IntValue) result = Integer.parseInt(input.trim());
+                else if (value instanceof ModConfigSpec.DoubleValue) result = Double.parseDouble(input.trim());
                 else if (value == DistantConfig.PRESET) result = DistantConfig.Preset.valueOf(input);
-                else if (value instanceof ForgeConfigSpec.BooleanValue) result = Boolean.parseBoolean(input);
+                else if (value instanceof ModConfigSpec.BooleanValue) result = Boolean.parseBoolean(input);
                 else result = input;
             } catch (IllegalArgumentException ex) { error = setting.label() + "：请输入有效数值"; return; }
-            var spec = DistantConfig.SPEC.getSpec().<ForgeConfigSpec.ValueSpec>get(value.getPath());
+            var spec = DistantConfig.SPEC.getSpec().<ModConfigSpec.ValueSpec>get(value.getPath());
             if (!spec.test(result)) { error = setting.label() + "：有效范围 " + spec.getRange(); return; }
             parsed.put(value, result);
         }
@@ -170,26 +172,24 @@ public final class DistantScreen extends Screen {
         onClose();
     }
 
-    @Override public boolean mouseScrolled(double x, double y, double delta) {
+    //? if >=1.21.1 {
+    @Override public boolean mouseScrolled(double x, double y, double horizontal, double delta) {
+    //?} else {
+    /*@Override public boolean mouseScrolled(double x, double y, double delta) {
+    *///?}
         if (page >= 0 && y >= 45 && y < height - 58) {
             int next = Math.max(0, Math.min(PAGES.get(page).size() - visibleRows(), scroll - (int) Math.signum(delta)));
             if (next != scroll) { scroll = next; rebuild(); return true; }
         }
-        return super.mouseScrolled(x, y, delta);
-    }
-
-    static void renderSettingsBackground(Screen screen, GuiGraphics graphics) {
-        if (Minecraft.getInstance().level == null) {
-            screen.renderBackground(graphics);
-            return;
-        }
-        // Reduce the vanilla gradient's opacity by 64/255 (about 25 percentage points).
-        graphics.fillGradient(0, 0, screen.width, screen.height, 0x80101010, 0x90101010);
-        MinecraftForge.EVENT_BUS.post(new ScreenEvent.BackgroundRendered(screen, graphics));
+        //? if >=1.21.1 {
+        return super.mouseScrolled(x, y, horizontal, delta);
+        //?} else {
+        /*return super.mouseScrolled(x, y, delta);
+        *///?}
     }
 
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        renderSettingsBackground(this, graphics);
+        renderSettingsBackground(graphics, mouseX, mouseY, partialTick);
         int span = contentWidth(), left = (width - span) / 2;
         graphics.drawCenteredString(font, page < 0 ? title : Component.literal("Voxy Distant · " + TITLES[page]), width / 2, 12, 0xFFFFFF);
         if (page >= 0) {

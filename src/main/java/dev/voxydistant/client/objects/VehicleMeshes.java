@@ -34,7 +34,7 @@ final class VehicleMeshes implements AutoCloseable {
         ResourceLocation texture;
         if (kind == VehicleKind.MINECART) {
             model = new MinecartModel<>(models.bakeLayer(ModelLayers.MINECART));
-            texture = new ResourceLocation("minecraft", "textures/entity/minecart.png");
+            texture = ResourceLocation.fromNamespaceAndPath("minecraft", "textures/entity/minecart.png");
         } else {
             var wood = WOODS[variant];
             boolean chest = kind == VehicleKind.CHEST_BOAT;
@@ -46,11 +46,15 @@ final class VehicleMeshes implements AutoCloseable {
             left.xRot = right.xRot = paddleX; left.yRot = paddleY; right.yRot = (float)Math.PI - paddleY;
             model = wood == Boat.Type.BAMBOO ? (chest ? new ChestRaftModel(root) : new RaftModel(root))
                     : (chest ? new ChestBoatModel(root) : new BoatModel(root));
-            texture = new ResourceLocation("minecraft", "textures/entity/" + (chest ? "chest_boat/" : "boat/") + wood.getName() + ".png");
+            texture = ResourceLocation.fromNamespaceAndPath("minecraft", "textures/entity/" + (chest ? "chest_boat/" : "boat/") + wood.getName() + ".png");
         }
         var capture = new Capture();
         // BoatModel.parts excludes waterPatch; it is a water mask, not opaque vehicle geometry.
-        model.renderToBuffer(new PoseStack(), capture, 0xF000F0, OverlayTexture.NO_OVERLAY, 1, 1, 1, 1);
+        //? if >=1.21.1 {
+        model.renderToBuffer(new PoseStack(), capture, 0xF000F0, OverlayTexture.NO_OVERLAY);
+        //?} else {
+        /*model.renderToBuffer(new PoseStack(), capture, 0xF000F0, OverlayTexture.NO_OVERLAY, 1, 1, 1, 1);
+        *///?}
         var vertices = MemoryUtil.memAllocFloat(capture.triangles.size());
         try {
             vertices.put(capture.triangles.elements(), 0, capture.triangles.size()).flip();
@@ -64,14 +68,21 @@ final class VehicleMeshes implements AutoCloseable {
         final FloatArrayList triangles = new FloatArrayList();
         final float[] quad = new float[32];
         int vertex;
-        public VertexConsumer vertex(double x, double y, double z) { int i = this.vertex * 8; this.quad[i] = (float)x; this.quad[i+1] = (float)y; this.quad[i+2] = (float)z; return this; }
-        public VertexConsumer normal(float x, float y, float z) { int i = this.vertex * 8; this.quad[i+3] = x; this.quad[i+4] = y; this.quad[i+5] = z; return this; }
-        public VertexConsumer uv(float u, float v) { int i = this.vertex * 8; this.quad[i+6] = u; this.quad[i+7] = v; return this; }
-        public VertexConsumer color(int r, int g, int b, int a) { return this; }
-        public VertexConsumer overlayCoords(int u, int v) { return this; }
-        public VertexConsumer uv2(int u, int v) { return this; }
-        public void defaultColor(int r, int g, int b, int a) {}
+        public VertexConsumer addVertex(float x, float y, float z) { int i = this.vertex * 8; this.quad[i] = (float)x; this.quad[i+1] = (float)y; this.quad[i+2] = (float)z; return this; }
+        public VertexConsumer setNormal(float x, float y, float z) {
+            int i = this.vertex * 8; this.quad[i+3] = x; this.quad[i+4] = y; this.quad[i+5] = z;
+            //? if >=1.21.1
+            endVertex(); // ModelPart's packed vertex call writes the normal last.
+            return this;
+        }
+        public VertexConsumer setUv(float u, float v) { int i = this.vertex * 8; this.quad[i+6] = u; this.quad[i+7] = v; return this; }
+        public VertexConsumer setColor(int r, int g, int b, int a) { return this; }
+        public VertexConsumer setUv1(int u, int v) { return this; }
+        public VertexConsumer setUv2(int u, int v) { return this; }
+        //? if 1.20.1 {
+        /*public void defaultColor(int r, int g, int b, int a) {}
         public void unsetDefaultColor() {}
+        *///?}
         public void endVertex() {
             if (++this.vertex != 4) return;
             for (int i : TRIANGLE) this.triangles.addElements(this.triangles.size(), this.quad, i * 8, 8);

@@ -11,11 +11,21 @@ import org.spongepowered.asm.mixin.*;
 import org.spongepowered.asm.mixin.injection.*;
 import org.spongepowered.asm.mixin.injection.callback.*;
 
-@Mixin(ServerGamePacketListenerImpl.class)
+//? if >=1.21.1 {
+@Mixin(net.minecraft.server.network.ServerCommonPacketListenerImpl.class)
+//?} else {
+/*@Mixin(ServerGamePacketListenerImpl.class)
+*///?}
 public abstract class VanillaSendMixin {
-    @Shadow public ServerPlayer player;
+    //? if 1.20.1 {
+    /*@Shadow public ServerPlayer player;
+    *///?}
     @Inject(method="send(Lnet/minecraft/network/protocol/Packet;)V",at=@At("HEAD"))
     private void distant$stamp(Packet<?> packet,CallbackInfo ci){
+        //? if >=1.21.1 {
+        if (!((Object)this instanceof ServerGamePacketListenerImpl game)) return;
+        ServerPlayer player = game.player;
+        //?}
         if(packet instanceof ClientboundLevelChunkWithLightPacket p)RemoteServer.vanillaSent(player,p.getX(),p.getZ());
         else if(packet instanceof ClientboundBlockUpdatePacket p)RemoteServer.vanillaSent(player,p.getPos().getX()>>4,p.getPos().getZ()>>4);
         else if(packet instanceof ClientboundSectionBlocksUpdatePacket p){

@@ -13,7 +13,8 @@ public abstract class ConnectionReadMixin implements dev.voxydistant.network.Con
     @Shadow private Channel channel;
     @Override public Channel distant$channel(){return channel;}
 
-    // Netty's off-thread clearReadPending can otherwise run after Forge re-enables reads,
+    //? if 1.20.1 {
+    /*// Netty's off-thread clearReadPending can otherwise run after Forge re-enables reads,
     // leaving autoRead=true with OP_READ removed until the login times out.
     @Redirect(method="sendPacket",at=@At(value="INVOKE",target="Lio/netty/channel/ChannelConfig;setAutoRead(Z)Lio/netty/channel/ChannelConfig;",remap=false))
     private ChannelConfig distant$orderReadChange(ChannelConfig config,boolean enabled){
@@ -21,4 +22,5 @@ public abstract class ConnectionReadMixin implements dev.voxydistant.network.Con
         else channel.eventLoop().execute(()->config.setAutoRead(enabled));
         return config;
     }
+    *///?}
 }

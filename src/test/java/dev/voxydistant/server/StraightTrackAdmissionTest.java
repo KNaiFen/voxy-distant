@@ -57,7 +57,7 @@ public class StraightTrackAdmissionTest {
     }
     private static List<TrackData.ChunkKey> keys(int count) {
         var keys = new ArrayList<TrackData.ChunkKey>();
-        for (int i = 0; i < count; i++) keys.add(new TrackData.ChunkKey(new ResourceLocation("minecraft", "overworld"), i, 0));
+        for (int i = 0; i < count; i++) keys.add(new TrackData.ChunkKey(ResourceLocation.fromNamespaceAndPath("minecraft", "overworld"), i, 0));
         return keys;
     }
 

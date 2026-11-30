@@ -19,12 +19,6 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.storage.RegionFile;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.storage.LevelResource;
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.event.TickEvent;
-import net.minecraftforge.event.RegisterCommandsEvent;
-import net.minecraftforge.event.entity.player.PlayerEvent;
-import net.minecraftforge.event.level.ChunkEvent;
-import net.minecraftforge.event.server.*;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.CommandSourceStack;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
@@ -265,13 +259,6 @@ public final class RemoteServer {
         int deficit;
         Session(ServerPlayer player) { this.player=player; this.dimension=player.level().dimension(); }
     }
-    public static void register() {
-        var bus=MinecraftForge.EVENT_BUS;
-        bus.addListener(RemoteServer::start); bus.addListener(RemoteServer::tickEvent); bus.addListener(RemoteServer::stop);
-        bus.addListener(RemoteServer::join); bus.addListener(RemoteServer::leave); bus.addListener(RemoteServer::dimension);
-        bus.addListener(RemoteServer::respawn);
-        bus.addListener(RemoteServer::chunkLoaded); bus.addListener(RemoteServer::commands);
-    }
     private RemoteServer(MinecraftServer server) {
         this.server=server; int threads=DistantConfig.serverLimits().threads();
         workers=new ThreadPoolExecutor(threads,threads,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(4096),r -> {
@@ -292,10 +279,10 @@ public final class RemoteServer {
             catch (RuntimeException e) { complete(() -> fail(e)); }
         });
     }
-    private static void start(ServerStartedEvent e) {
+    public static void start(MinecraftServer server) {
         DistantConfig.validate();
-        validateSendMemory(e.getServer(),DistantConfig.PLAYER_SEND_MIB.get(),DistantConfig.TOTAL_SEND_MIB.get());
-        instance=new RemoteServer(e.getServer());
+        validateSendMemory(server,DistantConfig.PLAYER_SEND_MIB.get(),DistantConfig.TOTAL_SEND_MIB.get());
+        instance=new RemoteServer(server);
     }
     private static void validateSendMemory(MinecraftServer server,int playerMiB,int totalMiB) {
         for(ServerLevel level:server.getAllLevels()) {
@@ -304,24 +291,17 @@ public final class RemoteServer {
                 throw new IllegalArgumentException("维度 "+level.dimension().location()+" 的缓存读取至少需要每人和全服发送内存各 "+required+" MiB");
         }
     }
-    private static void tickEvent(TickEvent.ServerTickEvent e) { if (e.phase==TickEvent.Phase.END && instance!=null) instance.tick(); }
-    private static void join(PlayerEvent.PlayerLoggedInEvent e) { if (instance!=null && e.getEntity() instanceof ServerPlayer p) instance.addPlayer(p); }
-    private static void leave(PlayerEvent.PlayerLoggedOutEvent e) { if (instance!=null) instance.removePlayer(e.getEntity().getUUID()); }
-    private static void dimension(PlayerEvent.PlayerChangedDimensionEvent e) {
-        if (instance!=null && e.getEntity() instanceof ServerPlayer p) instance.addPlayer(p);
-    }
-    private static void respawn(PlayerEvent.PlayerRespawnEvent e) {
-        if (instance!=null && e.getEntity() instanceof ServerPlayer p) instance.addPlayer(p);
-    }
-    private static void chunkLoaded(ChunkEvent.Load e) {
-        if (instance!=null && e.getLevel() instanceof ServerLevel l && e.getChunk() instanceof LevelChunk c) {
+    public static void serverTick() { if (instance!=null) instance.tick(); }
+    public static void playerJoined(ServerPlayer player) { if (instance!=null) instance.addPlayer(player); }
+    public static void playerLeft(UUID player) { if (instance!=null) instance.removePlayer(player); }
+    public static void chunkLoaded(net.minecraft.world.level.LevelAccessor level, net.minecraft.world.level.chunk.ChunkAccess chunk) {
+        if (instance!=null && level instanceof ServerLevel l && chunk instanceof LevelChunk c) {
             instance.missingChecks.add(new Key(l.dimension(),c.getPos().x,c.getPos().z));
             dev.voxydistant.server.objects.StraightTrackSources.invalidate(new dev.voxydistant.objects.create.TrackData.ChunkKey(l.dimension().location(), c.getPos().x, c.getPos().z));
         }
     }
     private void addPlayer(ServerPlayer p) {
-        var channels=net.minecraftforge.network.NetworkHooks.getConnectionData(p.connection.connection);
-        if(channels==null||!channels.getChannels().containsKey(Protocol.CHANNEL_ID))return;
+        if(!Protocol.hasClientChannel(p))return;
         // Integrated owner's existing direct ingestion remains full precision, with no loopback transport.
         if (!server.isDedicatedServer() && server.isSingleplayerOwner(p.getGameProfile())) return;
         var previous=players.get(p.getUUID());
@@ -387,7 +367,7 @@ public final class RemoteServer {
     }
     private static boolean tryObjectSend(ServerPlayer player, int bytes, int bandwidthKiB, ObjectSendArbiter.Lane lane, boolean permitted) {
         var self = instance;
-        if (self == null || self.stopping || !player.connection.connection.channel().isWritable()) return false;
+        if (self == null || self.stopping || !player.connection.getConnection().channel().isWritable()) return false;
         long now = System.nanoTime();
         double total = DistantConfig.TOTAL_MBPS.get() * 1_000_000 / 8;
         self.totalBudget.update(now, total);
@@ -431,7 +411,7 @@ public final class RemoteServer {
         if(DebugLog.enabled()&&(newEpoch||DebugLog.verbose()))DebugLog.log("SERVER request player={} epoch={} radius={} view={} wants={} advertised_credit={} effective_credit={} bandwidth_kib={}",player.getUUID(),s.epoch,s.radius,s.view,r.wants().size(),r.capacity(),s.capacity,s.bandwidth);
         // A client may enable reception after vanilla chunks arrived, or rebuild its world on Hello.
         // Replay their revisions so it can ingest the already loaded chunks into the new LOD world.
-        if(newEpoch)for(var entry:s.vanilla.entrySet())if(ChunkMap.isChunkInRange(ChunkPos.getX(entry.getKey()),ChunkPos.getZ(entry.getKey()),player.chunkPosition().x,player.chunkPosition().z,s.view))Protocol.send(player,new Protocol.Dirty(s.dimension.location().toString(),ChunkPos.getX(entry.getKey()),ChunkPos.getZ(entry.getKey()),entry.getValue(),true));
+        if(newEpoch)for(var entry:s.vanilla.entrySet())if(PriorityState.inVanillaRange(ChunkPos.getX(entry.getKey()),ChunkPos.getZ(entry.getKey()),player.chunkPosition().x,player.chunkPosition().z,s.view))Protocol.send(player,new Protocol.Dirty(s.dimension.location().toString(),ChunkPos.getX(entry.getKey()),ChunkPos.getZ(entry.getKey()),entry.getValue(),true));
         int pending=-1;
         for (var want:r.wants()) {
             ColumnCodec.bounded(want.level(),0,5);
@@ -444,7 +424,7 @@ public final class RemoteServer {
             if(want.requestId()!=0&&want.requestId()<=s.latestRequestId)continue;
             s.latestRequestId=Math.max(s.latestRequestId,want.requestId());
             if(!DistantConfig.SERVER_ENABLED.get()){s.blocked("disabled");reply(s,want,1,"disabled");continue;}
-            if(s.vanilla.containsKey(ChunkPos.asLong(want.x(),want.z()))&&ChunkMap.isChunkInRange(want.x(),want.z(),player.chunkPosition().x,player.chunkPosition().z,s.view)){reply(s,want,2,"vanilla");continue;}
+            if(s.vanilla.containsKey(ChunkPos.asLong(want.x(),want.z()))&&PriorityState.inVanillaRange(want.x(),want.z(),player.chunkPosition().x,player.chunkPosition().z,s.view)){reply(s,want,2,"vanilla");continue;}
             if(pending<0){pending=0;for(Work active:work.values())if(active.backgroundKind==0||!active.demands.isEmpty())pending++;
                 for(Session other:players.values())pending+=other.pending.size();}
             boolean queued=s.pending.containsKey(pos);
@@ -537,13 +517,13 @@ public final class RemoteServer {
             if(importStorageFailed&&exclusiveImport())processImport(maintenance);
             return;
         }
-        if(ticks%40==0)for(Session s:players.values())s.vanilla.keySet().removeIf(p->!ChunkMap.isChunkInRange(ChunkPos.getX(p),ChunkPos.getZ(p),s.player.chunkPosition().x,s.player.chunkPosition().z,server.getPlayerList().getViewDistance()));
+        if(ticks%40==0)for(Session s:players.values())s.vanilla.keySet().removeIf(p->!PriorityState.inVanillaRange(ChunkPos.getX(p),ChunkPos.getZ(p),s.player.chunkPosition().x,s.player.chunkPosition().z,server.getPlayerList().getViewDistance()));
         if(ticks==1 || ticks%40==0) for(Session s:players.values()) if(s.radius==0) hello(s.player);
         var limits=DistantConfig.serverLimits();
         if(workers.getCorePoolSize()!=limits.threads()) {
             workers.setMaximumPoolSize(Math.max(limits.threads(),workers.getCorePoolSize())); workers.setCorePoolSize(limits.threads()); workers.setMaximumPoolSize(limits.threads());
         }
-        long now=System.nanoTime(); double mspt=server.getAverageTickTime();
+        long now=System.nanoTime(); double mspt=server.getAverageTickTimeNanos() / 1_000_000.0;
         var throttleSettings=DistantConfig.throttleSettings();
         double factor=governor.tick(now,mspt,throttleSettings);
         if(DebugLog.enabled()){
@@ -617,7 +597,7 @@ public final class RemoteServer {
                 DebugLog.log("SERVER player_interval player={} world={} dimension={} epoch={} interval_ms={} payload_bytes={} payload_mbps={} accounted_mbps={} ready_columns={} batching={} batch_credit={} encoding_bytes={} oldest_inflight_ms={} head_transfer={} head_offset={} head_payload_bytes={} head_age_ms={} replies_unchanged_retry_unavailable={} replies_budget={} blocked_attempts={} client_kib={}",s.player.getUUID(),world,s.dimension.location(),s.epoch,DebugLog.millis(duration),s.payload-s.debugPayload,DebugLog.mbps(s.payload-s.debugPayload,duration),DebugLog.mbps(s.sent-s.debugSent,duration),s.ready.size(),s.batching,s.batchCredit,s.encodingBytes,DebugLog.millis(oldest),head==null?0:head.id,head==null?0:head.offset,head==null?0:head.data.bytes().length,head==null?0:DebugLog.millis(now-head.created),Arrays.toString(Arrays.copyOf(s.replies,3)),s.replies[3],s.blocks,s.bandwidth);
                 DebugLog.log("SERVER reply_summary player={} epoch={} reasons={}",s.player.getUUID(),s.epoch,s.replyReasons);
                 s.debugAt=now;s.debugPayload=s.payload;s.debugSent=s.sent;Arrays.fill(s.replies,0);s.blocks.clear();s.replyReasons.clear();
-                DebugLog.connection("SERVER",s.player.connection.connection,s.player.getUUID());
+                DebugLog.connection("SERVER",s.player.connection.getConnection(),s.player.getUUID());
             }
             DebugLog.timings("SERVER");
         }
@@ -709,7 +689,7 @@ public final class RemoteServer {
     private void collectPending(LodDatabase.PendingPage page, LinkedHashMap<Key,LodDatabase.Pending> target){
         for(var entry:page.entries()){
             if(target.size()>=512)break;
-            var dimension=ResourceKey.create(Registries.DIMENSION,new ResourceLocation(entry.dimension()));
+            var dimension=ResourceKey.create(Registries.DIMENSION,ResourceLocation.parse(entry.dimension()));
             if(server.getLevel(dimension)==null)continue;
             Key key=new Key(dimension,ChunkPos.getX(entry.position()),ChunkPos.getZ(entry.position()));
             if(!work.containsKey(key))target.put(key,entry);
@@ -1504,7 +1484,7 @@ public final class RemoteServer {
     private void flushSends(long now) {
         if(exclusiveImport()||importStorageFailed)return;
         for (var it = objectSendPeers.entrySet().iterator(); it.hasNext();) {
-            var entry = it.next(); var connection = entry.getValue().connection.connection;
+            var entry = it.next(); var connection = entry.getValue().connection.getConnection();
             if (!connection.isConnected() || connection.channel() == null || !connection.channel().isWritable()) {
                 objectSends.clear(entry.getKey()); it.remove();
             }
@@ -1576,7 +1556,7 @@ public final class RemoteServer {
         for(Session s:sessions)if(s.send.isEmpty())s.sendOrder=null;
     }
     private void fail(RuntimeException e){failure=e.toString();LOG.error("Voxy Distant server task failed: world={} work={} queued_bytes={} main_tasks={}",world,work.size(),totalQueuedBytes(),server.getPendingTasksCount(),e);}
-    public static String status(){var s=instance;return s==null?"服务端未启动":String.format(Locale.ROOT,"TPS %.1f / MSPT %.1f · 原版 %d · 读缓存 %d · 生成 %d · 完成 %d · 缓存 %d/%d · 内存 %.1f MiB · 发送 %.1f MiB · 生成调度：%s%s",s.governor.tps(),s.server.getAverageTickTime(),PriorityState.foregroundPending(),s.cacheActive,s.generationActive,s.completed,s.hits,s.hits+s.misses,s.memory/1048576.0,s.sentBytes/1048576.0,s.reason,s.failure.isEmpty()?"":" · "+s.failure);}
+    public static String status(){var s=instance;return s==null?"服务端未启动":String.format(Locale.ROOT,"TPS %.1f / MSPT %.1f · 原版 %d · 读缓存 %d · 生成 %d · 完成 %d · 缓存 %d/%d · 内存 %.1f MiB · 发送 %.1f MiB · 生成调度：%s%s",s.governor.tps(),s.server.getAverageTickTimeNanos() / 1_000_000.0,PriorityState.foregroundPending(),s.cacheActive,s.generationActive,s.completed,s.hits,s.hits+s.misses,s.memory/1048576.0,s.sentBytes/1048576.0,s.reason,s.failure.isEmpty()?"":" · "+s.failure);}
     private static String details(){var s=instance;if(s==null)return status();var out=new StringBuilder(status());out.append(String.format(Locale.ROOT,"\n平均生成 %.2f 列/秒",s.completed/Math.max(1,(System.nanoTime()-s.started)/1e9)));out.append("\n单列各层发送字节（合批不拆分归属） ").append(Arrays.toString(s.sentLevels)).append(" · 排队及压缩预留 ").append(s.totalQueuedBytes()).append(" B · 待保存 ").append(s.dirtyWrites.get());out.append("\n合批触发 满批/预算/尾批/tick ").append(Arrays.toString(s.batchFlushes));
         var task=s.maintenance!=null?s.maintenance:s.lastMaintenance;if(task!=null){long processed=task.completed+task.skipped+task.failed-task.scanFailures;out.append("\n维护任务 ").append(task.type==MaintenanceType.PREGEN?"pregen":"import").append(" · 扫描槽位 ").append(task.scanned).append(" · 候选入队 ").append(task.queued).append(" · 完成 ").append(task.completed).append(" · 跳过 ").append(task.skipped).append(" · 失败 ").append(task.failed).append(" · 已处理 ").append(processed).append('/').append(task.total).append(task.scanning?" · 扫描中":"").append(s.maintenance==null?" · 已结束":s.maintenancePaused?" · 暂停":"").append(" · 活动 ").append(task.active);if(task.type==MaintenanceType.IMPORT){double seconds=((task.ended==0?System.nanoTime():task.ended)-task.started)/1e9;out.append(String.format(Locale.ROOT," · %s · 线程 %d · 导入内存 %.1f/%.1f MiB · %.1f 秒 · %.1f 列/秒",task.phase,task.importThreads,task.importMemory/1048576.0,task.importBudget/1048576.0,seconds,task.completed/Math.max(0.001,seconds))).append(" · 读取异常 ").append(task.unreadable);}}
         for(var p:s.players.values())out.append("\n").append(p.player.getGameProfile().getName()).append(": 生成 ").append(p.active).append("，待请求 ").append(p.pending.size()).append("，排队 ").append(p.bytes+p.encodingBytes).append(" B，接收预留 ").append(p.reserved).append(" B，累计发送 ").append(p.sent).append(" B");return out.toString();}
@@ -1737,6 +1717,13 @@ public final class RemoteServer {
         for(int i=0;i<task.importThreads;i++)task.importWorkers.execute(()->importLoop(task));
         task.importWorkers.shutdown();
     }
+    private RegionFile openRegion(ResourceKey<Level> dimension, Path file, Path folder) throws IOException {
+//? if >=1.21.1 {
+        return new RegionFile(new net.minecraft.world.level.chunk.storage.RegionStorageInfo(server.getWorldData().getLevelName(), dimension, "chunk"), file, folder, false);
+//?} else {
+/*        return new RegionFile(file, folder, false);
+*///?}
+    }
     private void importLoop(MaintenanceTask task) {
         RegionFile region=null;Path opened=null;
         try{
@@ -1761,7 +1748,7 @@ public final class RemoteServer {
                             if(region!=null){region.close();region=null;}
                             opened=null;
                             if(!Files.isRegularFile(entry.regionFile)){task.skipped();continue;}
-                            region=new RegionFile(entry.regionFile,entry.regionFile.getParent(),false);opened=entry.regionFile;
+                            region=openRegion(entry.key.dimension,entry.regionFile,entry.regionFile.getParent());opened=entry.regionFile;
                         }
                         try(var input=region.getChunkDataInputStream(entry.position)){
                             snapshots=input==null?List.of():dimension.parser.read(dimension.minSection,dimension.sections,entry.key.x,entry.key.z,
@@ -1814,7 +1801,7 @@ public final class RemoteServer {
                         if (task.cancelled) return;
                         var parsed = MaintenanceSupport.parseRegionFileName(file.getFileName().toString());
                         if (parsed.isEmpty()) continue;
-                        try (var regionFile = new RegionFile(file, region, false)) {
+                        try (var regionFile = openRegion(dimension.getKey(),file,region)) {
                             for (int localZ = 0; localZ < 32; localZ++) for (int localX = 0; localX < 32; localX++) {
                                 while (maintenancePaused && !task.cancelled) Thread.sleep(25);
                                 if (task.cancelled) return;
@@ -1837,7 +1824,7 @@ public final class RemoteServer {
             if (Thread.currentThread() == maintenanceScanner) maintenanceScanner = null;
         }
     }
-    private static void commands(RegisterCommandsEvent e){e.getDispatcher().register(Commands.literal("voxydistant").requires(s -> s.hasPermission(2))
+    public static void commands(com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack> dispatcher){dispatcher.register(Commands.literal("voxydistant").requires(s -> s.hasPermission(2))
             .then(Commands.literal("stats").executes(c -> {c.getSource().sendSuccess(() -> Component.literal(details()),false);return 1;}))
             .then(Commands.literal("import").executes(c -> { if(instance==null){c.getSource().sendFailure(Component.literal("服务端未启动"));return 0;} instance.startImport(c.getSource());return 1;}))
             .then(Commands.literal("pregen").then(Commands.argument("radius", IntegerArgumentType.integer(1,2048)).then(Commands.argument("x", IntegerArgumentType.integer()).then(Commands.argument("z", IntegerArgumentType.integer()).executes(c -> { if(instance==null){c.getSource().sendFailure(Component.literal("服务端未启动"));return 0;} instance.startPregen(c.getSource(), IntegerArgumentType.getInteger(c,"radius"), IntegerArgumentType.getInteger(c,"x"), IntegerArgumentType.getInteger(c,"z"));return 1;})))))
@@ -1851,7 +1838,7 @@ public final class RemoteServer {
                 });}catch(RuntimeException ex){LOG.error("Reloading server settings failed",ex);c.getSource().sendFailure(Component.literal("重读失败："+ex.getMessage()));return 0;}
                 return 1;
             })));}
-    private static void stop(ServerStoppingEvent e){
+    public static void stop(){
         var s=instance;if(s==null)return;s.stopping=true;if(s.maintenance!=null)synchronized(s.maintenance){s.maintenance.cancelled=true;s.maintenance.queue.clear();s.maintenance.pending.clear();s.maintenance.notifyAll();}
         // Cooperative cancellation: interrupting RegionFile I/O closes its channel before close() can flush it.
         var scanner=s.maintenanceScanner;

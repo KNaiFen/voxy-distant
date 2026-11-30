@@ -109,7 +109,7 @@ final class RailwaysBogeys {
                 "wide_comically_large_bogey",
                 "wide_doubleaxle_bogey",
                 "wide_scotch_bogey"
-        }) BogeyModels.registerStateOnlyTop(BuiltInRegistries.BLOCK.get(new ResourceLocation("railways", block)));
+        }) BogeyModels.registerStateOnlyTop(BuiltInRegistries.BLOCK.get(ResourceLocation.fromNamespaceAndPath("railways", block)));
     }
     private static void register(String block, String style, String size, float radius,
                                  Function<ElementProvider<?>, BogeyDisplay> factory) {

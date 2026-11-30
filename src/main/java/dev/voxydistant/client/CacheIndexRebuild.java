@@ -8,7 +8,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.chat.Component;
-import net.minecraftforge.client.event.RegisterClientCommandsEvent;
 import java.util.Locale;
 import java.util.concurrent.CancellationException;
 
@@ -16,8 +15,8 @@ import java.util.concurrent.CancellationException;
 public final class CacheIndexRebuild {
     private static final org.slf4j.Logger LOG=LogUtils.getLogger();
     private static Task active;
-    public static void commands(RegisterClientCommandsEvent event){
-        event.getDispatcher().register(Commands.literal("voxydistant")
+    public static void commands(com.mojang.brigadier.CommandDispatcher<CommandSourceStack> dispatcher){
+        dispatcher.register(Commands.literal("voxydistant")
                 .then(Commands.literal("rebuildindex").executes(context->start(context.getSource()))));
     }
     private static int start(CommandSourceStack source){

@@ -1,6 +1,6 @@
 """Run the isolated dedicated integration harness using a prepared Gradle launch.
 
-Requires build/smoke-launch.json with args and mod_classes from prepareServerRun.
+Requires versions/1.20.1-forge/build/smoke-launch.json with args and mod_classes from prepareServerRun.
 The accepted EULA is copied from .run/eula.txt; this script never changes consent.
 """
 import json
@@ -31,9 +31,9 @@ shutil.copyfile(root / '.run/eula.txt', run / 'eula.txt')
 if options.diagnostics:
     (run / 'config').mkdir()
     (run / 'config/voxy_distant.toml').write_text(f'configLanguage = "{options.config_language}"\n[debug]\nenabled = true\nverbose = true\nintervalSeconds = 1\n', encoding='utf-8')
-launch = json.loads((root / 'build/smoke-launch.json').read_text())
+launch = json.loads((root / 'versions/1.20.1-forge/build/smoke-launch.json').read_text(encoding='utf-8'))
 env = os.environ.copy()
-env['MOD_CLASSES'] = launch['mod_classes'] + ';distant_smoke%%' + str(root / 'build/classes/java/smoke') + ';distant_smoke%%' + str(root / 'build/resources/smoke')
+env['MOD_CLASSES'] = launch['mod_classes'] + ';distant_smoke%%' + str(root / 'versions/1.20.1-forge/build/classes/java/smoke') + ';distant_smoke%%' + str(root / 'versions/1.20.1-forge/build/resources/smoke')
 args = [arg for arg in launch['args'] if not arg.startswith('-Dfml.modFolders=')]
 args.insert(1, '-Dfml.modFolders=' + env['MOD_CLASSES'])
 args.insert(1, '-Dfile.encoding=UTF-8')

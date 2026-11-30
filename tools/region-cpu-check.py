@@ -19,10 +19,13 @@ parser.add_argument('--output', type=Path, default=root / 'build/region-cpu-comp
 options = parser.parse_args()
 results = {}
 for variant, checkout in [('baseline', options.baseline.resolve()), ('current', root)]:
-    args = json.loads((checkout / 'build/client-launch.json').read_text())['args']
+    build = checkout / 'versions/1.20.1-forge/build'
+    if not build.is_dir():
+        build = checkout / 'build'
+    args = json.loads((build / 'client-launch.json').read_text(encoding='utf-8'))['args']
     java = Path(args[0])
     classpath = args[args.index('-cp') + 1]
-    classes = checkout / 'build/classes/java/main'
+    classes = build / 'classes/java/main'
     output = root / ('build/region-cpu-' + variant)
     output.mkdir(exist_ok=True)
     subprocess.run([str(java.with_name('javac.exe')), '-proc:none', '-encoding', 'UTF-8',

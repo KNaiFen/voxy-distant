@@ -19,7 +19,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
-import net.minecraftforge.client.model.data.ModelData;
+import dev.voxydistant.platform.ModelDataAccess;
 import org.lwjgl.system.MemoryUtil;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -99,11 +99,11 @@ final class TrainMeshes implements AutoCloseable {
                 Boolean supported = this.supported.get(this.state);
                 if (supported == null) {
                     supported = true; this.random.setSeed(42);
-                    for (var candidate : this.model.getRenderTypes(this.state, this.random, ModelData.EMPTY)) {
+                    for (var candidate : this.model.getRenderTypes(this.state, this.random, ModelDataAccess.EMPTY)) {
                         if (candidate != RenderType.solid() && candidate != RenderType.cutout() && candidate != RenderType.cutoutMipped()) { supported = false; break; }
                         for (var face : FACES) {
                             this.random.setSeed(42);
-                            for (var quad : this.model.getQuads(this.state, face, this.random, ModelData.EMPTY, candidate))
+                            for (var quad : this.model.getQuads(this.state, face, this.random, ModelDataAccess.EMPTY, candidate))
                                 if (quad.isTinted()) { supported = false; break; }
                             if (!supported) break;
                         }
@@ -120,7 +120,7 @@ final class TrainMeshes implements AutoCloseable {
                 this.position.set(x, y, z);
                 this.radius = Math.max(this.radius, (float)Math.sqrt((double)x*x + (double)y*y + (double)z*z) + 2);
                 this.random.setSeed(42);
-                this.layers = this.model.getRenderTypes(this.state, this.random, ModelData.EMPTY).iterator();
+                this.layers = this.model.getRenderTypes(this.state, this.random, ModelDataAccess.EMPTY).iterator();
                 this.layer = null; this.quads = null;
             } else if (this.quads != null && this.quads.hasNext()) {
                 if (this.bytes + (this.vertices.size() + 48) * Float.BYTES > MAX_BYTES) { this.failure = "mesh-budget"; break; }
@@ -148,7 +148,7 @@ final class TrainMeshes implements AutoCloseable {
                 }
                 if (draw) {
                     this.random.setSeed(42);
-                    this.quads = this.model.getQuads(this.state, face, this.random, ModelData.EMPTY, this.layer).iterator();
+                    this.quads = this.model.getQuads(this.state, face, this.random, ModelDataAccess.EMPTY, this.layer).iterator();
                 } else {
                     this.culledFaces++; this.quads = null;
                 }

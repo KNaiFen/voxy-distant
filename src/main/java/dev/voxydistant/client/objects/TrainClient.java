@@ -11,7 +11,6 @@ import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.client.core.rendering.objects.DistantObjectRenderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.inventory.InventoryMenu;
-import net.minecraftforge.fml.ModList;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import java.util.*;
@@ -22,7 +21,7 @@ final class TrainClient {
     private static final long RECEIVE_LIMIT = 64L << 20, GPU_LIMIT = 64L << 20;
     private static final long BOGEY_GPU_LIMIT = 16L << 20;
     private static final Vector4f WHITE = new Vector4f(1);
-    private static final boolean CREATE = ModList.get().isLoaded("create");
+    private static final boolean CREATE = dev.voxydistant.platform.Platform.isLoaded("create");
     private record ShapeKey(CarriageData.CarriageKey key, int version) {}
     private static final class Train {
         CarriageData.Pose state;
@@ -137,7 +136,7 @@ final class TrainClient {
         long bytes = 2L * offer.rawBytes() + offer.encodedBytes() + offer.blocks() * 96L;
         resource.expectedBytes = bytes;
         boolean accept = reservation + bytes <= RECEIVE_LIMIT;
-        ObjectProtocol.CHANNEL.sendToServer(new TrainPackets.ShapeCredit(epoch, offer.key(), offer.version(), offer.requestId(), accept));
+        ObjectProtocol.sendToServer(new TrainPackets.ShapeCredit(epoch, offer.key(), offer.version(), offer.requestId(), accept));
         if (!accept) { resource.requested = false; if (bytes > RECEIVE_LIMIT) resource.failure = "receive-budget"; return; }
         resource.offer = offer; resource.reserved = bytes; reservation += bytes;
         resource.encoded = new byte[offer.encodedBytes()];
@@ -194,7 +193,7 @@ final class TrainClient {
             if (pending >= 2) break;
             if (resource.requested || resource.failure != null || reservation + (resource.expectedBytes == 0 ? 32L << 20 : resource.expectedBytes) > RECEIVE_LIMIT) continue;
             resource.requestId = nextRequestId = Math.incrementExact(nextRequestId);
-            ObjectProtocol.CHANNEL.sendToServer(new TrainPackets.ShapeRequest(epoch, key.key, key.version, resource.requestId));
+            ObjectProtocol.sendToServer(new TrainPackets.ShapeRequest(epoch, key.key, key.version, resource.requestId));
             resource.requested = true; pending++;
         }
     }
@@ -241,12 +240,12 @@ final class TrainClient {
                     && dev.voxydistant.compat.create.CreateClient.ready(entity);
             boolean owned = tracked
                     && (mc.getEntityRenderDispatcher().shouldRender(entity, mc.levelRenderer.getFrustum(), camera.x, camera.y, camera.z) || entity.hasIndirectPassenger(mc.player))
-                    && (mc.level.isOutsideBuildHeight(entity.blockPosition().getY()) || mc.levelRenderer.isChunkCompiled(entity.blockPosition()));
+                    && (mc.level.isOutsideBuildHeight(entity.blockPosition().getY()) || mc.levelRenderer.isSectionCompiled(entity.blockPosition()));
             boolean realtime = tracked && (owned || train.vanillaChild);
             if (train.realtime != realtime) { train.realtime = realtime; train.history = reserveHistory(); train.lastDraw = null; }
             if (!tracked && train.vanillaChild) continue;
             var pose = train.poses.sample(displayTick);
-            if (realtime) pose = dev.voxydistant.compat.create.CreateClient.pose(entity, pose, mc.getFrameTime());
+            if (realtime) pose = dev.voxydistant.compat.create.CreateClient.pose(entity, pose, mc.getTimer().getGameTimeDeltaPartialTick(false));
             train.anchor = pose;
             train.root = new Matrix4f().translation(0, .5f, 0).rotateY((float)Math.toRadians(-pose.bodyYaw()))
                     .rotateZ((float)Math.toRadians(pose.pitch())).rotateY((float)Math.toRadians(train.state.initialYaw())).translate(-.5f, -.5f, -.5f);
@@ -300,7 +299,7 @@ final class TrainClient {
                 float bogeyYaw = angles.bodyYaw(), bogeyPitch = angles.pitch();
                 double phase = train.wheelPhase[i];
                 if (realtime) {
-                    var actual = dev.voxydistant.compat.create.CreateClient.bogey(entity, i, mc.getFrameTime());
+                    var actual = dev.voxydistant.compat.create.CreateClient.bogey(entity, i, mc.getTimer().getGameTimeDeltaPartialTick(false));
                     bogeyYaw = actual.yaw(); bogeyPitch = actual.pitch(); phase = actual.wheelRadians();
                 }
                 float yaw = (float)Math.toRadians(90 - pose.bodyYaw()), pitch = (float)Math.toRadians(pose.pitch());
@@ -333,7 +332,7 @@ final class TrainClient {
     private static void release(Resource resource) {
         var connection = Minecraft.getInstance().getConnection();
         if (epoch != 0 && resource.requested && resource.shape == null && connection != null && connection.getConnection().isConnected())
-            ObjectProtocol.CHANNEL.sendToServer(new TrainPackets.ShapeCredit(epoch, resource.key.key, resource.key.version, resource.requestId, false));
+            ObjectProtocol.sendToServer(new TrainPackets.ShapeCredit(epoch, resource.key.key, resource.key.version, resource.requestId, false));
         if (resource.meshes != null) resource.meshes.close();
         gpuReservation -= resource.gpuReserved;
         if (resource.decode != null) retiredDecodes.add(resource);

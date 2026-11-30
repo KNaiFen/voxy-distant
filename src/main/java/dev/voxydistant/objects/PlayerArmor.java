@@ -2,7 +2,11 @@ package dev.voxydistant.objects;
 
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EquipmentSlot;
-import net.minecraft.world.item.DyeableLeatherItem;
+//? if >=1.21.1 {
+import net.minecraft.world.item.component.DyedItemColor;
+//?} else {
+/*import net.minecraft.world.item.DyeableLeatherItem;
+*///?}
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -62,7 +66,11 @@ public record PlayerArmor(PlayerArmor.Piece head, PlayerArmor.Piece chest,
             if (stack.is(slot.items[i])) {
                 Material material = MATERIALS[i + 1];
                 int rgb = material == Material.LEATHER
-                        ? ((DyeableLeatherItem) stack.getItem()).getColor(stack) & 0xFFFFFF : 0xFFFFFF;
+//? if >=1.21.1 {
+                        ? DyedItemColor.getOrDefault(stack, 0xA06540) & 0xFFFFFF : 0xFFFFFF;
+//?} else {
+/*                        ? ((DyeableLeatherItem) stack.getItem()).getColor(stack) & 0xFFFFFF : 0xFFFFFF;
+*///?}
                 return new Piece(material, rgb);
             }
         }

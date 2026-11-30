@@ -1,5 +1,10 @@
 package dev.voxydistant.client;
 
+//? if >=1.21.1 {
+import net.neoforged.neoforge.common.ModConfigSpec;
+//?} else {
+/*import net.minecraftforge.common.ForgeConfigSpec;
+*///?}
 import dev.voxydistant.config.*;
 import dev.voxydistant.network.Protocol;
 import net.minecraft.client.Minecraft;
@@ -8,11 +13,10 @@ import net.minecraft.client.gui.components.*;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
-import net.minecraftforge.common.ForgeConfigSpec;
 import java.util.*;
 
 /** Per-screen draft; no remote value is written into this client's config. */
-public final class ServerConfigScreen extends Screen {
+public final class ServerConfigScreen extends SettingsScreen {
     private static long nextRequest;
     private final Screen parent;
     private final Connection connection;
@@ -32,7 +36,7 @@ public final class ServerConfigScreen extends Screen {
     @Override protected void init() {
         if (!loaded && !pending) {
             if (connection == null) { draft.addAll(ServerSettings.current().values()); loaded = true; }
-            else if (!Protocol.CHANNEL.isRemotePresent(connection)) message = "服务器未安装兼容的 Voxy Distant";
+            else if (!Protocol.isRemotePresent(connection)) message = "服务器未安装兼容的 Voxy Distant";
             else read();
         }
         rebuild();
@@ -61,7 +65,7 @@ public final class ServerConfigScreen extends Screen {
             for (int row = 0; row < visibleRows() && scroll + row < indices.size(); row++) {
                 int index = indices.get(scroll + row), y = 48 + row * 31;
                 var field = ServerSettings.FIELDS.get(index); AbstractWidget widget;
-                if (field.value() instanceof ForgeConfigSpec.BooleanValue || field.value() == DistantConfig.SERVER_PRESET
+                if (field.value() instanceof ModConfigSpec.BooleanValue || field.value() == DistantConfig.SERVER_PRESET
                         || field.value() == DistantConfig.CONFIG_LANGUAGE) {
                     widget = Button.builder(valueText(field, draft.get(index)), button -> {
                         if (field.value() == DistantConfig.SERVER_PRESET) {
@@ -88,7 +92,7 @@ public final class ServerConfigScreen extends Screen {
                 .bounds(left, height - 28, buttonWidth, 20).build()); save.active = loaded && !pending;
         var refresh = addRenderableWidget(Button.builder(Component.literal("重新读取"), button -> { read(); rebuild(); })
                 .bounds(left + buttonWidth + 10, height - 28, buttonWidth, 20).build());
-        refresh.active = connection != null && Protocol.CHANNEL.isRemotePresent(connection) && !pending;
+        refresh.active = connection != null && Protocol.isRemotePresent(connection) && !pending;
         addRenderableWidget(Button.builder(Component.literal(group < 0 ? "返回" : "返回分类"), button -> {
             if (group < 0) onClose(); else { group = -1; scroll = 0; rebuild(); }
         }).bounds(left + 2 * (buttonWidth + 10), height - 28, buttonWidth, 20).build());
@@ -99,7 +103,7 @@ public final class ServerConfigScreen extends Screen {
                 ? value : value.equals("true") ? "开启" : "关闭");
     }
     private void read() { pending = true; message = "正在读取服务器配置…"; request = ++nextRequest;
-        Protocol.CHANNEL.sendToServer(new Protocol.ConfigRequest(request, false, 0, ServerSettings.OBJECT_SETTINGS_REQUEST)); }
+        Protocol.sendToServer(new Protocol.ConfigRequest(request, false, 0, ServerSettings.OBJECT_SETTINGS_REQUEST)); }
     private void save() {
         var snapshot = new ServerSettings.Snapshot(draft);
         try { snapshot.validate(); } catch (IllegalArgumentException ex) { message = ex.getMessage(); return; }
@@ -109,7 +113,7 @@ public final class ServerConfigScreen extends Screen {
             return;
         }
         pending = true; message = "正在保存并应用；修改缓存时请等待任务收尾…"; request = ++nextRequest; rebuild();
-        Protocol.CHANNEL.sendToServer(new Protocol.ConfigRequest(request, true, revision, snapshot.values().subList(0, fieldCount)));
+        Protocol.sendToServer(new Protocol.ConfigRequest(request, true, revision, snapshot.values().subList(0, fieldCount)));
     }
     public static void result(Connection source, Protocol.ConfigResult result) {
         var mc = Minecraft.getInstance();
@@ -134,15 +138,23 @@ public final class ServerConfigScreen extends Screen {
             draft.clear(); loaded = false; pending = false; onClose();
         }
     }
-    @Override public boolean mouseScrolled(double x, double y, double delta) {
+    //? if >=1.21.1 {
+    @Override public boolean mouseScrolled(double x, double y, double horizontal, double delta) {
+    //?} else {
+    /*@Override public boolean mouseScrolled(double x, double y, double delta) {
+    *///?}
         if (group >= 0 && y >= 45 && y < height - 65) {
             int next = Math.max(0, Math.min(indices().size() - visibleRows(), scroll - (int) Math.signum(delta)));
             if (next != scroll) { scroll = next; rebuild(); return true; }
         }
-        return super.mouseScrolled(x, y, delta);
+        //? if >=1.21.1 {
+        return super.mouseScrolled(x, y, horizontal, delta);
+        //?} else {
+        /*return super.mouseScrolled(x, y, delta);
+        *///?}
     }
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        DistantScreen.renderSettingsBackground(this, graphics); int span = contentWidth(), left = (width - span) / 2;
+        renderSettingsBackground(graphics, mouseX, mouseY, partialTick); int span = contentWidth(), left = (width - span) / 2;
         graphics.drawCenteredString(font, group < 0 ? title : Component.literal("服务端设置 · " + groups.get(group)), width / 2, 10, 0xFFFFFF);
         graphics.drawString(font, connection == null ? "本机配置 · 进入世界后使用服务器配置" : "当前服务器 · OP 等级 ≥2 · 保存后在线应用", left, 28, 0xAAAAAA);
         if (loaded && group >= 0) {
