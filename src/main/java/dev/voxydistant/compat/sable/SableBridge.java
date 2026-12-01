@@ -4,6 +4,7 @@ import com.mojang.logging.LogUtils;
 import dev.voxydistant.objects.sable.SubLevelData;
 import dev.voxydistant.platform.Platform;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
 import org.joml.Quaterniondc;
 import org.joml.Vector3dc;
@@ -23,7 +24,38 @@ public final class SableBridge {
     private static final String SABLE = "dev.ryanhcode.sable.";
     private static final ClientSableView UNTRACKED = id -> null;
     private static final AtomicBoolean LINK_WARNING = new AtomicBoolean();
+    public interface ChunkPredicate { boolean test(int chunkX, int chunkZ); }
+    public static final ChunkPredicate NO_PLOTS = (x, z) -> false;
+    // Test only: overrides coordinate checks without linking Sable.
+    static volatile ChunkPredicate plotOverride;
     private SableBridge() {}
+
+    public static boolean isPlotChunk(Level level, int chunkX, int chunkZ) {
+        if (level == null) return false;
+        var override = plotOverride;
+        if (override != null) return override.test(chunkX, chunkZ);
+        var binding = PlotBinding.INSTANCE;
+        if (binding == null) return false;
+        Object container = binding.container(level);
+        return container != null && plotContains(binding.inBounds, container, chunkX, chunkZ);
+    }
+
+    public static boolean isPlotChunk(LevelChunk chunk) {
+        return chunk != null && isPlotChunk(chunk.getLevel(), chunk.getPos().x, chunk.getPos().z);
+    }
+
+    /** Captures the container on the level thread. inBounds only reads its final grid coordinates. */
+    public static ChunkPredicate plotFilter(Level level) {
+        if (level == null) return NO_PLOTS;
+        var override = plotOverride;
+        if (override != null) return override;
+        var binding = PlotBinding.INSTANCE;
+        if (binding == null) return NO_PLOTS;
+        Object container = binding.container(level);
+        if (container == null) return NO_PLOTS;
+        var inBounds = binding.inBounds;
+        return (x, z) -> plotContains(inBounds, container, x, z);
+    }
 
     public static Server server() { return server(Platform.isLoaded("sable")); }
     static Server server(boolean sableLoaded) { return sableLoaded ? ServerBinding.INSTANCE : null; }
@@ -55,6 +87,26 @@ public final class SableBridge {
 
     private static final class ServerBinding { private static final Server INSTANCE = load(Server::new); }
     private static final class ClientBinding { private static final Client INSTANCE = load(Client::new); }
+    private record PlotBinding(MethodHandle getContainer, MethodHandle inBounds) {
+        private static final PlotBinding INSTANCE = Platform.isLoaded("sable") ? load(PlotBinding::link) : null;
+        private static PlotBinding link() throws ReflectiveOperationException {
+            var container = sable("api.sublevel.SubLevelContainer");
+            var get = MethodHandles.publicLookup().findStatic(container, "getContainer", MethodType.methodType(container, Level.class));
+            return new PlotBinding(get.asType(MethodType.methodType(Object.class, Level.class)),
+                    method(container, "inBounds", boolean.class, int.class, int.class)
+                            .asType(MethodType.methodType(boolean.class, Object.class, int.class, int.class)));
+        }
+        private Object container(Level level) {
+            try { return (Object) getContainer.invokeExact(level); }
+            catch (RuntimeException | Error e) { throw e; }
+            catch (Throwable e) { throw new IllegalStateException("Sable plot container lookup failed", e); }
+        }
+    }
+    private static boolean plotContains(MethodHandle inBounds, Object container, int x, int z) {
+        try { return (boolean) inBounds.invokeExact(container, x, z); }
+        catch (RuntimeException | Error e) { throw e; }
+        catch (Throwable e) { throw new IllegalStateException("Sable plot bounds check failed", e); }
+    }
     private interface Binding<T> { T resolve() throws ReflectiveOperationException; }
     private static <T> T load(Binding<T> binding) {
         try { return binding.resolve(); }

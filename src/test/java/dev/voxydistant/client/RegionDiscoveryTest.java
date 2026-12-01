@@ -1,6 +1,7 @@
 package dev.voxydistant.client;
 
 import me.cortex.voxy.common.world.remote.CoverageStore;
+import dev.voxydistant.compat.sable.SableBridge;
 import dev.voxydistant.config.DistanceBands;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -9,6 +10,41 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RegionDiscoveryTest {
+    @Test void plotMaskStaysExcludedFromSummaryAndDoesNotChangeSharedFull()throws Exception{
+        var bands=DistanceBands.parse(List.of("96:2"));
+        long plot=RegionDiscovery.key(5,7),normal=RegionDiscovery.key(37,7);
+        int slot=5+(7<<5),word=slot>>6;
+        long bit=1L<<slot;
+        var filtered=new RegionDiscovery(bands,(x,z)->RegionDiscovery.key(x,z)==plot);
+        filtered.move(31,15,96);
+        var region=filtered.regions.get(RegionDiscovery.key(0,0));
+        var neighbor=filtered.regions.get(RegionDiscovery.key(1,0));
+        var unfiltered=new RegionDiscovery(bands,SableBridge.NO_PLOTS);
+        unfiltered.move(31,15,96);
+        var full=unfiltered.regions.get(RegionDiscovery.key(0,0)).targets;
+        assertNotSame(full,region.targets);
+        assertSame(full,neighbor.targets,"the unmodified neighbor still uses the shared FULL mask");
+        assertEquals(-1L,full[2][word]);
+        assertEquals(-1L&~bit,region.targets[2][word]);
+
+        var constructor=CoverageStore.Directory.class.getDeclaredConstructor(int.class,int.class);
+        constructor.setAccessible(true);
+        long[] versions=new long[1024];java.util.Arrays.fill(versions,7);
+        byte[] masks=new byte[1024];java.util.Arrays.fill(masks,(byte)(1<<2));masks[slot]=0;
+        for(var r:List.of(region,neighbor)){
+            var directory=constructor.newInstance(0,1);
+            java.util.Arrays.fill(directory.levels,(byte)2);
+            System.arraycopy(versions,0,directory.versions,0,versions.length);
+            filtered.local(r,directory);
+            filtered.summary(r,versions,masks);
+        }
+        filtered.updated(plot,new CoverageStore.Stamp(0,5));
+        assertEquals(0,region.needs[word]&bit);
+        assertEquals(7,region.local.versions[slot]);
+        assertEquals(normal,filtered.poll());
+        assertNull(filtered.poll());
+    }
+
     @Test void responseDuringPendingMoveCannotLoseRefinementOnReturn()throws Exception{
         var bands=DistanceBands.parse(List.of("8:0","16:1","128:2"));
         var scan=new RegionDiscovery(bands);

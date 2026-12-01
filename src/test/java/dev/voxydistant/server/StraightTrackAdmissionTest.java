@@ -13,11 +13,13 @@ import static org.junit.jupiter.api.Assertions.*;
 public class StraightTrackAdmissionTest {
     private static final List<TrackData.ChunkKey> attempts = new ArrayList<>();
     private static TrackData.ChunkKey accepted;
+    private static TrackData.ChunkKey unavailable;
     private static boolean busy;
     private static Consumer<?> completion;
     public static RemoteServer.TrackReadAdmission read(TrackData.ChunkKey key, Consumer<?> callback) {
         attempts.add(key);
         if (busy) return RemoteServer.TrackReadAdmission.BUSY;
+        if (key.equals(unavailable)) return RemoteServer.TrackReadAdmission.UNAVAILABLE;
         if (!key.equals(accepted)) return RemoteServer.TrackReadAdmission.DEFERRED;
         completion = callback;
         return RemoteServer.TrackReadAdmission.ACCEPTED;
@@ -43,7 +45,7 @@ public class StraightTrackAdmissionTest {
             }
         }, 0);
         byte[] bytes = writer.toByteArray();
-        attempts.clear(); accepted = null; busy = false; completion = null;
+        attempts.clear(); accepted = null; unavailable = null; busy = false; completion = null;
         return new ClassLoader(StraightTrackAdmissionTest.class.getClassLoader()) {
             Class<?> define() { return defineClass(name, bytes, 0, bytes.length); }
         }.define();
@@ -103,5 +105,22 @@ public class StraightTrackAdmissionTest {
         attempts.clear(); accepted = keys.get(19);
         tick(source, keys.subList(1, 21));
         assertEquals(keys.subList(16, 20), attempts);
+    }
+
+    @Test void unavailablePlotNeverBecomesPendingAndDoesNotBlockNormalTrack() throws Exception {
+        var source = source();
+        var dimension = ResourceLocation.fromNamespaceAndPath("minecraft", "overworld");
+        unavailable = new TrackData.ChunkKey(dimension, 1_280_000, 1_280_000);
+        accepted = new TrackData.ChunkKey(dimension, 1_279_999, 1_280_000);
+        tick(source,List.of(unavailable));
+        var diagnostics = (Map<?,?>) source.getMethod("diagnostics").invoke(null);
+        assertEquals(1,diagnostics.get("unavailable"));
+        assertEquals(false,diagnostics.get("reading"));
+        assertNull(completion);
+        tick(source,List.of(unavailable));
+        tick(source,List.of(unavailable,accepted));
+        assertEquals(List.of(unavailable,accepted),attempts);
+        assertNotNull(completion);
+        assertEquals(true,((Map<?,?>) source.getMethod("diagnostics").invoke(null)).get("reading"));
     }
 }

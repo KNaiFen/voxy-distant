@@ -1,5 +1,6 @@
 package dev.voxydistant.generation;
 
+import dev.voxydistant.compat.sable.SableBridge;
 import dev.voxydistant.compat.VoxyBridge;
 import dev.voxydistant.config.DistantConfig;
 import me.cortex.voxy.common.world.WorldEngine;
@@ -199,6 +200,7 @@ public final class GenerationController {
                         && generating.size() + converting.size() + retiringColumns < cap
                         && memory.get() + retiringBytes + columnBytes <= memoryLimit) {
                     var pos = candidates.removeFirst();
+                    if(SableBridge.isPlotChunk(level,pos.x,pos.z))continue;
                     if(!inRange(pos)||generating.containsKey(pos.toLong())||converting.containsKey(pos.toLong()))continue;
                     long dx=(long)pos.x-desired.x(),dz=(long)pos.z-desired.z();
                     if(Math.max(Math.abs(dx),Math.abs(dz))<=view||dx*dx+dz*dz>2048L*2048||!level.getWorldBorder().isWithinBounds(pos))continue;
@@ -223,11 +225,13 @@ public final class GenerationController {
         }
 
         private void refill(int cap) {
+            var plotFilter=SableBridge.plotFilter(level);
             if(discoveryTask!=null){
                 if(!discoveryTask.isDone())return;
                 var result=discoveryTask.join();discoveryTask=null;
                 discoveryBusy=result.busy;discoveryChecks=result.checks;discoveryBoundaryChecks=result.boundaryChecks;
                 if(!discoveryReset)for(var pos:result.candidates){
+                    if(plotFilter.test(pos.x,pos.z))continue;
                     if(inRange(pos)&&!generating.containsKey(pos.toLong())&&!converting.containsKey(pos.toLong()))candidates.addLast(pos);
                     else discoveryRetries.add(pos);
                 }
@@ -246,10 +250,10 @@ public final class GenerationController {
                 try{
                     if(reset)discovery.clear();
                     if(reset||changed)discovery.move(nextShape,nextView);
-                    for(var pos:retries)discovery.retry(pos);
+                    for(var pos:retries)if(!plotFilter.test(pos.x,pos.z))discovery.retry(pos);
                     var coverage=VoxyBridge.coverage(engine);
                     discovery.step(budget,remaining,(rx,rz)->{var directory=coverage.directory(rx,rz,true);if(directory==null)return false;discovery.coverage(rx,rz,directory);return true;},
-                            (x,z)->!excluded.contains(ChunkPos.asLong(x,z))&&!coverage.hasColumn(x,z,minY,maxY));
+                            (x,z)->!plotFilter.test(x,z)&&!excluded.contains(ChunkPos.asLong(x,z))&&!coverage.hasColumn(x,z,minY,maxY));
                     var selected=discovery.take(remaining);
                     return new DiscoveryResult(List.copyOf(selected),discovery.busy(),discovery.checks,discovery.boundaryChecks);
                 }finally{dev.voxydistant.DebugLog.end(dev.voxydistant.DebugLog.Metric.LOCAL_DISCOVERY,timing);}
@@ -261,6 +265,7 @@ public final class GenerationController {
             long end = System.nanoTime() + (long) (millis * 1_000_000);
             for (var iterator = generating.values().iterator(); iterator.hasNext() && System.nanoTime() < end;) {
                 var pending = iterator.next();
+                if(SableBridge.isPlotChunk(level,pending.pos.x,pending.pos.z)){release(pending);iterator.remove();continue;}
                 var chunk = level.getChunkSource().getChunkNow(pending.pos.x, pending.pos.z);
                 if (System.nanoTime() - pending.started > TimeUnit.MINUTES.toNanos(5)) {
                     failure = pending.pos + "：等待 FULL 区块或光照超过 5 分钟";

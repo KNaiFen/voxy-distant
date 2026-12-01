@@ -471,6 +471,9 @@ public final class ObjectClient {
         SubLevelClient.submitted(localTick);
     }
 
+    /** Clears pending Sable vanilla suppression when a deferred Noxy frame is abandoned before drawing. */
+    public static void discardDeferredFrame() { SubLevelClient.clearDraws(); }
+
     static long localTick() { return localTick; }
 
     private static boolean renderObjects(Viewport<?> view, double displayTick, boolean allowCapture) {

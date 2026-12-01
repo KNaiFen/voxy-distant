@@ -65,6 +65,7 @@ public final class StraightTrackSources {
             });
             if (admission == RemoteServer.TrackReadAdmission.BUSY) { readOrder.addFirst(key); return; }
             readOrder.addLast(key);
+            if (admission == RemoteServer.TrackReadAdmission.UNAVAILABLE) { unavailable.add(key); continue; }
             if (admission == RemoteServer.TrackReadAdmission.ACCEPTED) { pending = key; return; }
         }
     }

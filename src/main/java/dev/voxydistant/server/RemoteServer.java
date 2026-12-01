@@ -4,6 +4,7 @@ import dev.voxydistant.DebugLog;
 import static dev.voxydistant.DebugLog.Metric.*;
 
 import com.mojang.logging.LogUtils;
+import dev.voxydistant.compat.sable.SableBridge;
 import dev.voxydistant.config.*;
 import dev.voxydistant.data.*;
 import dev.voxydistant.generation.ChunkSnapshot;
@@ -68,7 +69,7 @@ public final class RemoteServer {
     private String world;
     private boolean stopping;
     public record TrackRead( dev.voxydistant.objects.create.TrackData.StraightChunk chunk, boolean available) {}
-    public enum TrackReadAdmission { ACCEPTED, BUSY, DEFERRED }
+    public enum TrackReadAdmission { ACCEPTED, BUSY, DEFERRED, UNAVAILABLE }
     private TrackQuery trackQuery;
     private long trackReadBytes, trackReads, trackStale;
     private long trackMemoryDeferrals, trackLastDeferredBytes;
@@ -333,6 +334,7 @@ public final class RemoteServer {
     public static void playerLeft(UUID player) { if (instance!=null) instance.removePlayer(player); }
     public static void chunkLoaded(net.minecraft.world.level.LevelAccessor level, net.minecraft.world.level.chunk.ChunkAccess chunk) {
         if (instance!=null && level instanceof ServerLevel l && chunk instanceof LevelChunk c) {
+            if(SableBridge.isPlotChunk(l,c.getPos().x,c.getPos().z))return;
             instance.missingChecks.add(new Key(l.dimension(),c.getPos().x,c.getPos().z));
             dev.voxydistant.server.objects.StraightTrackSources.invalidate(new dev.voxydistant.objects.create.TrackData.ChunkKey(l.dimension().location(), c.getPos().x, c.getPos().z));
         }
@@ -489,6 +491,7 @@ public final class RemoteServer {
         }
     }
     private boolean inRange(Session s,int x,int z) {
+        if(SableBridge.isPlotChunk(s.player.serverLevel(),x,z))return false;
         long dx=(long)x-s.player.chunkPosition().x,dz=(long)z-s.player.chunkPosition().z;
         return s.radius>0 && withinRadius(dx,dz,s.radius) && s.player.serverLevel().getWorldBorder().isWithinBounds(new ChunkPos(x,z));
     }
@@ -518,6 +521,7 @@ public final class RemoteServer {
     public static void markDirty(ServerLevel level,int x,int z) {
         RemoteServer self=instance;
         if (self==null || self.stopping || !level.getServer().isSameThread()) return;
+        if(SableBridge.isPlotChunk(level,x,z))return;
         Key key=new Key(level.dimension(),x,z);
         Integer previousTick=self.lastChangeTick.put(key,self.ticks);if(previousTick!=null&&previousTick==self.ticks)return;
         long revision=self.sequence.incrementAndGet(); self.versions.put(key,revision); self.dirty.put(key,revision);
@@ -535,6 +539,7 @@ public final class RemoteServer {
     }
     public static void vanillaSent(ServerPlayer player,int x,int z) {
         RemoteServer self=instance; if (self==null) return;
+        if(SableBridge.isPlotChunk(player.serverLevel(),x,z))return;
         // Initial packets can precede login, dimension and respawn events.
         // Establish the matching Hello before publishing their revisions.
         var current=self.players.get(player.getUUID());
@@ -547,11 +552,15 @@ public final class RemoteServer {
         self.players.get(player.getUUID()).vanilla.put(key.pos(),version);
         if(!self.exclusiveImport()&&!self.importStorageFailed)Protocol.send(player,new Protocol.Dirty(key.dimension.location().toString(),x,z,version,true));
     }
-    public static void lightDirty(ServerLevel level,int x,int z){var s=instance;if(s!=null&&!s.stopping)s.lightChanges.add(new Key(level.dimension(),x,z));}
+    public static void lightDirty(ServerLevel level,int x,int z){var s=instance;if(s!=null&&!s.stopping&&!SableBridge.isPlotChunk(level,x,z))s.lightChanges.add(new Key(level.dimension(),x,z));}
     public static void revision(ServerPlayer player,Protocol.RevisionRequest request){
         var self=instance;if(self==null||self.stopping||self.exclusiveImport()||self.importStorageFailed)return;
         var s=self.players.get(player.getUUID());
         if(s==null||s.player!=player||s.dimension!=player.level().dimension()||s.epoch!=request.epoch())return;
+        if(SableBridge.isPlotChunk(player.serverLevel(),request.x(),request.z())){
+            Protocol.send(player,new Protocol.RevisionReply(request.epoch(),request.x(),request.z(),request.requestId(),0L));
+            return;
+        }
         long position=ChunkPos.asLong(request.x(),request.z());
         var source=player.serverLevel().getChunkSource();
         long version=s.vanilla.getOrDefault(position,0L);
@@ -568,11 +577,13 @@ public final class RemoteServer {
     }
     public static void chunkSaveHandoff(ServerLevel level,long pos){
         var s=instance;if(s==null||s.stopping)return;
+        if(SableBridge.isPlotChunk(level,ChunkPos.getX(pos),ChunkPos.getZ(pos)))return;
         var w=s.work.get(new Key(level.dimension(),ChunkPos.getX(pos),ChunkPos.getZ(pos)));
         if(w!=null&&w.backgroundReading)w.savedReadInvalidated=true;
     }
     public static void chunkSaved(ServerLevel level,int x,int z){
         var s=instance;if(s==null||s.stopping)return;
+        if(SableBridge.isPlotChunk(level,x,z))return;
         chunkSaveHandoff(level,ChunkPos.asLong(x,z));
         s.savedUnloads.add(new Key(level.dimension(),x,z));
         dev.voxydistant.server.objects.StraightTrackSources.saved(new dev.voxydistant.objects.create.TrackData.ChunkKey(level.dimension().location(), x, z));
@@ -582,12 +593,19 @@ public final class RemoteServer {
         processTrackQuery();
         for(int n=Math.min(128,savedUnloads.size());n>0;n--){
             Key k=savedUnloads.removeFirst();
-            if(server.getLevel(k.dimension).getChunkSource().getChunkNow(k.x,k.z)==null&&!work.containsKey(k)&&!dirty.containsKey(k)&&dirtyInFlight==null)versions.remove(k);
+            var level=server.getLevel(k.dimension);
+            if(SableBridge.isPlotChunk(level,k.x,k.z))versions.remove(k);
+            else if(level.getChunkSource().getChunkNow(k.x,k.z)==null&&!work.containsKey(k)&&!dirty.containsKey(k)&&dirtyInFlight==null)versions.remove(k);
             else savedUnloads.add(k);
         }
         lastChangeTick.clear();
         // Light-engine storage removal also emits updates after a chunk has unloaded.
-        int lightBudget=DistantConfig.LIGHT_CHANGES_PER_TICK.get();for(var it=lightChanges.iterator();it.hasNext()&&lightBudget-->0;){Key k=it.next();it.remove();var level=server.getLevel(k.dimension);if(level.getChunkSource().getChunkNow(k.x,k.z)!=null)markDirty(level,k.x,k.z);}
+        int lightBudget=DistantConfig.LIGHT_CHANGES_PER_TICK.get();
+        for(var it=lightChanges.iterator();it.hasNext()&&lightBudget-->0;){
+            Key k=it.next();it.remove();var level=server.getLevel(k.dimension);
+            if(SableBridge.isPlotChunk(level,k.x,k.z))versions.remove(k);
+            else if(level.getChunkSource().getChunkNow(k.x,k.z)!=null)markDirty(level,k.x,k.z);
+        }
         PriorityState.tick(server);
         if(reopening)return;
         if(database==null || world==null) {
@@ -767,10 +785,19 @@ public final class RemoteServer {
         for(var entry:page.entries()){
             if(target.size()>=512)break;
             var dimension=ResourceKey.create(Registries.DIMENSION,ResourceLocation.parse(entry.dimension()));
-            if(server.getLevel(dimension)==null)continue;
+            var level=server.getLevel(dimension);if(level==null)continue;
             Key key=new Key(dimension,ChunkPos.getX(entry.position()),ChunkPos.getZ(entry.position()));
+            if(SableBridge.isPlotChunk(level,key.x,key.z)){discardPlotPending(key);continue;}
             if(!work.containsKey(key))target.put(key,entry);
         }
+    }
+    private void discardPlotPending(Key key){
+        refreshPending.remove(key);missingPending.remove(key);
+        var db=database;
+        workers.execute(()->{
+            try{db.resolvePending(key.key(1),Long.MAX_VALUE);}
+            catch(RuntimeException ex){complete(()->fail(ex));}
+        });
     }
     private void scheduleBackground(DistantConfig.Limits limits){
         if(!DistantConfig.SERVER_ENABLED.get()||database==null||configChange!=null||exclusiveImport()||importStorageFailed
@@ -789,6 +816,7 @@ public final class RemoteServer {
             }
             if(next==null)break;
             ServerLevel level=server.getLevel(key.dimension());
+            if(SableBridge.isPlotChunk(level,key.x,key.z)){discardPlotPending(key);continue;}
             long bytes=level.getSectionsCount()*ChunkSnapshot.RESERVED_BYTES;
             if(memory+bytes>DistantConfig.SERVER_MEMORY.get()*1048576L)break;
             Work w=new Work(key,bytes);w.backgroundKind=next.kind();w.backgroundVersion=next.version();
@@ -838,6 +866,7 @@ public final class RemoteServer {
         var dimension = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, key.dimension());
         var level = self.server.getLevel(dimension);
         if (level == null) return TrackReadAdmission.DEFERRED;
+        if (SableBridge.isPlotChunk(level,key.x(),key.z())) return TrackReadAdmission.UNAVAILABLE;
         var live = level.getChunkSource().getChunkNow(key.x(), key.z());
         // Vanilla storage returns full NBT; the disk reservation estimates its allocation, not a hard read limit.
         long bytes = level.getSectionsCount() * ChunkSnapshot.RESERVED_BYTES + (live == null ? 32L << 20 : 0);
@@ -856,6 +885,7 @@ public final class RemoteServer {
         var dimension = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, query.key.dimension());
         var level = this.server.getLevel(dimension); var key = new Key(dimension, query.key.x(), query.key.z());
         if (this.stopping || this.reopening || this.configChange != null || this.exclusiveImport() || this.importStorageFailed
+                || SableBridge.isPlotChunk(level,key.x,key.z)
                 || dev.voxydistant.server.objects.StraightTrackSources.revision(query.key) != query.version || level.getChunkSource().getChunkNow(key.x, key.z) != query.live) {
             finishTrackQuery(query, null); return;
         }
@@ -901,6 +931,7 @@ public final class RemoteServer {
         var dimension = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, query.key.dimension());
         var level = this.server.getLevel(dimension); var key = new Key(dimension, query.key.x(), query.key.z());
         if (result == null || this.stopping || this.reopening || this.configChange != null || this.exclusiveImport()
+                || SableBridge.isPlotChunk(level,key.x,key.z)
                 || dev.voxydistant.server.objects.StraightTrackSources.revision(query.key) != query.version || level.getChunkSource().getChunkNow(key.x, key.z) != query.live) {
             this.trackStale++; query.done.accept(null); return;
         }
@@ -912,6 +943,7 @@ public final class RemoteServer {
                 "memoryDeferrals", self.trackMemoryDeferrals, "lastDeferredBytes", self.trackLastDeferredBytes);
     }
     private void submitSavedChunk(Work w,ServerLevel level){
+        if(SableBridge.isPlotChunk(level,w.key.x,w.key.z)){finishPlotWork(w);return;}
         var chunkMap=level.getChunkSource().chunkMap;
         // A holder can leave the visible map before giving its latest NBT to storage.
         if(((ChunkSaveAccess)chunkMap).distant$ownsChunk(w.key.pos())){finish(w,1);return;}
@@ -938,6 +970,7 @@ public final class RemoteServer {
                         level.getMinSection(),level.getSectionsCount(),w.key.x,w.key.z,saved.get()).orElse(List.of());
                 complete(()->{
                     if(work.get(w.key)!=w)return;
+                    if(SableBridge.isPlotChunk(level,w.key.x,w.key.z)){finishPlotWork(w);return;}
                     memory-=w.savedReadBytes;w.savedReadBytes=0;
                     if(configChange!=null||exclusiveImport()||savedReadStale(w)){finish(w,1);return;}
                     w.backgroundReading=false;
@@ -1046,6 +1079,7 @@ public final class RemoteServer {
             var directory=s.directories.values().iterator().next();var query=directory.query;s.directoryReading=true;cacheActive++;s.cacheActive++;cacheTokens--;
             cacheReadMemory+=65536;s.cacheReadBytes+=65536;
             var dimension=s.dimension;var db=database;
+            var plotFilter=SableBridge.plotFilter(server.getLevel(dimension));
             workers.execute(()->{
                 try{
                     long preparation=DebugLog.start();
@@ -1057,6 +1091,7 @@ public final class RemoteServer {
                     long[] versions=ready?new long[1024]:null;byte[] masks=ready?new byte[1024]:null;
                     if(ready)for(int i=0;i<1024;i++){
                         var meta=entries[i];int x=query.x()*32+(i&31),z=query.z()*32+(i>>5);
+                        if(plotFilter.test(x,z))continue;
                         long latest=Math.max(meta.invalid(),this.versions.getOrDefault(new Key(dimension,x,z),0L));
                         versions[i]=meta.version();if(meta.mask()!=0&&meta.version()>=latest)masks[i]=(byte)meta.mask();
                     }
@@ -1188,11 +1223,14 @@ public final class RemoteServer {
         int sendLimit=DistantConfig.PLAYER_SEND_MIB.get();
         for(Work w:ready){
             if(w.stage==4)continue; // Already pruned by admitGeneration.
+            boolean liveStage=w.stage==1||w.stage==5;
+            var level=liveStage?server.getLevel(w.key.dimension):null;
+            if(liveStage&&SableBridge.isPlotChunk(level,w.key.x,w.key.z)){finishPlotWork(w);continue;}
             w.demands.removeIf(d -> {boolean stale=players.get(d.session.player.getUUID())!=d.session || !inRange(d.session,w.key.x,w.key.z);if(stale)detach(w,d);return stale;});
-            if(w.stage==5){processSavedChunk(w,server.getLevel(w.key.dimension));continue;}
+            if(w.stage==5){processSavedChunk(w,level);continue;}
             if(w.stage!=1)continue;
             if(exclusiveImport()){release(w);finish(w,-1);continue;}
-            var level=server.getLevel(w.key.dimension); var pos=new ChunkPos(w.key.x,w.key.z);
+            var pos=new ChunkPos(w.key.x,w.key.z);
             if(w.maintenance != null && w.maintenance.cancelled) { release(w); finish(w,1); continue; }
             if(w.demands.isEmpty() && w.maintenance == null && w.backgroundKind==0) { release(w);finish(w,1);continue; }
             if(w.generationStarted!=0 && System.nanoTime()-w.generationStarted>TimeUnit.SECONDS.toNanos(DistantConfig.GENERATION_TIMEOUT.get())) {
@@ -1238,6 +1276,12 @@ public final class RemoteServer {
             }
             if(w.snapshots.size()==chunk.getSectionsCount()) { release(w);w.stage=2;submitConversion(w); }
         }
+    }
+    private void finishPlotWork(Work w){
+        release(w);
+        if(w.backgroundKind!=0){w.backgroundResolved=true;discardPlotPending(w.key);}
+        if(w.maintenance!=null)w.maintenanceResult=2;
+        finish(w,2);
     }
     private void submitConversion(Work w) {
         long queued=DebugLog.start();
@@ -1352,17 +1396,22 @@ public final class RemoteServer {
         int dirtyLimit=DistantConfig.DIRTY_COLUMNS_PER_FLUSH.get();
         for(var it=dirty.entrySet().iterator();it.hasNext() && count++<dirtyLimit;) {
             var e=it.next();it.remove();Key k=e.getKey();long version=e.getValue();
+            if(SableBridge.isPlotChunk(server.getLevel(k.dimension),k.x,k.z)){versions.remove(k,version);continue;}
             flushed.put(k,version);
         }
         var checks=new ArrayList<Key>();count=0;
         int missingLimit=DistantConfig.MISSING_CHECKS_PER_FLUSH.get();
-        for(var it=missingChecks.iterator();it.hasNext()&&count++<missingLimit;){Key key=it.next();it.remove();checks.add(key);}
+        for(var it=missingChecks.iterator();it.hasNext()&&count++<missingLimit;){Key key=it.next();it.remove();if(!SableBridge.isPlotChunk(server.getLevel(key.dimension),key.x,key.z))checks.add(key);}
+        if(flushed.isEmpty()&&checks.isEmpty())return;
         var batch=new DirtyBatch(flushed,checks);dirtyInFlight=batch;
         dirtyWrites.incrementAndGet();workers.execute(() -> {try{
             batch.write(database);
             complete(()->{
                 dirtyInFlight=null;
-                for(var e:flushed.entrySet())if(!work.containsKey(e.getKey())&&server.getLevel(e.getKey().dimension).getChunkSource().getChunkNow(e.getKey().x,e.getKey().z)==null)versions.remove(e.getKey(),e.getValue());
+                for(var e:flushed.entrySet()){
+                    Key k=e.getKey();var level=server.getLevel(k.dimension);
+                    if(SableBridge.isPlotChunk(level,k.x,k.z)||!work.containsKey(k)&&level.getChunkSource().getChunkNow(k.x,k.z)==null)versions.remove(k,e.getValue());
+                }
             });
         }catch(RuntimeException e){complete(() -> {
             batch.mergeInto(dirty,missingChecks);dirtyInFlight=null;
@@ -1510,7 +1559,7 @@ public final class RemoteServer {
                 break;
             }
             ServerLevel level = server.getLevel(entry.key.dimension);
-            if (level == null) { task.skipped(); continue; }
+            if (level == null || SableBridge.isPlotChunk(level,entry.key.x,entry.key.z)) { task.skipped(); continue; }
             long bytes = level.getSectionsCount() * ChunkSnapshot.RESERVED_BYTES;
             long budget=DistantConfig.SERVER_MEMORY.get()*1048576L;
             if(bytes>budget){task.failed();LOG.error("Maintenance snapshot budget cannot fit a column in {}",entry.key.dimension.location());continue;}
@@ -1893,18 +1942,24 @@ public final class RemoteServer {
     }
     private void startImportScanner(MaintenanceTask task) {
         var regions=new LinkedHashMap<ResourceKey<Level>,Path>();
-        for(var level:server.getAllLevels())regions.put(level.dimension(),regionPath(server,level));
-        var scanner = new Thread(() -> scanImport(task, regions), "Voxy Distant import scanner");
+        var filters=new LinkedHashMap<ResourceKey<Level>,SableBridge.ChunkPredicate>();
+        for(var level:server.getAllLevels()){
+            regions.put(level.dimension(),regionPath(server,level));
+            filters.put(level.dimension(),SableBridge.plotFilter(level));
+        }
+        var plotFilters=Map.copyOf(filters);
+        var scanner = new Thread(() -> scanImport(task, regions, plotFilters), "Voxy Distant import scanner");
         scanner.setDaemon(true);
         scanner.setPriority(Thread.MIN_PRIORITY);
         maintenanceScanner = scanner;
         scanner.start();
     }
-    private void scanImport(MaintenanceTask task, Map<ResourceKey<Level>,Path> regions) {
+    private void scanImport(MaintenanceTask task, Map<ResourceKey<Level>,Path> regions, Map<ResourceKey<Level>,SableBridge.ChunkPredicate> plotFilters) {
         try {
             for (var dimension : regions.entrySet()) {
                 if (task.cancelled) return;
                 Path region = dimension.getValue();
+                var plotFilter=plotFilters.get(dimension.getKey());
                 if (!java.nio.file.Files.isDirectory(region)) continue;
                 List<Path> files;
                 try (var stream = java.nio.file.Files.list(region)) {
@@ -1924,7 +1979,7 @@ public final class RemoteServer {
                                 if (task.cancelled) return;
                                 task.scannedSlot();
                                 var pos = new ChunkPos(parsed.get().x() * 32 + localX, parsed.get().z() * 32 + localZ);
-                                if (!regionFile.doesChunkExist(pos)) { task.skipped(); continue; }
+                                if (plotFilter.test(pos.x,pos.z) || !regionFile.doesChunkExist(pos)) { task.skipped(); continue; }
                                 var entry=new MaintenanceEntry(new Key(dimension.getKey(), pos.x, pos.z), file, pos);
                                 while(!task.cancelled){
                                     if(!maintenancePaused && task.queue.offer(entry)){task.queuedCandidate();break;}

@@ -6,8 +6,11 @@ import com.simibubi.create.content.trains.graph.TrackGraph;
 import com.simibubi.create.content.trains.graph.TrackNodeLocation;
 import com.simibubi.create.content.trains.track.BezierConnection;
 import com.simibubi.create.content.trains.track.TrackBlockEntity;
+import dev.voxydistant.compat.sable.SableBridge;
 import dev.voxydistant.objects.create.TrackData;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.phys.AABB;
@@ -60,6 +63,8 @@ public final class TrackSources {
     public static void blockChanged(TrackBlockEntity block) {
         if (block.getLevel() == null || block.getLevel().isClientSide || server == null) return;
         var chunk = new TrackData.ChunkKey(block.getLevel().dimension().location(), block.getBlockPos().getX() >> 4, block.getBlockPos().getZ() >> 4);
+        var plotFilter = SableBridge.plotFilter(block.getLevel());
+        if (plotFilter.test(chunk.x(), chunk.z())) return;
         if (dev.voxydistant.server.objects.StraightTrackSources.tracked(chunk)) {
             var saved = block.saveWithoutMetadata(block.getLevel().registryAccess()); var appearance = new net.minecraft.nbt.CompoundTag();
             for (var name : List.of("Smoothing", "Casing", "Alternate")) if (saved.contains(name)) appearance.put(name, saved.get(name).copy());
@@ -68,7 +73,7 @@ public final class TrackSources {
         }
         var dimension = block.getLevel().dimension().location();
         for (var curve : block.getConnections().values()) {
-            if (!curve.isPrimary()) continue;
+            if (!curve.isPrimary() || touchesPlot(curve, plotFilter)) continue;
             var value = copy(dimension, curve);
             if (value != null && (overrideBounds.size() < MAX_CURVES || overrideBounds.containsKey(value.key()))) {
                 pendingOverrides.put(value.key(), value); overrideBounds.put(value.key(), curve.getBounds());
@@ -101,13 +106,20 @@ public final class TrackSources {
             if (owners.containsKey(value.key())) put(value, overrideBounds.get(value.key()));
         }
         var activeScans = new ArrayList<>(scans.values());
+        var plotFilters = new HashMap<ResourceLocation, SableBridge.ChunkPredicate>();
+        java.util.function.Function<ResourceLocation, SableBridge.ChunkPredicate> loadPlotFilter =
+                dimension -> SableBridge.plotFilter(active.getLevel(ResourceKey.create(Registries.DIMENSION, dimension)));
         int first = activeScans.isEmpty() ? 0 : Math.floorMod(cursor++, activeScans.size());
         for (int offset = 0; offset < activeScans.size() && work < WORK_PER_TICK; offset++) {
             var scan = activeScans.get((first + offset) % activeScans.size());
             while (work < WORK_PER_TICK && (work == 0 || System.nanoTime() - started < 500_000)) {
                 work++;
                 if (scan.line.hasNext()) {
-                    if (scan.chunks.size() < 65536) scan.chunks.add(scan.line.next()); else { skipped++; scan.line = Collections.emptyIterator(); }
+                    if (scan.chunks.size() < 65536) {
+                        var chunk = scan.line.next();
+                        var plotFilter = plotFilters.computeIfAbsent(chunk.dimension(), loadPlotFilter);
+                        if (!plotFilter.test(chunk.x(), chunk.z())) scan.chunks.add(chunk);
+                    } else { skipped++; scan.line = Collections.emptyIterator(); }
                 } else if (scan.edges.hasNext()) {
                     var edge = scan.edges.next();
                     if (!edge.isTurn() && !edge.isInterDimensional()) {
@@ -116,12 +128,15 @@ public final class TrackSources {
                             scan.line = crossedChunks(scan.dimension, from, to);
                     }
                     if (edge.isTurn() && !edge.isInterDimensional() && edge.getTurn().isPrimary()) {
-                        var value = copy(scan.dimension, edge.getTurn());
+                        var curve = edge.getTurn();
+                        var plotFilter = plotFilters.computeIfAbsent(scan.dimension, loadPlotFilter);
+                        if (touchesPlot(curve, plotFilter)) continue;
+                        var value = copy(scan.dimension, curve);
                         if (value != null) {
                             if (scan.values.containsKey(value.key())) scan.values.put(value.key(), value);
                             else if (staged < MAX_CURVES) { scan.values.put(value.key(), value); staged++; }
                             else skipped++;
-                            if (scan.values.containsKey(value.key())) scan.boxes.put(value.key(), edge.getTurn().getBounds());
+                            if (scan.values.containsKey(value.key())) scan.boxes.put(value.key(), curve.getBounds());
                         }
                     }
                 } else if (scan.nodes.hasNext()) {
@@ -158,6 +173,11 @@ public final class TrackSources {
     private static TrackData.Curve withVersion(TrackData.Curve c, long value) {
         return new TrackData.Curve(c.key(), value, c.material(), c.start1(), c.start2(), c.axis1(), c.axis2(), c.normal1(), c.normal2(),
                 c.firstIsPrimary(), c.girder(), c.hasSmoothing(), c.smoothing1(), c.smoothing2(), c.unsupportedCasing());
+    }
+    private static boolean touchesPlot(BezierConnection curve, SableBridge.ChunkPredicate plotFilter) {
+        var first = curve.bePositions.getFirst();
+        var second = curve.bePositions.getSecond();
+        return plotFilter.test(first.getX() >> 4, first.getZ() >> 4) || plotFilter.test(second.getX() >> 4, second.getZ() >> 4);
     }
     private static TrackData.Curve copy(ResourceLocation dimension, BezierConnection c) {
         long a = c.bePositions.getFirst().asLong(), b = c.bePositions.getSecond().asLong();

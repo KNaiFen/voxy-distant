@@ -1,6 +1,7 @@
 package dev.voxydistant.compat.mixin.create;
 
 import com.simibubi.create.content.trains.track.ITrackBlock;
+import dev.voxydistant.compat.sable.SableBridge;
 import dev.voxydistant.objects.create.TrackData;
 import dev.voxydistant.server.objects.StraightTrackSources;
 import net.minecraft.core.BlockPos;
@@ -21,7 +22,8 @@ public abstract class TrackBlockChangeMixin {
     private void voxyDistant$trackChanged(BlockPos pos, BlockState state, boolean moved, CallbackInfoReturnable<BlockState> ci) {
         var old = ci.getReturnValue();
         if (level instanceof ServerLevel server && old != null && old != state
-                && (old.getBlock() instanceof ITrackBlock || state.getBlock() instanceof ITrackBlock))
+                && (old.getBlock() instanceof ITrackBlock || state.getBlock() instanceof ITrackBlock)
+                && !SableBridge.isPlotChunk(server, pos.getX() >> 4, pos.getZ() >> 4))
             StraightTrackSources.invalidate(new TrackData.ChunkKey(server.dimension().location(), pos.getX() >> 4, pos.getZ() >> 4));
     }
 }

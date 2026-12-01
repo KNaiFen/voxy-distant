@@ -1,6 +1,7 @@
 package dev.voxydistant.client;
 
 import me.cortex.voxy.common.world.remote.CoverageStore;
+import dev.voxydistant.compat.sable.SableBridge;
 import dev.voxydistant.config.DistanceBands;
 import dev.voxydistant.movement.RequestShape;
 import java.util.*;
@@ -28,6 +29,7 @@ final class RegionDiscovery {
     }
     final it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<Region> regions=new it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<>();
     private final DistanceBands bands;
+    private final SableBridge.ChunkPredicate plotFilter;
     private int turn;
     private long sequence;
     private long movement;
@@ -42,7 +44,8 @@ final class RegionDiscovery {
     static {long[] all=new long[16];Arrays.fill(all,-1L);for(int level=0;level<5;level++){Arrays.fill(FULL[level],EMPTY);FULL[level][level]=all;}}
     RequestShape shape;
     long boundaryChecks,prepared,checks; // boundaryChecks counts per-column shape tests, now eliminated.
-    RegionDiscovery(DistanceBands bands){this.bands=bands;}
+    RegionDiscovery(DistanceBands bands){this(bands,SableBridge.NO_PLOTS);}
+    RegionDiscovery(DistanceBands bands,SableBridge.ChunkPredicate plotFilter){this.bands=bands;this.plotFilter=plotFilter;}
     void reset(){regions.clear();orderedRegions=new Region[0];includedRows=null;bandRows=null;rowMasks=null;shape=null;}
     void move(int x,int z,int r){
         move(RequestShape.circle(x,z,r));
@@ -91,6 +94,10 @@ final class RegionDiscovery {
         movement++;
         for(int rz=minimumRegionZ;rz<=maximumRegionZ;rz++)for(int rx=minimumRegionX;rx<=maximumRegionX;rx++){
             int slot=(rz-minimumRegionZ)*regionWidth+rx-minimumRegionX;var words=rowMasks[slot];if(words==null)continue;
+            if(plotFilter!=SableBridge.NO_PLOTS){
+                words=rowMasks[slot]=excludePlots(words,rx*32,rz*32);
+                if(words==null)continue;
+            }
             long key=key(rx,rz);Region region=regions.get(key);
             if(region==null){region=new Region(rx,rz);regions.put(key,region);}
             region.activeMove=movement;
@@ -104,6 +111,26 @@ final class RegionDiscovery {
         orderedRegions=regions.values().toArray(Region[]::new);
         for(var region:orderedRegions)region.minimum=next.minimumScore(region.x*32,region.z*32,region.x*32+31,region.z*32+31);
         Arrays.sort(orderedRegions,Comparator.comparingDouble(r->r.minimum));
+    }
+    private long[][] excludePlots(long[][] targets,int baseX,int baseZ){
+        long[][] filtered=targets;
+        boolean nonEmpty=false;
+        for(int word=0;word<16;word++){
+            long included=0,excluded=0;
+            for(var target:targets)included|=target[word];
+            for(long remaining=included;remaining!=0;remaining&=remaining-1){
+                int slot=word*64+Long.numberOfTrailingZeros(remaining);
+                if(plotFilter.test(baseX+(slot&31),baseZ+(slot>>5)))excluded|=1L<<slot;
+            }
+            nonEmpty|=(included&~excluded)!=0;
+            if(excluded==0)continue;
+            if(filtered==targets)filtered=targets.clone();
+            for(int level=0;level<5;level++)if((targets[level][word]&excluded)!=0){
+                if(filtered[level]==targets[level])filtered[level]=targets[level].clone();
+                filtered[level][word]&=~excluded;
+            }
+        }
+        return nonEmpty?filtered:null;
     }
     private void rows(RequestShape footprint){
         firstRow=footprint.minZ()&-2;int count=(footprint.maxZ()-firstRow+2)&-2;
@@ -197,7 +224,8 @@ final class RegionDiscovery {
         region.orderedFor=null;
     }
     void updated(long position,CoverageStore.Stamp stamp){
-        int px=x(position),pz=z(position);var region=regions.get(key(px>>5,pz>>5));if(region==null||region.local==null)return;
+        int px=x(position),pz=z(position);if(plotFilter.test(px,pz))return;
+        var region=regions.get(key(px>>5,pz>>5));if(region==null||region.local==null)return;
         // A response uses the current shape. Apply this region's pending mask
         // first so a quick return cannot mistake its old mask for current needs.
         if(region.maskPending)applyMasks(region,shape,buildMasks(region,shape));

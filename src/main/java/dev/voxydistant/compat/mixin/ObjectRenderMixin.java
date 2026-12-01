@@ -11,8 +11,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /** Uses the current camera/viewport, after vanilla prepares culling and before either owner draws. */
 @Mixin(value = VoxyRenderSystem.class, remap = false)
 public class ObjectRenderMixin {
-    @Inject(method = "renderOpaque", at = @At("HEAD"))
+    @Inject(method = "prepareOpaque", at = @At("HEAD"))
     private void voxyDistant$objects(Viewport<?> viewport, CallbackInfo ci) {
         if (viewport != null) ObjectClient.render(((VoxyRenderSystem)(Object)this).getPipeline(), viewport);
+    }
+
+    @Inject(method = "discardDeferredFrame", at = @At("HEAD"))
+    private void voxyDistant$discardDeferred(CallbackInfo ci) {
+        ObjectClient.discardDeferredFrame();
     }
 }

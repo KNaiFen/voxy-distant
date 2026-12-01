@@ -1,5 +1,6 @@
 package dev.voxydistant.server;
 
+import dev.voxydistant.compat.sable.SableBridge;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
@@ -63,9 +64,12 @@ public final class PriorityState {
         for(int budget=0;budget<512;budget++) {
             if(scanPlayer>=players.size()){pending=scanPending;scanPlayer=scanCell=scanPending=0;break;}
             var p=players.get(scanPlayer);int x=p.chunkPosition().x+scanCell%width-view,z=p.chunkPosition().z+scanCell/width-view;
-            var chunk=p.serverLevel().getChunkSource().getChunkNow(x,z);
-            if(inVanillaRange(x,z,p.chunkPosition().x,p.chunkPosition().z,view)
-                    && (chunk==null || !chunk.isLightCorrect())){scanPending++;pending=Math.max(pending,1);}
+            var level=p.serverLevel();
+            if(!SableBridge.isPlotChunk(level,x,z)){
+                var chunk=level.getChunkSource().getChunkNow(x,z);
+                if(inVanillaRange(x,z,p.chunkPosition().x,p.chunkPosition().z,view)
+                        && (chunk==null || !chunk.isLightCorrect())){scanPending++;pending=Math.max(pending,1);}
+            }
             if(++scanCell>=width*width){scanCell=0;scanPlayer++;}
         }
     }
