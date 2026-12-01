@@ -1,6 +1,13 @@
 package dev.voxydistant.compat.sable;
 
 import com.mojang.logging.LogUtils;
+import dev.voxydistant.compat.create.CreateSubLevelContraptions;
+import dev.voxydistant.objects.SubLevelShapeCodec;
+import dev.voxydistant.platform.Platform;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import dev.voxydistant.objects.SubLevelPackets.UnavailableReason;
 import dev.voxydistant.objects.sable.SubLevelData;
 import dev.voxydistant.server.objects.SableShapes;
@@ -35,6 +42,11 @@ public final class SableSources {
 
     private static final class Source {
         Object live;
+        ServerLevel level;
+        List<?> parts = List.of();
+        long fingerprint;
+        final LongLinkedOpenHashSet pendingBeChecks = new LongLinkedOpenHashSet();
+        Long2IntOpenHashMap capturedBeHashes = new Long2IntOpenHashMap();
         SubLevelData.Pose pose;
         ClientSableView.Bounds bounds;
         int version;
@@ -69,7 +81,7 @@ public final class SableSources {
             var container = current.bridge.container(level);
             if (container == null) continue;
             for (var subLevel : current.bridge.all(container)) if (!current.bridge.removed(subLevel))
-                current.sleep(key(level, current.bridge.id(subLevel)), subLevel, deadline);
+                current.sleep(level, key(level, current.bridge.id(subLevel)), subLevel, deadline);
         }
         if (!current.shapes.stop(deadline)) LogUtils.getLogger().warn("Sable LOD store did not drain within 2000 ms");
     }
@@ -77,15 +89,27 @@ public final class SableSources {
     public static void blockChanged(ServerLevel level, int chunkX, int chunkZ) {
         var active = instance;
         if (active == null) return;
-        Object container = active.containers.get(level);
-        if (container == null) return;
-        Object subLevel = active.bridge.changedSubLevel(container, chunkX, chunkZ);
-        if (subLevel == null) return;
-        var source = active.sources.get(key(level, active.bridge.id(subLevel)));
-        if (source != null && source.live == subLevel) {
+        var source = active.changedSource(level, chunkX, chunkZ);
+        if (source != null) {
             source.dirtyRevision++;
             source.lastDirtyTick = active.server.getTickCount();
         }
+    }
+
+    public static void blockEntityChanged(ServerLevel level, BlockPos pos) {
+        var active = instance;
+        if (active == null) return;
+        var source = active.changedSource(level, pos.getX() >> 4, pos.getZ() >> 4);
+        if (source != null && source.pendingBeChecks.size() < 256) source.pendingBeChecks.add(pos.asLong());
+    }
+
+    private Source changedSource(ServerLevel level, int chunkX, int chunkZ) {
+        Object container = containers.get(level);
+        if (container == null) return null;
+        Object subLevel = bridge.changedSubLevel(container, chunkX, chunkZ);
+        if (subLevel == null) return null;
+        var source = sources.get(key(level, bridge.id(subLevel)));
+        return source != null && source.live == subLevel ? source : null;
     }
 
     private static SubLevelData.Key key(ServerLevel level, java.util.UUID id) {
@@ -111,10 +135,10 @@ public final class SableSources {
             if (container == null) continue;
             if (containers.put(level, container) != container)
                 bridge.observe(container, (subLevel, unload) -> {
-                    if (instance == this) onRemoved(key(level, bridge.id(subLevel)), subLevel, unload);
+                    if (instance == this) onRemoved(level, key(level, bridge.id(subLevel)), subLevel, unload);
                 });
             if (scan != null) continue;
-            for (Object subLevel : bridge.all(container)) if (!bridge.removed(subLevel)) sample(key(level, bridge.id(subLevel)), subLevel, false);
+            for (Object subLevel : bridge.all(container)) if (!bridge.removed(subLevel)) sample(level, key(level, bridge.id(subLevel)), subLevel, false);
         }
         for (var source : sources.values()) {
             if (source.persisted != null && source.persisted.isDone()) {
@@ -124,11 +148,24 @@ public final class SableSources {
         }
     }
 
-    private Source sample(SubLevelData.Key key, Object subLevel, boolean force) {
-        var bounds = bridge.plotBounds(bridge.plot(subLevel));
+    private Source sample(ServerLevel level, SubLevelData.Key key, Object subLevel, boolean force) {
+        Object plot = bridge.plot(subLevel);
+        var bounds = bridge.plotBounds(plot);
         if (!bounds.nonempty()) return null;
         var source = sources.computeIfAbsent(key, ignored -> new Source());
         boolean newInstance = source.live != subLevel;
+        if (newInstance) { source.pendingBeChecks.clear(); source.capturedBeHashes.clear(); }
+        else if ((force || tick % 10 == 0) && (force || capture == null || capture.live != subLevel)) checkVisualTags(source);
+        var pose = bridge.pose(subLevel, key, tick, source.version, false, bounds);
+        float radius = pose.boundingRadius();
+        if (Platform.isLoaded("create")) {
+            var parts = CreateSubLevelContraptions.sample(level, bridge.contraptions(plot), bridge.plotChunkBounds(plot, bounds), pose);
+            if (source.fingerprint != parts.fingerprint()) {
+                source.dirtyRevision++; source.lastDirtyTick = tick;
+                source.fingerprint = parts.fingerprint();
+            }
+            source.parts = parts.parts(); radius = parts.radius();
+        }
         if (!bounds.equals(source.bounds)) { source.dirtyRevision++; source.lastDirtyTick = tick; }
         if (newInstance || source.dirtyRevision != source.versionRevision
                 && (force || tick - source.lastDirtyTick >= 10 || tick - source.versionTick >= 20)) {
@@ -136,25 +173,49 @@ public final class SableSources {
             source.versionRevision = source.dirtyRevision; source.versionTick = tick;
             source.unavailable = null; source.persisted = null;
         }
-        source.live = subLevel; source.bounds = bounds;
-        source.pose = bridge.pose(subLevel, key, tick, source.version, false, bounds);
+        source.live = subLevel; source.bounds = bounds; source.level = level;
+        if (!newInstance && source.pose.shapeVersion() == source.version) radius = Math.max(radius, source.pose.boundingRadius());
+        source.pose = new SubLevelData.Pose(key, tick, pose.x(), pose.y(), pose.z(), pose.qx(), pose.qy(), pose.qz(), pose.qw(),
+                pose.rx(), pose.ry(), pose.rz(), radius, source.version, false);
         return source;
     }
 
-    private void onRemoved(SubLevelData.Key key, Object subLevel, boolean unload) {
-        if (unload) { sleep(key, subLevel, 0); return; }
+    private void checkVisualTags(Source source) {
+        var positions = source.pendingBeChecks.iterator();
+        boolean changed = false;
+        while (positions.hasNext()) {
+            long packed = positions.nextLong();
+            var pos = BlockPos.of(packed);
+            var chunk = source.level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+            if (chunk == null) continue;
+            var entity = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
+            int hash = entity == null ? 0 : SableVisualTags.hash(SableVisualTags.updateTag(entity));
+            if (hash != source.capturedBeHashes.get(packed)) {
+                if (hash == 0) source.capturedBeHashes.remove(packed);
+                else if (source.capturedBeHashes.size() < SubLevelShapeCodec.MAX_BLOCK_ENTITIES || source.capturedBeHashes.containsKey(packed))
+                    source.capturedBeHashes.put(packed, hash);
+                else continue;
+                changed = true;
+            }
+        }
+        source.pendingBeChecks.clear();
+        if (changed) { source.dirtyRevision++; source.lastDirtyTick = tick; }
+    }
+
+    private void onRemoved(ServerLevel level, SubLevelData.Key key, Object subLevel, boolean unload) {
+        if (unload) { sleep(level, key, subLevel, 0); return; }
         sources.remove(key);
         var guard = generations.computeIfAbsent(key, ignored -> new SableStore.Generation());
         shapes.delete(key, guard, guard.advance());
     }
 
-    private void sleep(SubLevelData.Key key, Object subLevel, long stopDeadline) {
+    private void sleep(ServerLevel level, SubLevelData.Key key, Object subLevel, long stopDeadline) {
         tick = server.getTickCount();
-        var source = sample(key, subLevel, true);
+        var source = sample(level, key, subLevel, true);
         if (source == null) return;
         var p = source.pose;
         source.pose = new SubLevelData.Pose(key, tick, p.x(), p.y(), p.z(), p.qx(), p.qy(), p.qz(), p.qw(), p.rx(), p.ry(), p.rz(), p.boundingRadius(), p.shapeVersion(), true);
-        source.live = null;
+        source.live = null; source.level = null;
         var shape = new SableShapes.Key(key, source.version);
         SableShapes.Snapshot snapshot = null;
         if (!shapes.contains(shape) && source.unavailable == null) {
@@ -170,6 +231,8 @@ public final class SableSources {
                 else snapshot = finalCapture.snapshot();
             }
         }
+        source.parts = List.of();
+        source.pendingBeChecks.clear(); source.capturedBeHashes.clear();
         var guard = generations.get(key);
         if (source.unavailable == null) {
             source.persisted = shapes.persist(source.pose, snapshot, guard, guard.current());
@@ -218,7 +281,10 @@ public final class SableSources {
             if (capture == null) capture = new Capture(key, source.live, source);
             if (!captureStep(capture, 0)) break;
             if (capture.tooLarge) source.unavailable = UnavailableReason.CAPTURE_LIMIT;
-            else shapes.encode(key, capture.snapshot(), tick);
+            else {
+                source.capturedBeHashes = capture.beHashes;
+                shapes.encode(key, capture.snapshot(), tick);
+            }
             capture = null;
             break;
         }
@@ -240,30 +306,89 @@ public final class SableSources {
         private final int x, y, z;
         private final java.util.Iterator<?> holders;
         private final List<SableShapes.SectionCopy> sections = new ArrayList<>();
+        private final ClientSableView.Bounds bounds;
+        private final Map<Long, SubLevelData.LightEmitter> emitters = new LinkedHashMap<>();
+        private final List<SubLevelData.BlockEntityTag> tags = new ArrayList<>();
+        private final Long2IntOpenHashMap beHashes = new Long2IntOpenHashMap();
+        private final SubLevelShapeCodec.TagBudget tagBudget = new SubLevelShapeCodec.TagBudget();
+        private final CreateSubLevelContraptions.Capture contraptions;
+        private final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         private LevelChunk chunk;
-        private int index;
+        private java.util.Iterator<BlockEntity> blockEntities;
+        private SableShapes.SectionCopy lights;
+        private int index, lightIndex;
         private boolean tooLarge;
 
         Capture(SableShapes.Key key, Object live, Source source) {
             this.key = key; this.live = live; revision = source.dirtyRevision;
-            var b = source.bounds;
-            x = SubLevelData.midpoint(b.minX(), b.maxX()); y = SubLevelData.midpoint(b.minY(), b.maxY()); z = SubLevelData.midpoint(b.minZ(), b.maxZ());
+            bounds = source.bounds;
+            x = SubLevelData.midpoint(bounds.minX(), bounds.maxX()); y = SubLevelData.midpoint(bounds.minY(), bounds.maxY());
+            z = SubLevelData.midpoint(bounds.minZ(), bounds.maxZ());
             holders = List.copyOf(bridge.holders(bridge.plot(live))).iterator();
+            contraptions = Platform.isLoaded("create") && !source.parts.isEmpty()
+                    ? new CreateSubLevelContraptions.Capture(source.parts, x, y, z, tagBudget) : null;
         }
         boolean step(long deadline) {
             while (System.nanoTime() < deadline) {
+                if (lights != null) {
+                    int end = Math.min(4096, lightIndex + 64);
+                    while (lightIndex < end) {
+                        int i = lightIndex++, dx = i & 15, dy = i >> 8, dz = (i >> 4) & 15;
+                        var state = lights.states().get(dx, dy, dz);
+                        if (!state.isAir()) recordLight(state, pos.set(lights.x() + dx, lights.y() + dy, lights.z() + dz));
+                    }
+                    if (lightIndex == 4096) lights = null;
+                    continue;
+                }
                 if (chunk == null || index == chunk.getSectionsCount()) {
-                    if (!holders.hasNext()) return true;
+                    if (blockEntities != null && blockEntities.hasNext()) {
+                        var entity = blockEntities.next();
+                        var at = entity.getBlockPos();
+                        if (!inside(at)) continue;
+                        var state = chunk.getBlockState(at);
+                        if (state.isAir()) continue;
+                        recordLight(state, at);
+                        if (!tagBudget.full() || beHashes.size() < SubLevelShapeCodec.MAX_BLOCK_ENTITIES) {
+                            var update = SableVisualTags.updateTag(entity);
+                            if (beHashes.size() < SubLevelShapeCodec.MAX_BLOCK_ENTITIES && update != null && !update.isEmpty())
+                                beHashes.put(at.asLong(), SableVisualTags.hash(update));
+                            var tag = SableVisualTags.bounded(at.getX() - x, at.getY() - y, at.getZ() - z, update, tagBudget);
+                            if (tag != null) tags.add(tag);
+                        }
+                        continue;
+                    }
+                    if (!holders.hasNext()) {
+                        try { return contraptions == null || contraptions.step(deadline); }
+                        catch (SubLevelShapeCodec.LimitException e) { tooLarge = true; return true; }
+                    }
                     chunk = bridge.chunk(holders.next()); index = 0;
+                    blockEntities = List.copyOf(chunk.getBlockEntities().values()).iterator();
                 }
                 var section = chunk.getSections()[index++];
                 if (section.hasOnlyAir()) continue;
                 if (sections.size() == MAX_SECTIONS) { tooLarge = true; return true; }
-                sections.add(new SableShapes.SectionCopy(chunk.getPos().getMinBlockX(), (chunk.getMinSection() + index - 1) << 4,
-                        chunk.getPos().getMinBlockZ(), section.getStates().copy()));
+                var copied = new SableShapes.SectionCopy(chunk.getPos().getMinBlockX(), (chunk.getMinSection() + index - 1) << 4,
+                        chunk.getPos().getMinBlockZ(), section.getStates().copy());
+                sections.add(copied);
+                if (section.maybeHas(state -> state.getLightEmission() > 0)) { lights = copied; lightIndex = 0; }
             }
             return false;
         }
-        SableShapes.Snapshot snapshot() { return new SableShapes.Snapshot(x, y, z, List.copyOf(sections)); }
+        private boolean inside(BlockPos p) {
+            return p.getX() >= bounds.minX() && p.getX() <= bounds.maxX() && p.getY() >= bounds.minY() && p.getY() <= bounds.maxY()
+                    && p.getZ() >= bounds.minZ() && p.getZ() <= bounds.maxZ() && Math.abs((long) p.getX() - x) <= 4096
+                    && Math.abs((long) p.getY() - y) <= 2047 && Math.abs((long) p.getZ() - z) <= 4096;
+        }
+        private void recordLight(net.minecraft.world.level.block.state.BlockState state, BlockPos p) {
+            if (!inside(p)) return;
+            int emission = state.getLightEmission(chunk.getLevel(), p);
+            if (emission == 0) emitters.remove(p.asLong());
+            else if (emitters.size() < SubLevelShapeCodec.MAX_BLOCKS || emitters.containsKey(p.asLong()))
+                emitters.put(p.asLong(), new SubLevelData.LightEmitter(p.getX() - x, p.getY() - y, p.getZ() - z, emission));
+        }
+        SableShapes.Snapshot snapshot() {
+            return new SableShapes.Snapshot(x, y, z, sections, List.copyOf(emitters.values()), tags,
+                    contraptions == null ? List.of() : contraptions.result);
+        }
     }
 }

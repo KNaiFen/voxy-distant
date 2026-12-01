@@ -10,6 +10,7 @@ import dev.voxydistant.objects.QuaternionPoseTimeline;
 import dev.voxydistant.objects.SubLevelPackets;
 import dev.voxydistant.objects.SubLevelShapeCodec;
 import dev.voxydistant.objects.sable.SubLevelData;
+import me.cortex.voxy.client.core.AbstractRenderPipeline;
 import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.client.core.rendering.objects.DistantObjectRenderer;
 import net.minecraft.client.Minecraft;
@@ -60,8 +61,8 @@ public final class SubLevelClient {
         SubLevelPackets.ShapeOffer offer;
         byte[] encoded;
         int offset;
-        Future<SubLevelMeshes.ShapeView> decode;
-        SubLevelMeshes.ShapeView shape;
+        Future<SubLevelData.Shape> decode;
+        SubLevelData.Shape shape;
         SubLevelMeshes meshes;
         String failure;
         Resource(Key key) { this.key = key; }
@@ -86,7 +87,7 @@ public final class SubLevelClient {
     static void offer(SubLevelPackets.ShapeOffer offer) {
         var resource = resources.get(new Key(offer.id(), offer.version()));
         if (resource == null || resource.request != offer.requestId() || resource.offer != null) return;
-        resource.expected = 2L * offer.rawBytes() + offer.encodedBytes() + offer.blocks() * 96L;
+        resource.expected = 2L * offer.rawBytes() + offer.encodedBytes() + Math.min(SubLevelShapeCodec.MAX_BLOCKS, offer.rawBytes() / 4) * 96L;
         boolean accept = reserved + resource.expected <= RECEIVE_LIMIT;
         ObjectProtocol.sendToServer(new SubLevelPackets.ShapeCredit(epoch, offer.id(), offer.version(), offer.requestId(), accept));
         if (!accept) { resource.request = 0; if (resource.expected > RECEIVE_LIMIT) resource.failure = "receive-budget"; return; }
@@ -126,11 +127,12 @@ public final class SubLevelClient {
             if (resource.decode == null && resource.encoded != null && resource.offset == resource.encoded.length) {
                 var offer = resource.offer;
                 var payload = new ColumnCodec.Encoded(offer.compressed(), offer.rawBytes(), resource.encoded);
-                resource.decode = ObjectJobs.submit(() -> new SubLevelMeshes.ShapeView(SubLevelShapeCodec.decode(offer.id(), offer.version(), payload, offer.blocks())));
+                resource.decode = ObjectJobs.submit(() -> SubLevelShapeCodec.decode(offer.id(), offer.version(), payload, offer.blocks()));
             }
             if (resource.decode != null && resource.decode.isDone()) {
                 resource.shape = decoded(resource); resource.decode = null; resource.encoded = null;
-                long retained = resource.shape == null ? 0 : resource.offer.blocks() * 96L;
+                long retained = resource.shape == null ? 0 : resource.offer.rawBytes() + 96L * (resource.shape.blocks().size()
+                        + resource.shape.contraptions().stream().mapToInt(part -> part.blocks().size()).sum());
                 reserved -= resource.receiveBytes - retained; resource.receiveBytes = retained;
             }
             if (resource.request != 0 && resource.shape == null && resource.failure == null) pending++;
@@ -145,7 +147,7 @@ public final class SubLevelClient {
         }
     }
 
-    private static SubLevelMeshes.ShapeView decoded(Resource resource) {
+    private static SubLevelData.Shape decoded(Resource resource) {
         try { return resource.decode.get(); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
         catch (ExecutionException e) {
@@ -161,7 +163,7 @@ public final class SubLevelClient {
         }
     }
 
-    static boolean render(Viewport<?> view, double displayTick, long localTick, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
+    static boolean render(AbstractRenderPipeline pipeline, Viewport<?> view, double displayTick, long localTick, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
         if (vehicles.isEmpty()) return false;
         var mc = Minecraft.getInstance();
         var sable = SableBridge.client(mc.level);
@@ -171,11 +173,11 @@ public final class SubLevelClient {
             if (resource.shape == null || resource.failure != null) continue;
             if (resource.meshes == null) {
                 if (gpu + SubLevelMeshes.MAX_BYTES > GPU_LIMIT) continue;
-                resource.meshes = new SubLevelMeshes(resource.shape);
+                resource.meshes = new SubLevelMeshes(resource.shape, mc.level.dimensionType().hasSkyLight());
                 resource.gpuBytes = SubLevelMeshes.MAX_BYTES; gpu += resource.gpuBytes;
             }
             if (resource.meshes.complete()) continue;
-            resource.meshes.step(); captured = true;
+            resource.meshes.step(VirtualShapeLevel.of(mc.level), pipeline); captured = true;
             if (resource.meshes.failed()) resource.failure = "mesh-budget";
             if (resource.meshes.complete() || resource.meshes.failed()) {
                 int bytes = resource.meshes.bytes(); gpu -= resource.gpuBytes - bytes; resource.gpuBytes = bytes;
@@ -199,7 +201,7 @@ public final class SubLevelClient {
             var resource = resources.get(Key.of(current));
             if (resource == null || resource.meshes == null || !resource.meshes.complete() || resource.meshes.meshes().isEmpty()) continue;
             if (!view.frustum.testSphere((float) x, (float) y, (float) z, Math.max(pose.boundingRadius(), current.boundingRadius()))) continue;
-            var shape = resource.shape.shape;
+            var shape = resource.shape;
             SubLevelData.anchorWorld(pose.x(), pose.y(), pose.z(), pose.qx(), pose.qy(), pose.qz(), pose.qw(), pose.rx(), pose.ry(), pose.rz(),
                     shape.originX(), shape.originY(), shape.originZ(), anchor);
             vehicle.root.identity().rotate(rotation.set(pose.qx(), pose.qy(), pose.qz(), pose.qw()).normalize());
@@ -240,7 +242,7 @@ public final class SubLevelClient {
         else retired.add(resource);
     }
     private static void clearResources() { for (var resource : resources.values()) release(resource); resources.clear(); }
-    static void close() { clearDraws(); epoch = 0; clearResources(); vehicles.clear(); }
+    static void close() { clearDraws(); epoch = 0; clearResources(); vehicles.clear(); VirtualShapeLevel.clearCache(); }
     static Map<String, Object> diagnostics(long tick) {
         int dormant = 0, stale = 0;
         for (var vehicle : vehicles.values()) {

@@ -442,7 +442,7 @@ public final class ObjectClient {
         var mc = Minecraft.getInstance();
         if (epoch == 0 && !submitted) return;
         if (current != pipeline) {
-            clearDraws(); pipeline = current;
+            clearDraws(); pipeline = current; SubLevelClient.reload();
             if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
         }
         instances.clear(); visible = 0; vanilla = 0;
@@ -462,7 +462,7 @@ public final class ObjectClient {
             switch ((captureLane + n) % 3) {
                 case 0 -> captured |= TrackClient.render(view, instances, !captured);
                 case 1 -> captured |= dynamic && renderObjects(view, displayTick, !captured);
-                case 2 -> captured |= subscription.enabled() && SubLevelClient.render(view, displayTick, localTick, instances, !captured);
+                case 2 -> captured |= subscription.enabled() && SubLevelClient.render(current, view, displayTick, localTick, instances, !captured);
             }
         }
         captureLane = (captureLane + 1) % 3;

@@ -9,7 +9,7 @@ import net.minecraft.server.level.ServerPlayer;
 
 /** Optional object stream; independent of terrain protocol and receive sessions. */
 public final class ObjectProtocol {
-    public static final PacketTransport TRANSPORT = new PacketTransport(ResourceLocation.fromNamespaceAndPath("voxy_distant", "objects"), "6");
+    public static final PacketTransport TRANSPORT = new PacketTransport(ResourceLocation.fromNamespaceAndPath("voxy_distant", "objects"), "7");
 
     public static void register() {
         TRANSPORT.register(0, ObjectPackets.Reset.class, ObjectPackets::writeReset, ObjectPackets::readReset,

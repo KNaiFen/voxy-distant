@@ -1,27 +1,41 @@
 package dev.voxydistant.client.objects;
 
+import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.logging.LogUtils;
+import dev.voxydistant.objects.SubLevelShapeCodec;
 import dev.voxydistant.objects.sable.SubLevelData;
 import dev.voxydistant.platform.ModelDataAccess;
-import it.unimi.dsi.fastutil.floats.FloatArrayList;
+import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import me.cortex.voxy.client.core.AbstractRenderPipeline;
 import me.cortex.voxy.client.core.rendering.objects.ObjectMesh;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
-import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.material.FluidState;
+//? if >=1.21.1 {
+import net.neoforged.neoforge.client.model.data.ModelData;
+//?} else {
+/*import net.minecraftforge.client.model.data.ModelData;
+*///?}
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 import org.lwjgl.system.MemoryUtil;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -30,159 +44,354 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Captures a complete shape privately before it becomes eligible for rendering. */
+/** Builds meshes privately in slices; captured block entities only live while a part is baking. */
 final class SubLevelMeshes implements AutoCloseable {
     static final int MAX_BYTES = 16 * 1024 * 1024;
-    private static final int CHUNK_FLOATS = 682 * 48;
+    private static final int STRIDE = ObjectMesh.RICH_STRIDE, CHUNK_BYTES = 496 * 6 * STRIDE;
     private static final Direction[] FACES = {Direction.DOWN, Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST, null};
     private static final int[] TRIANGLES = {0, 1, 2, 0, 2, 3};
-    private static final Set<BlockState> WARNED = new HashSet<>();
+    private static final Set<Class<?>> FAILED_BERS = new HashSet<>(), OVERSIZED_BERS = new HashSet<>(), WARNED_ENTITIES = new HashSet<>();
+    private static final Set<BlockState> WARNED_MODELS = new HashSet<>();
+    private enum Phase { STATES, EMITTERS, ENTITIES, TAGS, LIGHT_SEEDS, CHILD_SEEDS, LIGHTING, MESH }
 
-    static final class ShapeView implements BlockGetter {
-        final SubLevelData.Shape shape;
-        private final Long2ObjectOpenHashMap<BlockState> states;
+    static final class ShapeView {
+        final List<SubLevelData.Block> blocks;
+        final List<SubLevelData.LightEmitter> emitters;
+        final List<SubLevelData.BlockEntityTag> tags;
+        final Long2ObjectOpenHashMap<BlockEntity> entities = new Long2ObjectOpenHashMap<>();
+        final Long2ByteOpenHashMap emission = new Long2ByteOpenHashMap();
+        final Quaternionf rotation;
+        final Vector3f translation;
+        private final Long2ObjectOpenHashMap<BlockState> states = new Long2ObjectOpenHashMap<>();
+        private final Vector3f scratch = new Vector3f();
+
         ShapeView(SubLevelData.Shape shape) {
-            this.shape = shape;
-            states = new Long2ObjectOpenHashMap<>(shape.blocks().size());
-            states.defaultReturnValue(Blocks.AIR.defaultBlockState());
-            for (var block : shape.blocks()) states.put(block.pos(), block.state());
+            blocks = shape.blocks(); emitters = shape.emitters(); tags = shape.blockEntities();
+            rotation = null; translation = null;
         }
-        public BlockState getBlockState(BlockPos pos) { return states.get(pos.asLong()); }
-        public FluidState getFluidState(BlockPos pos) { return getBlockState(pos).getFluidState(); }
-        public BlockEntity getBlockEntity(BlockPos pos) { return null; }
-        public int getMinBuildHeight() { return -2048; }
-        public int getHeight() { return 4096; }
+        ShapeView(SubLevelData.SubContraption part) {
+            blocks = part.blocks(); emitters = part.emitters(); tags = part.blockEntities();
+            rotation = rotation(part); translation = new Vector3f(part.tx(), part.ty(), part.tz());
+        }
+        BlockState getBlockState(BlockPos pos) { return states.getOrDefault(pos.asLong(), Blocks.AIR.defaultBlockState()); }
+        BlockEntity getBlockEntity(BlockPos pos) { return entities.get(pos.asLong()); }
+        BlockPos parentPos(BlockPos pos) {
+            if (rotation == null) return pos;
+            rotation.transform(scratch.set(pos.getX() + .5f, pos.getY() + .5f, pos.getZ() + .5f)).add(translation);
+            return BlockPos.containing(scratch.x, scratch.y, scratch.z);
+        }
     }
 
-    private static final class Geometry {
-        final List<List<BakedQuad>> faces = new ArrayList<>(FACES.length);
-        boolean full = true;
-        Geometry() { for (int i = 0; i < FACES.length; i++) faces.add(new ArrayList<>()); }
-    }
-
-    private final ShapeView view;
-    private final Map<BlockState, Geometry> geometry = new HashMap<>();
+    private record Quad(BakedQuad model, Direction side) {}
+    private final List<SubLevelData.SubContraption> parts;
+    private final Map<BlockState, List<Quad>> geometry = new HashMap<>();
     private final List<ObjectMesh> meshes = new ArrayList<>();
-    private final FloatArrayList vertices = new FloatArrayList(CHUNK_FLOATS);
+    private ByteBuffer staging = ByteBuffer.allocate(CHUNK_BYTES).order(ByteOrder.nativeOrder());
     private final RandomSource random = RandomSource.create(42);
-    private final BlockPos.MutableBlockPos position = new BlockPos.MutableBlockPos(), neighbor = new BlockPos.MutableBlockPos();
-    private int classify, emit, face, classifiedQuads, bytes;
+    private final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+    private final Vector3f vertex = new Vector3f(), normal = new Vector3f();
+    private ShapeView view;
+    private SubLevelLighting lighting;
+    private Phase phase = Phase.STATES;
+    private int index, partIndex, seedPart, seedIndex, bytes, cachedQuads;
+    private Quaternionf seedRotation;
     private boolean complete, failed;
-    private BlockState state;
-    private Geometry pending;
+
+    private SubLevelData.Block block;
     private BakedModel model;
+    private ModelData data;
     private Iterator<RenderType> layers;
     private RenderType layer;
+    private int face;
     private Iterator<BakedQuad> quads;
+    private List<Quad> building;
+    private boolean cacheable;
+    private Iterator<Quad> drawing;
+    private List<SubLevelBerCapture.Vertex> ber;
+    private int berIndex, material, emission;
+    private boolean checkBer;
 
-    SubLevelMeshes(ShapeView view) { this.view = view; }
+    SubLevelMeshes(SubLevelData.Shape shape, boolean hasSky) {
+        view = new ShapeView(shape); parts = shape.contraptions(); lighting = new SubLevelLighting(hasSky);
+    }
 
-    void step() {
+    void step(VirtualShapeLevel level, AbstractRenderPipeline pipeline) {
         long deadline = System.nanoTime() + 500_000;
-        int work = 0;
-        var blocks = view.shape.blocks();
-        while (!failed && System.nanoTime() < deadline && vertices.size() < CHUNK_FLOATS) {
-            if (pending != null) { classifyStep(); continue; }
-            if (classify < blocks.size()) {
-                if (work++ == 32) break;
-                var candidate = blocks.get(classify++).state();
-                if (candidate.getRenderShape() != RenderShape.MODEL || geometry.containsKey(candidate)) continue;
-                state = candidate;
-                pending = new Geometry();
-                try {
-                    model = Minecraft.getInstance().getBlockRenderer().getBlockModel(state);
-                    random.setSeed(42);
-                    layers = model.getRenderTypes(state, random, ModelDataAccess.EMPTY).iterator();
-                } catch (RuntimeException e) { rejectState(e); }
-                continue;
-            }
-            if (quads != null && quads.hasNext()) { emitQuad(quads.next()); continue; }
-            if (state == null) {
-                if (emit == blocks.size() || work++ == 32) break;
-                var block = blocks.get(emit++);
-                if (geometry.get(block.state()) == null) continue;
-                state = block.state(); position.set(block.dx(), block.dy(), block.dz()); face = 0;
-            }
-            if (face == FACES.length) { state = null; quads = null; continue; }
-            Direction side = FACES[face];
-            var faceQuads = geometry.get(state).faces.get(face++);
-            quads = null;
-            if (faceQuads.isEmpty()) continue;
-            if (side != null) {
-                neighbor.set(position).move(side);
-                Geometry adjacent = geometry.get(view.getBlockState(neighbor));
-                if (adjacent != null && adjacent.full && !Block.shouldRenderFace(state, view, position, side, neighbor)) continue;
-            }
-            quads = faceQuads.iterator();
-        }
-        if (failed) { close(); return; }
-        complete = pending == null && classify == blocks.size() && emit == blocks.size() && state == null;
-        if (!vertices.isEmpty() && (vertices.size() == CHUNK_FLOATS || complete)) {
-            var buffer = MemoryUtil.memAllocFloat(vertices.size());
-            try {
-                buffer.put(vertices.elements(), 0, vertices.size()).flip();
-                meshes.add(new ObjectMesh(buffer)); bytes += vertices.size() * Float.BYTES;
-            } finally { MemoryUtil.memFree(buffer); }
-            vertices.clear();
-        }
-        if (complete) { geometry.clear(); vertices.trim(); }
-    }
-
-    private void classifyStep() {
+        level.attach(view, lighting);
         try {
-            if (quads != null && quads.hasNext()) {
-                var quad = quads.next();
-                if (quad.isTinted()) pending.full = false;
-                else if (++classifiedQuads > MAX_BYTES / (48 * Float.BYTES)) failed = true;
-                else pending.faces.get(face - 1).add(quad);
-            } else if (layer == null || face == FACES.length) {
-                quads = null;
-                if (!layers.hasNext()) {
-                    if (pending.faces.stream().allMatch(List::isEmpty)) pending.full = false;
-                    geometry.put(state, pending); finishState(); return;
+            while (!failed && !complete && staging.remaining() >= 6 * STRIDE && System.nanoTime() < deadline) {
+                switch (phase) {
+                    case STATES -> {
+                        if (index == view.blocks.size()) { advance(Phase.EMITTERS); continue; }
+                        var item = view.blocks.get(index++);
+                        view.states.put(item.pos(), item.state());
+                    }
+                    case EMITTERS -> {
+                        if (index == view.emitters.size()) { advance(Phase.ENTITIES); continue; }
+                        var item = view.emitters.get(index++);
+                        view.emission.put(item.pos(), (byte) Math.max(item.emission(), view.emission.get(item.pos())));
+                        if (view.rotation == null) lighting.seed(BlockPos.of(item.pos()), item.emission());
+                    }
+                    case ENTITIES -> {
+                        if (index == view.blocks.size() || view.entities.size() == SubLevelShapeCodec.MAX_BLOCK_ENTITIES) { advance(Phase.TAGS); continue; }
+                        var item = view.blocks.get(index++);
+                        if (item.state().getBlock() instanceof EntityBlock factory) createEntity(level, item, factory);
+                    }
+                    case TAGS -> {
+                        if (index == view.tags.size()) { advance(Phase.LIGHT_SEEDS); continue; }
+                        var tag = view.tags.get(index++);
+                        var entity = view.entities.get(tag.pos());
+                        if (entity != null) restoreTag(level, entity, tag);
+                    }
+                    case LIGHT_SEEDS -> {
+                        if (index == view.blocks.size()) { advance(view.rotation == null ? Phase.CHILD_SEEDS : Phase.MESH); continue; }
+                        var item = view.blocks.get(index++);
+                        pos.set(item.dx(), item.dy(), item.dz());
+                        int dynamic = offlineEmission(level, item.state());
+                        if (dynamic > view.emission.get(item.pos())) view.emission.put(item.pos(), (byte) dynamic);
+                        if (view.rotation == null) { lighting.addBlock(pos); lighting.seed(pos, dynamic); }
+                    }
+                    case CHILD_SEEDS -> {
+                        if (seedPart == parts.size()) { advance(Phase.LIGHTING); continue; }
+                        var part = parts.get(seedPart);
+                        if (seedIndex == part.emitters().size()) { seedPart++; seedIndex = 0; seedRotation = null; continue; }
+                        if (seedRotation == null) seedRotation = rotation(part);
+                        var item = part.emitters().get(seedIndex++);
+                        seedRotation.transform(vertex.set(item.dx() + .5f, item.dy() + .5f, item.dz() + .5f)).add(part.tx(), part.ty(), part.tz());
+                        lighting.seed(BlockPos.containing(vertex.x, vertex.y, vertex.z), item.emission());
+                    }
+                    case LIGHTING -> { if (lighting.step(level, deadline)) advance(Phase.MESH); }
+                    case MESH -> {
+                        if (block != null) meshStep(level);
+                        else if (index < view.blocks.size()) beginBlock(level, pipeline, view.blocks.get(index++));
+                        else if (partIndex < parts.size()) {
+                            view = new ShapeView(parts.get(partIndex++));
+                            level.attach(view, lighting);
+                            advance(Phase.STATES);
+                        } else complete = true;
+                    }
                 }
-                layer = layers.next(); face = 0;
-                if (layer != RenderType.solid() && layer != RenderType.cutout() && layer != RenderType.cutoutMipped()) {
-                    pending.full = false; layer = null;
-                }
-            } else {
-                random.setSeed(42);
-                quads = model.getQuads(state, FACES[face++], random, ModelDataAccess.EMPTY, layer).iterator();
             }
-        } catch (RuntimeException e) { rejectState(e); }
+        } finally { level.detach(); }
+        if (failed) { close(); return; }
+        if (staging.position() != 0 && (staging.remaining() < 6 * STRIDE || complete)) upload();
+        if (complete) clearCapture();
     }
 
-    private void rejectState(RuntimeException e) {
-        if (WARNED.add(state)) LogUtils.getLogger().warn("Could not capture sublevel block model {} with empty model data", state, e);
-        for (var face : pending.faces) classifiedQuads -= face.size();
-        geometry.put(state, null); finishState();
-    }
+    private void advance(Phase next) { phase = next; index = 0; }
+    private static Quaternionf rotation(SubLevelData.SubContraption part) { return new Quaternionf(part.qx(), part.qy(), part.qz(), part.qw()); }
 
-    private void finishState() {
-        state = null; pending = null; model = null; layers = null; layer = null; quads = null;
-    }
-
-    private void emitQuad(BakedQuad quad) {
-        if (bytes + (vertices.size() + 48) * Float.BYTES > MAX_BYTES) { failed = true; return; }
-        int[] data = quad.getVertices(); int stride = data.length / 4;
-        for (int index : TRIANGLES) {
-            int offset = index * stride;
-            vertices.add(Float.intBitsToFloat(data[offset]) + position.getX());
-            vertices.add(Float.intBitsToFloat(data[offset + 1]) + position.getY());
-            vertices.add(Float.intBitsToFloat(data[offset + 2]) + position.getZ());
-            int normal = data[offset + 7];
-            vertices.add((byte) normal / 127f); vertices.add((byte) (normal >> 8) / 127f); vertices.add((byte) (normal >> 16) / 127f);
-            vertices.add(Float.intBitsToFloat(data[offset + 4])); vertices.add(Float.intBitsToFloat(data[offset + 5]));
+    private void createEntity(VirtualShapeLevel level, SubLevelData.Block block, EntityBlock factory) {
+        try {
+            var entity = factory.newBlockEntity(BlockPos.of(block.pos()), block.state());
+            if (entity != null) { entity.setLevel(level); view.entities.put(block.pos(), entity); }
+        } catch (Throwable e) {
+            if (WARNED_ENTITIES.add(factory.getClass())) LogUtils.getLogger().warn("Could not create offline block entity for {}", block.state(), e);
         }
+    }
+
+    private static void restoreTag(VirtualShapeLevel level, BlockEntity entity, SubLevelData.BlockEntityTag tag) {
+        try {
+            //? if >=1.21.1 {
+            entity.handleUpdateTag(tag.tag().copy(), level.registryAccess());
+            //?} else {
+            /*entity.handleUpdateTag(tag.tag().copy());
+            *///?}
+        } catch (Throwable e) {
+            if (WARNED_ENTITIES.add(entity.getClass())) LogUtils.getLogger().warn("Could not restore offline block entity {}", entity.getType(), e);
+        }
+    }
+
+    private void beginBlock(VirtualShapeLevel level, AbstractRenderPipeline pipeline, SubLevelData.Block item) {
+        block = item; pos.set(item.dx(), item.dy(), item.dz());
+        var state = item.state();
+        emission = view.emission.get(item.pos());
+        material = pipeline == null ? 0 : pipeline.blockMaterialId(state);
+        var entity = view.entities.get(item.pos());
+        checkBer = entity != null;
+        if (state.getRenderShape() != RenderShape.MODEL) return;
+        try {
+            model = Minecraft.getInstance().getBlockRenderer().getBlockModel(state);
+            data = safeModelData(level, state, entity == null ? ModelDataAccess.EMPTY : safeBeModelData(entity));
+            cacheable = entity == null && data == ModelDataAccess.EMPTY;
+            var cached = cacheable ? geometry.get(state) : null;
+            if (cached != null) drawing = cached.iterator();
+            else {
+                building = new ArrayList<>();
+                random.setSeed(state.getSeed(pos));
+                layers = model.getRenderTypes(state, random, data).iterator();
+            }
+        } catch (RuntimeException e) { rejectModel(e); }
+    }
+
+    private int offlineEmission(VirtualShapeLevel level, BlockState state) {
+        try { return state.getLightEmission(level, pos); }
+        catch (RuntimeException e) {
+            warnModel(state, e);
+            return state.getLightEmission();
+        }
+    }
+
+    private ModelData safeModelData(VirtualShapeLevel level, BlockState state, ModelData initial) {
+        try { return model.getModelData(level, pos, state, initial); }
+        catch (RuntimeException e) {
+            warnModel(state, e);
+            return initial;
+        }
+    }
+
+    static ModelData safeBeModelData(BlockEntity entity) {
+        try { return entity.getModelData(); }
+        catch (RuntimeException e) {
+            if (WARNED_ENTITIES.add(entity.getClass())) LogUtils.getLogger().warn("Could not query offline model data for {}", entity.getType(), e);
+            return ModelDataAccess.EMPTY;
+        }
+    }
+
+    private void meshStep(VirtualShapeLevel level) {
+        try {
+            if (building != null) { collectQuad(); return; }
+            if (drawing != null) {
+                if (drawing.hasNext()) { emitQuad(level, drawing.next()); return; }
+                drawing = null;
+            }
+        } catch (RuntimeException e) { rejectModel(e); }
+        if (checkBer) {
+            checkBer = false;
+            captureBer(view.entities.get(block.pos()));
+        } else if (ber != null && berIndex < ber.size()) {
+            if (!reserve(3)) return;
+            for (int i = 0; i < 3; i++) {
+                var v = ber.get(berIndex++);
+                int light = view.rotation == null ? lighting.sample(pos, null, emission) : transformedLight(v.x(), v.y(), v.z());
+                put(v.x(), v.y(), v.z(), v.nx(), v.ny(), v.nz(), v.u(), v.v(), v.color(),
+                        Math.max(light & 15, v.blockLight()) | (light & 240));
+            }
+        } else { block = null; ber = null; }
+    }
+
+    private static void warnModel(BlockState state, RuntimeException error) {
+        if (WARNED_MODELS.add(state)) LogUtils.getLogger().warn("Could not query offline sublevel block {}", state, error);
+    }
+
+    private void rejectModel(RuntimeException error) {
+        warnModel(block.state(), error);
+        building = null; drawing = null; model = null; data = null; layers = null; layer = null; quads = null;
+    }
+
+    private void collectQuad() {
+        if (quads != null && quads.hasNext()) {
+            if (building.size() == MAX_BYTES / (6 * STRIDE)) { failed = true; return; }
+            building.add(new Quad(quads.next(), FACES[face - 1]));
+        } else if (layer != null && face < FACES.length) {
+            random.setSeed(block.state().getSeed(pos));
+            quads = model.getQuads(block.state(), FACES[face++], random, data, layer).iterator();
+        } else if (layers.hasNext()) {
+            layer = layers.next(); face = 0; quads = null;
+            if (layer != RenderType.solid() && layer != RenderType.cutout() && layer != RenderType.cutoutMipped()) layer = null;
+        } else {
+            if (cacheable && cachedQuads + building.size() <= MAX_BYTES / (6 * STRIDE)) {
+                geometry.put(block.state(), building); cachedQuads += building.size();
+            }
+            drawing = building.iterator();
+            building = null; model = null; data = null; layers = null; layer = null; quads = null;
+        }
+    }
+
+    private void emitQuad(VirtualShapeLevel level, Quad draw) {
+        var quad = draw.model();
+        Direction side = draw.side();
+        var state = block.state();
+        if (side != null) {
+            var adj = pos.relative(side);
+            var adjacent = view.getBlockState(adj);
+            if (adjacent.canOcclude() && adjacent.getRenderShape() == RenderShape.MODEL && view.getBlockEntity(adj) == null
+                    && !Block.shouldRenderFace(state, level, pos, side, adj)) return;
+        }
+        int tint = quad.isTinted() ? Minecraft.getInstance().getBlockColors().getColor(state, level, pos, quad.getTintIndex()) : -1;
+        if (!reserve(6)) return;
+        int[] packed = quad.getVertices();
+        int stride = packed.length / 4;
+        int light = view.rotation == null ? lighting.sample(pos, side, emission) : 0;
+        for (int index : TRIANGLES) {
+            int p = index * stride, n = packed[p + 7], color = packed[p + 3];
+            vertex.set(Float.intBitsToFloat(packed[p]) + pos.getX(), Float.intBitsToFloat(packed[p + 1]) + pos.getY(),
+                    Float.intBitsToFloat(packed[p + 2]) + pos.getZ());
+            normal.set((byte) n / 127f, (byte) (n >> 8) / 127f, (byte) (n >> 16) / 127f);
+            if (n == 0) {
+                var dir = quad.getDirection();
+                normal.set(dir.getStepX(), dir.getStepY(), dir.getStepZ());
+            }
+            if (view.rotation != null) {
+                view.rotation.transform(vertex).add(view.translation);
+                view.rotation.transform(normal).normalize();
+                light = transformedLight(vertex.x, vertex.y, vertex.z);
+            }
+            int r = (color & 255) * (tint >> 16 & 255) / 255;
+            int g = (color >> 8 & 255) * (tint >> 8 & 255) / 255;
+            int b = (color >> 16 & 255) * (tint & 255) / 255;
+            put(vertex.x, vertex.y, vertex.z, normal.x, normal.y, normal.z,
+                    Float.intBitsToFloat(packed[p + 4]), Float.intBitsToFloat(packed[p + 5]), r << 24 | g << 16 | b << 8 | color >>> 24, light);
+        }
+    }
+
+    private void captureBer(BlockEntity entity) {
+        var renderer = Minecraft.getInstance().getBlockEntityRenderDispatcher().getRenderer(entity);
+        if (renderer == null || FAILED_BERS.contains(renderer.getClass())) return;
+        try {
+            var pose = new PoseStack();
+            if (view.rotation != null) {
+                pose.translate(view.translation.x, view.translation.y, view.translation.z);
+                pose.mulPose(view.rotation);
+            }
+            pose.translate(pos.getX(), pos.getY(), pos.getZ());
+            int light = view.rotation == null ? lighting.sample(pos, null, emission) : lighting.sample(view.parentPos(pos), null, emission);
+            var capture = new SubLevelBerCapture();
+            renderer.render(entity, 0, pose, capture, LightTexture.pack(light & 15, light >> 4), OverlayTexture.NO_OVERLAY);
+            ber = capture.finish(); berIndex = 0;
+        } catch (SubLevelBerCapture.LimitException e) {
+            if (OVERSIZED_BERS.add(renderer.getClass())) LogUtils.getLogger().warn("Skipped oversized offline block entity renderer {}", renderer.getClass());
+        } catch (Throwable e) {
+            if (FAILED_BERS.add(renderer.getClass())) LogUtils.getLogger().warn("Could not capture offline block entity renderer {}", renderer.getClass(), e);
+        }
+    }
+
+    private int transformedLight(float x, float y, float z) {
+        var point = BlockPos.containing(x, y, z);
+        return Math.max(emission, lighting.brightness(LightLayer.BLOCK, point)) | (lighting.brightness(LightLayer.SKY, point) << 4);
+    }
+
+    private boolean reserve(int count) {
+        if (bytes + staging.position() + count * STRIDE > MAX_BYTES) { failed = true; return false; }
+        return true;
+    }
+
+    private void put(float x, float y, float z, float nx, float ny, float nz, float u, float v, int color, int light) {
+        staging.putFloat(x).putFloat(y).putFloat(z).putFloat(nx).putFloat(ny).putFloat(nz).putFloat(u).putFloat(v);
+        staging.put((byte) (color >> 24)).put((byte) (color >> 16)).put((byte) (color >> 8)).put((byte) color);
+        staging.put((byte) SubLevelLighting.unorm(light & 15)).put((byte) SubLevelLighting.unorm(light >> 4)).putShort((short) 0).putInt(material);
+    }
+
+    private void upload() {
+        staging.flip();
+        int size = staging.remaining();
+        var buffer = MemoryUtil.memAlloc(size).order(ByteOrder.nativeOrder());
+        try { meshes.add(ObjectMesh.createRich(buffer.put(staging).flip())); bytes += size; }
+        finally { MemoryUtil.memFree(buffer); }
+        staging.clear();
     }
 
     List<ObjectMesh> meshes() { return meshes; }
     int bytes() { return bytes; }
     boolean complete() { return complete; }
     boolean failed() { return failed; }
-    static void reload() { WARNED.clear(); }
-    public void close() {
+    static void reload() { WARNED_MODELS.clear(); WARNED_ENTITIES.clear(); FAILED_BERS.clear(); OVERSIZED_BERS.clear(); }
+    private void clearCapture() {
+        view = null; lighting = null; staging = null; geometry.clear(); block = null;
+        building = null; drawing = null; model = null; data = null; layers = null; layer = null; quads = null; ber = null;
+    }
+    @Override public void close() {
         for (var mesh : meshes) mesh.free();
-        meshes.clear(); vertices.clear(); vertices.trim(); geometry.clear(); finishState(); bytes = 0;
+        meshes.clear(); clearCapture(); bytes = 0;
     }
 }

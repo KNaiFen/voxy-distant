@@ -28,7 +28,14 @@ public final class SableShapes {
     public static final int MAX_PENDING = 2;
     public record Key(SubLevelData.Key object, int version) {}
     public record SectionCopy(int x, int y, int z, PalettedContainer<BlockState> states) {}
-    public record Snapshot(int x, int y, int z, List<SectionCopy> sections) {}
+    public record Snapshot(int x, int y, int z, List<SectionCopy> sections,
+                           List<SubLevelData.LightEmitter> emitters, List<SubLevelData.BlockEntityTag> blockEntities,
+                           List<SubLevelData.SubContraption> contraptions) {
+        public Snapshot {
+            sections = List.copyOf(sections); emitters = List.copyOf(emitters);
+            blockEntities = List.copyOf(blockEntities); contraptions = List.copyOf(contraptions);
+        }
+    }
     private record Result(SableStore.Body body, UnavailableReason unavailable) {}
     private static final class Entry {
         Future<Result> future;
@@ -112,9 +119,10 @@ public final class SableShapes {
                 blocks.add(new SubLevelData.Block((int) dx, (int) dy, (int) dz, state));
             }
         }
-        if (blocks.isEmpty()) return new Result(null, UnavailableReason.MISSING);
+        if (blocks.isEmpty() && snapshot.contraptions().stream().allMatch(part -> part.blocks().isEmpty())) return new Result(null, UnavailableReason.MISSING);
         try {
-            var shape = new SubLevelData.Shape(key.object().id(), key.version(), snapshot.x(), snapshot.y(), snapshot.z(), blocks);
+            var shape = new SubLevelData.Shape(key.object().id(), key.version(), snapshot.x(), snapshot.y(), snapshot.z(), blocks,
+                    snapshot.emitters(), snapshot.blockEntities(), snapshot.contraptions());
             return new Result(new SableStore.Body(SubLevelShapeCodec.encode(shape), blocks.size()), null);
         } catch (SubLevelShapeCodec.LimitException e) { return new Result(null, UnavailableReason.ENCODE_LIMIT); }
     }

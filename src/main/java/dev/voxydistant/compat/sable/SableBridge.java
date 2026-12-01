@@ -5,6 +5,8 @@ import dev.voxydistant.objects.sable.SubLevelData;
 import dev.voxydistant.platform.Platform;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.level.chunk.LevelChunk;
 import org.joml.Quaterniondc;
 import org.joml.Vector3dc;
@@ -122,6 +124,10 @@ public final class SableBridge {
     private static MethodHandle method(Class<?> type, String name, Class<?> result, Class<?>... parameters) throws ReflectiveOperationException {
         return MethodHandles.publicLookup().findVirtual(type, name, MethodType.methodType(result, parameters));
     }
+    private static MethodHandle optional(String type, String name) {
+        try { return MethodHandles.publicLookup().unreflect(sable(type).getMethod(name)); }
+        catch (ReflectiveOperationException | LinkageError | SecurityException e) { return null; }
+    }
     @SuppressWarnings("unchecked")
     private static <T> T call(MethodHandle handle, Object... arguments) {
         try { return (T) handle.invokeWithArguments(arguments); }
@@ -163,6 +169,9 @@ public final class SableBridge {
         private final MethodHandle orientation = method(pose, "orientation", Quaterniondc.class);
         private final MethodHandle chunks = method(plot, "getLoadedChunks", Collection.class);
         private final MethodHandle chunk = method(holder, "getChunk", LevelChunk.class);
+        private final MethodHandle getContraptions = optional("sublevel.plot.ServerLevelPlot", "getContraptions");
+        private final MethodHandle chunkMin = optional("sublevel.plot.LevelPlot", "getChunkMin");
+        private final MethodHandle chunkMax = optional("sublevel.plot.LevelPlot", "getChunkMax");
         private Server() throws ReflectiveOperationException {}
 
         public Object container(ServerLevel level) { return call(getContainer, level); }
@@ -173,6 +182,14 @@ public final class SableBridge {
         public ClientSableView.Bounds plotBounds(Object plot) { return bounds(plot); }
         public Collection<?> holders(Object plot) { return call(chunks, plot); }
         public LevelChunk chunk(Object holder) { return call(chunk, holder); }
+
+        public Collection<?> contraptions(Object plot) { return getContraptions == null ? List.of() : call(getContraptions, plot); }
+        public AABB plotChunkBounds(Object plot, ClientSableView.Bounds bounds) {
+            if (chunkMin == null || chunkMax == null) return null;
+            ChunkPos min = call(chunkMin, plot), max = call(chunkMax, plot);
+            return new AABB(min.getMinBlockX(), (double) bounds.minY() - 16, min.getMinBlockZ(),
+                    max.getMaxBlockX() + 1.0, (double) bounds.maxY() + 16, max.getMaxBlockZ() + 1.0);
+        }
 
         public Object changedSubLevel(Object container, int chunkX, int chunkZ) {
             if (!SableBridge.<Boolean>call(inBounds, container, chunkX, chunkZ)) return null;

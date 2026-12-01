@@ -11,6 +11,7 @@
     "SorterAccessor",
     "ServerChunkMapMixin",
     "ServerBlockMixin",
+    "ServerChunkCacheBlockChangeMixin",
     "ServerLightMixin",
     "VanillaSendMixin",
     "SectionPacketAccessor",
@@ -34,6 +35,9 @@
     //? if >=1.21.1
     "sable.SableSingleRenderMixin",
     "ObjectRenderMixin",
+    "CompositeRenderTypeAccessor",
+    "RenderTypeStateAccessor",
+    "TextureStateAccessor",
     "GameModeAccessor",
     "ClientLightMixin"
   ],
