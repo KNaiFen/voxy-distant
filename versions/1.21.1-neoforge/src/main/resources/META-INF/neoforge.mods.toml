@@ -25,7 +25,7 @@ side="BOTH"
 [[dependencies.${modId}]]
 modId="voxy"
 type="required"
-versionRange="[0.1.32,)"
+versionRange="[0.1.33,)"
 ordering="AFTER"
 side="CLIENT"
 [[dependencies.${modId}]]

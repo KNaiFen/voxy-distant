@@ -21,13 +21,13 @@ side="CLIENT"
 [[dependencies.${modId}]]
 modId="voxy_distant"
 type="required"
-versionRange="[0.2.64,)"
+versionRange="[0.2.65,)"
 ordering="AFTER"
 side="CLIENT"
 [[dependencies.${modId}]]
 modId="voxy"
 type="required"
-versionRange="[0.1.32,)"
+versionRange="[0.1.33,)"
 ordering="AFTER"
 side="CLIENT"
 [[dependencies.${modId}]]

@@ -28,11 +28,11 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 | 安装位置 | 所需 Mod |
 | --- | --- |
 | Forge 1.20.1 客户端 | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.31+`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
-| NeoForge 1.21.1 客户端 | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.32+`、Sodium（实测 `0.8.13`） |
+| NeoForge 1.21.1 客户端 | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.33+`、Sodium（实测 `0.8.13`） |
 | S&R 转向架远景（客户端可选） | 独立 [Noxy Railways Compat](railways-compat/README.md)，配合已有 Create 和 Steam 'n' Rails |
 | 专用服务器 | Voxy Distant；无需安装 Noxy 或客户端渲染 Mod |
 
-把对应平台的安装版 JAR 放入游戏或服务器的 `mods/`：文件名以 `-windows.jar`、`-linux.jar` 或 `-macos-arm64.jar` 结尾。Windows 客户端配套 Noxy 使用 `noxy-0.1.31+1.20.1-legacyforge-windows.jar`，其他平台选择同名平台后缀；替换旧 Voxy/Noxy JAR，并移除已迁入本体的独立 Voxy SR/Shadows；开发包仅用于编译。服务器安装 Voxy Distant 不会强制客户端安装；未安装的客户端可正常进服，仅不接收服务端远景。多人远景传输需要两端安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
+把对应平台的安装版 JAR 放入游戏或服务器的 `mods/`：文件名以 `-windows.jar`、`-linux.jar` 或 `-macos-arm64.jar` 结尾。Windows 客户端配套 Noxy 使用 `noxy-0.1.33+1.20.1-legacyforge-windows.jar` 或 `noxy-0.1.33+1.21.1-neoforge-windows.jar`，其他平台选择同名平台后缀；替换旧 Voxy/Noxy JAR，并移除已迁入本体的独立 Voxy SR/Shadows；开发包仅用于编译。服务器安装 Voxy Distant 不会强制客户端安装；未安装的客户端可正常进服，仅不接收服务端远景。多人远景传输需要两端安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
 
 当前源码已将 Voxy 内部的接收、网格、节点与保存修改迁入配套 Noxy，使用客户端 VD 时必须使用上述 Noxy 版本。公开发行的旧包仍按对应发行说明安装；本次迁移尚未发布。
 
@@ -53,7 +53,9 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 - 单人世界在玩家周围生成远景，复用已经保存的完整 LOD。
 - 多人服务端缓存 L0～L4，按距离选择精度并合批压缩；移动、转向和靠近时继续补齐。
 - 支持已有世界导入、预生成、带宽与内存预算、服务端负载节流，以及客户端手动重建覆盖索引。
-- 当前源码版本 **0.2.64-forge-1.20.1**，地形协议 **20**，独立对象频道 **5**。配套 Noxy `0.1.31+` 仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+- 当前版本 **0.2.65**（支持 Forge 1.20.1 与 NeoForge 1.21.1），地形协议 **20**，独立对象频道 **5**。配套 Noxy（Forge 1.20.1 需 `0.1.31+`、NeoForge 1.21.1 需 `0.1.33+`，推荐均使用 `0.1.33`）仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+
+`0.2.65` 正式支持 Forge 1.20.1 与 NeoForge 1.21.1 双版本，配套 Noxy `0.1.33` 与 Noxy Railways Compat `1.0.2`；修复切维度替换玩家会话时旧维度在途请求串包、联机状态机边界与一致性问题，并优化服务端与远景对象热点。
 
 `0.2.64` 修复后台地形刷新绕过原版待保存队列、可能读到旧区块数据的问题；通过异步读取等待 I/O，完成后再使用现有转换线程。客户端最低依赖沿用 `0.2.63` 的 Noxy `0.1.31`；本版为本地交付，完整验证范围见 [可靠性与性能修复记录](../docs/noxy/reliability-performance-repair-plan-20261023.md)。
 

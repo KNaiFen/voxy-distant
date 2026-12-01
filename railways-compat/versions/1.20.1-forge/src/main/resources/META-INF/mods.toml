@@ -22,7 +22,7 @@ side="CLIENT"
 [[dependencies.noxy_railways_compat]]
 modId="voxy_distant"
 mandatory=true
-versionRange="[0.2.62,)"
+versionRange="[0.2.65,)"
 ordering="AFTER"
 side="CLIENT"
 [[dependencies.noxy_railways_compat]]
