@@ -1,6 +1,7 @@
 package dev.voxydistant.platform;
 
 import dev.voxydistant.compat.create.CreateSources;
+import dev.voxydistant.compat.sable.SableSources;
 import dev.voxydistant.server.RemoteServer;
 import dev.voxydistant.server.objects.ObjectServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -17,10 +18,10 @@ import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 public final class ServerEvents {
     public static void register() {
         var bus = NeoForge.EVENT_BUS;
-        bus.addListener((ServerStartedEvent e) -> { RemoteServer.start(e.getServer()); ObjectServer.start(e.getServer()); });
-        bus.addListener((ServerStoppingEvent e) -> { RemoteServer.stop(); ObjectServer.stop(); });
+        bus.addListener((ServerStartedEvent e) -> { RemoteServer.start(e.getServer()); ObjectServer.start(e.getServer()); SableSources.start(e.getServer()); });
+        bus.addListener((ServerStoppingEvent e) -> { SableSources.stop(); RemoteServer.stop(); ObjectServer.stop(); });
         bus.addListener((ServerTickEvent.Post e) -> {
-            { RemoteServer.serverTick(); ObjectServer.serverTick(); }
+            RemoteServer.serverTick(); SableSources.serverTick(); ObjectServer.serverTick();
         });
         bus.addListener((PlayerEvent.PlayerLoggedInEvent e) -> {
             if (e.getEntity() instanceof ServerPlayer player) { RemoteServer.playerJoined(player); ObjectServer.playerJoined(player); }

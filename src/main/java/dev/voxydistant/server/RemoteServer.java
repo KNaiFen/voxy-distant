@@ -391,6 +391,9 @@ public final class RemoteServer {
     public static boolean tryObjectShapeSend(ServerPlayer player, int bytes, int bandwidthKiB, boolean permitted) {
         return tryObjectSend(player,bytes,bandwidthKiB,ObjectSendArbiter.Lane.TRAIN,permitted);
     }
+    public static boolean trySubLevelShapeSend(ServerPlayer player, int bytes, int bandwidthKiB, boolean permitted) {
+        return tryObjectSend(player,bytes,bandwidthKiB,ObjectSendArbiter.Lane.SUBLEVEL,permitted);
+    }
     public static boolean tryTrackSend(ServerPlayer player, int bytes, int bandwidthKiB) {
         return tryTrackSend(player,bytes,bandwidthKiB,true);
     }

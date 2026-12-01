@@ -9,7 +9,7 @@ import net.minecraft.server.level.ServerPlayer;
 
 /** Optional object stream; independent of terrain protocol and receive sessions. */
 public final class ObjectProtocol {
-    public static final PacketTransport TRANSPORT = new PacketTransport(ResourceLocation.fromNamespaceAndPath("voxy_distant", "objects"), "5");
+    public static final PacketTransport TRANSPORT = new PacketTransport(ResourceLocation.fromNamespaceAndPath("voxy_distant", "objects"), "6");
 
     public static void register() {
         TRANSPORT.register(0, ObjectPackets.Reset.class, ObjectPackets::writeReset, ObjectPackets::readReset,
@@ -40,6 +40,15 @@ public final class ObjectProtocol {
         TRANSPORT.register(17, TrackPackets.Removed.class, TrackPackets::writeRemoved, TrackPackets::readRemoved, ObjectProtocol::client, true);
         TRANSPORT.register(18, TrackPackets.StraightAdded.class, TrackPackets::writeStraightAdded, TrackPackets::readStraightAdded, ObjectProtocol::client, true);
         TRANSPORT.register(19, TrackPackets.StraightRemoved.class, TrackPackets::writeStraightRemoved, TrackPackets::readStraightRemoved, ObjectProtocol::client, true);
+        TRANSPORT.register(20, SubLevelPackets.Added.class, SubLevelPackets::writeAdded, SubLevelPackets::readAdded, ObjectProtocol::client, true);
+        TRANSPORT.register(21, SubLevelPackets.Poses.class, SubLevelPackets::writePoses, SubLevelPackets::readPoses, ObjectProtocol::client, true);
+        TRANSPORT.register(22, SubLevelPackets.ShapeRequest.class, SubLevelPackets::writeRequest, SubLevelPackets::readRequest,
+                (message, context) -> context.enqueueWork(() -> ObjectServer.subLevelShapeRequest(context.sender(), message)), false);
+        TRANSPORT.register(23, SubLevelPackets.ShapeOffer.class, SubLevelPackets::writeOffer, SubLevelPackets::readOffer, ObjectProtocol::client, true);
+        TRANSPORT.register(24, SubLevelPackets.ShapeCredit.class, SubLevelPackets::writeCredit, SubLevelPackets::readCredit,
+                (message, context) -> context.enqueueWork(() -> ObjectServer.subLevelShapeCredit(context.sender(), message)), false);
+        TRANSPORT.register(25, SubLevelPackets.ShapeChunk.class, SubLevelPackets::writeChunk, SubLevelPackets::readChunk, ObjectProtocol::client, true);
+        TRANSPORT.register(26, SubLevelPackets.ShapeUnavailable.class, SubLevelPackets::writeUnavailable, SubLevelPackets::readUnavailable, ObjectProtocol::client, true);
     }
 
     private static void client(Object message, Protocol.Context context) { ObjectClient.receive(context.connection(), message); }

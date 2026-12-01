@@ -6,6 +6,8 @@ import dev.voxydistant.objects.ObjectProtocol;
 import dev.voxydistant.objects.PoseTimeline;
 import dev.voxydistant.objects.RelationTimeline;
 import dev.voxydistant.objects.TrainPackets;
+import dev.voxydistant.objects.SubLevelPackets;
+import dev.voxydistant.objects.sable.SubLevelData;
 import dev.voxydistant.objects.TrackPackets;
 import dev.voxydistant.objects.create.TrackData;
 import dev.voxydistant.objects.create.CarriageData;
@@ -32,6 +34,8 @@ public final class ObjectClient {
     private static final Map<Integer, ObjectPackets.VehicleKind> wireVehicles = new HashMap<>();
     private static final Map<Integer, CarriageData.Key> wireTrains = new HashMap<>();
     private static final Map<Integer, TrainPackets.PoseItem> trainPoses = new LinkedHashMap<>();
+    private static final Map<Integer, SubLevelData.Key> wireSubLevels = new HashMap<>();
+    private static final Map<Integer, SubLevelPackets.PoseItem> subLevelPoses = new LinkedHashMap<>();
     private static final Map<TrackData.CurveKey, Long> wireTracks = new HashMap<>();
     private record TrackChunkWire(long version, int blocks) {}
     private static final Map<TrackData.ChunkKey, TrackChunkWire> wireTrackChunks = new HashMap<>();
@@ -40,6 +44,7 @@ public final class ObjectClient {
     private static volatile Connection connection;
     private static volatile int wireEpoch;
     private static int wireCapacity, epoch, capacity;
+    private static String wireDimension;
     private static String dimension;
     private static Object level;
     private static final Map<Integer, Player> players = new LinkedHashMap<>();
@@ -69,7 +74,7 @@ public final class ObjectClient {
     private static long poseResets;
     private static long clockResets;
     private static int visibleVehicles, vanillaVehicles;
-    private static boolean tracksFirst;
+    private static int captureLane;
 
     private static final class Player {
         final UUID uuid;
@@ -133,7 +138,7 @@ public final class ObjectClient {
             if (message instanceof ObjectPackets.Reset reset) {
                 if (reset.epoch() <= wireEpoch) return;
                 clearWire();
-                wireEpoch = reset.epoch(); wireCapacity = reset.capacity(); controls.add(reset);
+                wireEpoch = reset.epoch(); wireCapacity = reset.capacity(); wireDimension = reset.dimension(); controls.add(reset);
             } else if (message instanceof ObjectPackets.PlayerAdded add) {
                 if (add.epoch() != wireEpoch) return;
                 if (!wireHandles.add(add.handle()) || wireHandles.size() > wireCapacity)
@@ -148,13 +153,14 @@ public final class ObjectClient {
                 wireVehicles.put(add.handle(), add.kind()); controls.add(add);
             } else if (message instanceof ObjectPackets.Relation relation) {
                 if (relation.epoch() != wireEpoch) return;
-                if (!wireHandles.contains(relation.handle()) || wireVehicles.containsKey(relation.handle()) || wireTrains.containsKey(relation.handle())
+                if (!wireHandles.contains(relation.handle()) || wireVehicles.containsKey(relation.handle()) || wireTrains.containsKey(relation.handle()) || wireSubLevels.containsKey(relation.handle())
                         || relation.parentHandle() != 0 && !wireVehicles.containsKey(relation.parentHandle()) && !wireTrains.containsKey(relation.parentHandle()))
                     throw new IllegalArgumentException("Invalid player vehicle relation");
                 controls.add(relation);
             } else if (message instanceof ObjectPackets.Removed remove) {
                 if (remove.epoch() != wireEpoch) return;
                 wireHandles.remove(remove.handle()); wireVehicles.remove(remove.handle()); wireTrains.remove(remove.handle());
+                wireSubLevels.remove(remove.handle()); subLevelPoses.remove(remove.handle());
                 poses.remove(remove.handle()); trainPoses.remove(remove.handle()); controls.add(remove);
             } else if (message instanceof TrainPackets.Added add) {
                 if (add.epoch() != wireEpoch) return;
@@ -175,6 +181,27 @@ public final class ObjectClient {
             } else if (message instanceof TrainPackets.ShapeChunk chunk) {
                 if (chunk.epoch() == wireEpoch) controls.add(chunk);
             } else if (message instanceof TrainPackets.ShapeUnavailable unavailable) {
+                if (unavailable.epoch() == wireEpoch) controls.add(unavailable);
+            } else if (message instanceof SubLevelPackets.Added add) {
+                if (add.epoch() != wireEpoch) return;
+                if (!wireHandles.add(add.handle()) || wireHandles.size() > wireCapacity)
+                    throw new IllegalArgumentException("Object subscription exceeds negotiated capacity");
+                if (!add.pose().key().dimension().equals(wireDimension)) throw new IllegalArgumentException("Sublevel dimension differs from session");
+                wireSubLevels.put(add.handle(), add.pose().key()); controls.add(add);
+            } else if (message instanceof SubLevelPackets.Poses batch) {
+                if (batch.epoch() != wireEpoch) return;
+                for (var item : batch.items()) {
+                    var key = wireSubLevels.get(item.handle());
+                    if (key == null) continue;
+                    if (!key.equals(item.pose().key())) throw new IllegalArgumentException("Sublevel pose changed object identity");
+                    var previous = subLevelPoses.get(item.handle());
+                    if (previous == null || item.pose().tick() >= previous.pose().tick()) subLevelPoses.put(item.handle(), item);
+                }
+            } else if (message instanceof SubLevelPackets.ShapeOffer offer) {
+                if (offer.epoch() == wireEpoch) controls.add(offer);
+            } else if (message instanceof SubLevelPackets.ShapeChunk chunk) {
+                if (chunk.epoch() == wireEpoch) controls.add(chunk);
+            } else if (message instanceof SubLevelPackets.ShapeUnavailable unavailable) {
                 if (unavailable.epoch() == wireEpoch) controls.add(unavailable);
             } else if (message instanceof TrackPackets.Added add) {
                 if (add.epoch() != wireEpoch) return;
@@ -208,13 +235,13 @@ public final class ObjectClient {
                 trackControls.put(remove.key(), remove);
             } else if (message instanceof ObjectPackets.Appearance appearance) {
                 if (appearance.epoch() != wireEpoch || !wireHandles.contains(appearance.handle())) return;
-                if (wireVehicles.containsKey(appearance.handle()) || wireTrains.containsKey(appearance.handle()))
+                if (wireVehicles.containsKey(appearance.handle()) || wireTrains.containsKey(appearance.handle()) || wireSubLevels.containsKey(appearance.handle()))
                     throw new IllegalArgumentException("Appearance requires a player");
                 controls.add(appearance);
             } else if (message instanceof ObjectPackets.Poses batch) {
                 if (batch.epoch() != wireEpoch) return;
                 for (var pose : batch.values()) if (wireHandles.contains(pose.handle())) {
-                    if (wireTrains.containsKey(pose.handle()) || wireVehicles.containsKey(pose.handle()) != (pose.relationVersion() == 0)
+                    if (wireTrains.containsKey(pose.handle()) || wireSubLevels.containsKey(pose.handle()) || wireVehicles.containsKey(pose.handle()) != (pose.relationVersion() == 0)
                             || (wireVehicles.get(pose.handle()) == ObjectPackets.VehicleKind.MINECART) != (pose.visual() != null))
                         throw new IllegalArgumentException("Pose kind differs from its declared object");
                     var old = poses.get(pose.handle());
@@ -230,10 +257,12 @@ public final class ObjectClient {
     private static void clearWire() {
         controls.clear(); trackControls.clear(); poses.clear(); trainPoses.clear(); wireHandles.clear();
         wireVehicles.clear(); wireTrains.clear(); wireTracks.clear(); wireTrackChunks.clear(); wireTrackBlocks = 0;
+        wireSubLevels.clear(); subLevelPoses.clear(); wireDimension = null;
     }
 
     public static void tick() {
         TrainClient.drainRetired();
+        SubLevelClient.drainRetired();
         TrackClient.drainRetired();
         var mc = Minecraft.getInstance();
         Connection active = mc.getConnection() == null ? null : mc.getConnection().getConnection();
@@ -261,6 +290,7 @@ public final class ObjectClient {
         var ready = new ArrayList<Object>(64);
         var latest = new ArrayList<ObjectPackets.Pose>();
         var trainLatest = new ArrayList<TrainPackets.PoseItem>();
+        var subLevelLatest = new ArrayList<SubLevelPackets.PoseItem>();
         synchronized (LOCK) {
             if (wireConnection == active) {
                 boolean sceneReady = epoch == wireEpoch && mc.level.dimension().location().toString().equals(dimension);
@@ -271,7 +301,10 @@ public final class ObjectClient {
                     if (message instanceof ObjectPackets.Reset) sceneReady = true;
                     ready.add(message);
                 }
-                if (controls.isEmpty()) { latest.addAll(poses.values()); poses.clear(); trainLatest.addAll(trainPoses.values()); trainPoses.clear(); }
+                if (controls.isEmpty()) {
+                    latest.addAll(poses.values()); poses.clear(); trainLatest.addAll(trainPoses.values()); trainPoses.clear();
+                    subLevelLatest.addAll(subLevelPoses.values()); subLevelPoses.clear();
+                }
                 if (sceneReady) {
                     int count = 0, straightUpdates = 0;
                     for (var iterator = trackControls.values().iterator(); iterator.hasNext() && count < 64;) {
@@ -289,6 +322,7 @@ public final class ObjectClient {
             if (message instanceof ObjectPackets.Reset reset) {
                 closeScene(); epoch = reset.epoch(); dimension = reset.dimension(); capacity = reset.capacity();
                 TrainClient.reset(epoch);
+                SubLevelClient.reset(epoch);
                 TrackClient.reset(epoch);
                 clockReady = false; advanceClock(reset.tick()); subscription = null;
             } else if (message instanceof ObjectPackets.PlayerAdded add) {
@@ -313,6 +347,14 @@ public final class ObjectClient {
                 TrainClient.chunk(chunk);
             } else if (message instanceof TrainPackets.ShapeUnavailable unavailable) {
                 TrainClient.unavailable(unavailable);
+            } else if (message instanceof SubLevelPackets.Added add) {
+                SubLevelClient.add(add, localTick); advanceClock(add.pose().tick());
+            } else if (message instanceof SubLevelPackets.ShapeOffer offer) {
+                SubLevelClient.offer(offer);
+            } else if (message instanceof SubLevelPackets.ShapeChunk chunk) {
+                SubLevelClient.chunk(chunk);
+            } else if (message instanceof SubLevelPackets.ShapeUnavailable unavailable) {
+                SubLevelClient.unavailable(unavailable);
             } else if (message instanceof TrackPackets.Added add) {
                 if (!add.curve().key().dimension().toString().equals(dimension)) throw new IllegalArgumentException("Track dimension differs from session");
                 TrackClient.add(add);
@@ -355,6 +397,7 @@ public final class ObjectClient {
             }
         }
         for (var pose : trainLatest) { TrainClient.pose(pose, localTick); advanceClock(pose.pose().tick()); }
+        for (var pose : subLevelLatest) if (SubLevelClient.pose(pose, localTick)) advanceClock(pose.pose().tick());
         if (!mc.isPaused() && clockReady) retireObjects(Math.min(newestServerTick + 2, localTick + clockOffset - 4));
         if (epoch != 0 && mc.level.dimension().location().toString().equals(dimension)) {
             boolean rendering = dev.voxydistant.compat.VoxyBridge.enabled();
@@ -363,6 +406,7 @@ public final class ObjectClient {
                     Math.min(capacity, DistantConfig.OBJECT_LIMIT.get()), 0);
             if (!next.equals(subscription)) { ObjectProtocol.sendToServer(next); subscription = next; }
             TrainClient.tick(enabled);
+            SubLevelClient.tick(enabled);
             TrackClient.tick(rendering);
             if (!enabled) {
                 clearDraws();
@@ -387,6 +431,7 @@ public final class ObjectClient {
                 }
                 for (var vehicle : vehicles.values()) vehicle.historyBase = reserveHistory();
                 TrainClient.resetHistory();
+                SubLevelClient.resetHistory();
             } else clockOffset += Math.max(-.5, Math.min(.5, error * .1));
         }
         newestServerTick = Math.max(newestServerTick, sampleTick); lastArrival = localTick;
@@ -404,27 +449,33 @@ public final class ObjectClient {
         visibleVehicles = vanillaVehicles = 0;
         textureUploads = 0;
         if (view == null || mc.level == null || mc.player == null || epoch != wireEpoch || subscription == null
-                || !current.supportsObjects() || !mc.level.dimension().location().toString().equals(dimension)) { clearDraws(); return; }
+                || !dev.voxydistant.compat.VoxyBridge.enabled() || !current.supportsObjects()
+                || !mc.level.dimension().location().toString().equals(dimension)) { clearDraws(); return; }
         boolean dynamic = subscription.enabled() && localTick - lastArrival <= 100;
-        // Alternate priority while sharing one capture/upload operation across static and moving objects.
-        if (tracksFirst = !tracksFirst) {
-            boolean captured = TrackClient.render(view, instances, true);
-            if (dynamic) renderObjects(view, !captured);
-        } else {
-            boolean captured = dynamic && renderObjects(view, true);
-            TrackClient.render(view, instances, !captured);
-        }
-        if (!instances.isEmpty() || submitted) current.getObjectRenderer().setInstances(instances);
-        submitted = !instances.isEmpty();
-    }
-
-    private static boolean renderObjects(Viewport<?> view, boolean allowCapture) {
-        var mc = Minecraft.getInstance();
-        if (meshes == null && !players.isEmpty()) meshes = new PlayerMeshes();
         double displayTick = Math.min(newestServerTick + 2, localTick + (mc.isPaused() ? 0 : mc.getTimer().getGameTimeDeltaPartialTick(false)) + clockOffset - 4);
         if (mc.isPaused() && Double.isFinite(lastDisplayTick)) displayTick = lastDisplayTick;
         lastDisplayTick = displayTick;
         retireObjects(displayTick);
+        SubLevelClient.beginFrame();
+        boolean captured = false;
+        for (int n = 0; n < 3; n++) {
+            switch ((captureLane + n) % 3) {
+                case 0 -> captured |= TrackClient.render(view, instances, !captured);
+                case 1 -> captured |= dynamic && renderObjects(view, displayTick, !captured);
+                case 2 -> captured |= subscription.enabled() && SubLevelClient.render(view, displayTick, localTick, instances, !captured);
+            }
+        }
+        captureLane = (captureLane + 1) % 3;
+        if (!instances.isEmpty() || submitted) current.getObjectRenderer().setInstances(instances);
+        submitted = !instances.isEmpty();
+        SubLevelClient.submitted(localTick);
+    }
+
+    static long localTick() { return localTick; }
+
+    private static boolean renderObjects(Viewport<?> view, double displayTick, boolean allowCapture) {
+        var mc = Minecraft.getInstance();
+        if (meshes == null && !players.isEmpty()) meshes = new PlayerMeshes();
         for (var vehicle : vehicles.values()) { vehicle.needed = false; vehicle.vanillaChild = false; }
         TrainClient.beginFrame();
         // Resolve relationships once, before choosing either member's rendering owner.
@@ -620,7 +671,7 @@ public final class ObjectClient {
         for (var iterator = retirements.entrySet().iterator(); iterator.hasNext();) {
             var retired = iterator.next();
             if (displayTick < retired.getValue()) continue;
-            players.remove(retired.getKey()); vehicles.remove(retired.getKey()); TrainClient.remove(retired.getKey()); iterator.remove();
+            players.remove(retired.getKey()); vehicles.remove(retired.getKey()); TrainClient.remove(retired.getKey()); SubLevelClient.remove(retired.getKey()); iterator.remove();
         }
     }
 
@@ -628,12 +679,14 @@ public final class ObjectClient {
     public static void reloadModels() {
         clearDraws();
         TrainClient.reload();
+        SubLevelClient.reload();
         TrackClient.reload();
         if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
         for (var vehicle : vehicles.values()) vehicle.historyBase = reserveHistory();
     }
 
     private static void clearDraws() {
+        SubLevelClient.clearDraws();
         if (submitted && pipeline != null && !pipeline.isFreed()) pipeline.getObjectRenderer().setInstances(List.of());
         submitted = false;
         instances.clear();
@@ -641,6 +694,7 @@ public final class ObjectClient {
     private static void closeScene() {
         clearDraws(); players.clear(); vehicles.clear(); retirements.clear(); if (meshes != null) { meshes.close(); meshes = null; }
         TrainClient.close();
+        SubLevelClient.close();
         TrackClient.close();
         if (armorMeshes != null) { armorMeshes.close(); armorMeshes = null; }
         if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
@@ -660,6 +714,7 @@ public final class ObjectClient {
         result.put("poseResets", poseResets); result.put("clockResets", clockResets); result.put("localTick", localTick);
         result.put("displayTick", Double.isFinite(lastDisplayTick) ? lastDisplayTick : null);
         result.putAll(TrainClient.diagnostics(localTick));
+        result.putAll(SubLevelClient.diagnostics(localTick));
         result.putAll(TrackClient.diagnostics());
         result.put("players", players.size()); result.put("visiblePlayers", visible);
         result.put("vehicles", vehicles.size()); result.put("visibleVehicles", visibleVehicles); result.put("vanillaVehicles", vanillaVehicles);

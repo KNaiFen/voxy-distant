@@ -29,6 +29,10 @@
     "create.TrackBlockChangeMixin"
   ],
   "client": [
+    //? if >=1.21.1
+    "sable.SableChunkedRenderMixin",
+    //? if >=1.21.1
+    "sable.SableSingleRenderMixin",
     "ObjectRenderMixin",
     "GameModeAccessor",
     "ClientLightMixin"

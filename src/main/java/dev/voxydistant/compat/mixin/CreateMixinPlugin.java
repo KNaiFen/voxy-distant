@@ -10,6 +10,7 @@ public final class CreateMixinPlugin implements IMixinConfigPlugin {
     public void onLoad(String mixinPackage) {}
     public String getRefMapperConfig() { return null; }
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.contains(".mixin.sable.")) return dev.voxydistant.platform.Platform.isLoading("sable");
         if (!mixinClassName.contains(".mixin.create.")) return true;
         return dev.voxydistant.platform.Platform.isLoading("create")
                 && (!mixinClassName.endsWith("ThreadedTrainsMixin") || dev.voxydistant.platform.Platform.isLoading("createthreadedtrains"));

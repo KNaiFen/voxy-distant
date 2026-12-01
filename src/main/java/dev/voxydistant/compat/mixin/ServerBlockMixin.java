@@ -15,6 +15,10 @@ public abstract class ServerBlockMixin {
     @Shadow @Final private Level level;
     @Inject(method="setBlockState",at=@At("RETURN"))
     private void distant$dirty(BlockPos pos,BlockState state,boolean moved,CallbackInfoReturnable<BlockState> ci){
-        if(level instanceof ServerLevel server && ci.getReturnValue()!=null)RemoteServer.markDirty(server,pos.getX()>>4,pos.getZ()>>4);
+        if(level instanceof ServerLevel server && ci.getReturnValue()!=null) {
+            int x = pos.getX() >> 4, z = pos.getZ() >> 4;
+            RemoteServer.markDirty(server, x, z);
+            dev.voxydistant.compat.sable.SableSources.blockChanged(server, x, z);
+        }
     }
 }

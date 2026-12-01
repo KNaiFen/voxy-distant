@@ -1,0 +1,173 @@
+package dev.voxydistant.compat.sable;
+
+import com.mojang.logging.LogUtils;
+import dev.voxydistant.objects.sable.SubLevelData;
+import dev.voxydistant.platform.Platform;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.chunk.LevelChunk;
+import org.joml.Quaterniondc;
+import org.joml.Vector3dc;
+
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.Proxy;
+import java.util.Collection;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
+
+/** Sable classes are resolved separately per physical side, after mod discovery. */
+public final class SableBridge {
+    private static final String SABLE = "dev.ryanhcode.sable.";
+    private static final ClientSableView UNTRACKED = id -> null;
+    private static final AtomicBoolean LINK_WARNING = new AtomicBoolean();
+    private SableBridge() {}
+
+    public static Server server() { return server(Platform.isLoaded("sable")); }
+    static Server server(boolean sableLoaded) { return sableLoaded ? ServerBinding.INSTANCE : null; }
+    public static ClientSableView client(Object level) {
+        if (!Platform.isLoaded("sable")) return UNTRACKED;
+        var bridge = ClientBinding.INSTANCE;
+        if (bridge == null) return null;
+        Object container = call(bridge.getContainer, level);
+        if (container == null) return UNTRACKED;
+        return id -> {
+            Object subLevel = call(bridge.getSubLevel, container, id);
+            if (subLevel == null) return null;
+            Object renderData = call(bridge.getRenderData, subLevel);
+            return new ClientSableView.Tracked() {
+                public boolean removed() { return call(bridge.removed, subLevel); }
+                public boolean finalized() { return call(bridge.finalized, subLevel); }
+                public boolean hasRenderData() { return renderData != null; }
+                public ClientSableView.Bounds bounds() { return bridge.bounds(call(bridge.getPlot, subLevel)); }
+                public boolean compiled(int x, int y, int z) { return call(bridge.compiled, renderData, x, y, z); }
+            };
+        };
+    }
+
+    public static UUID renderDataId(Object renderData) {
+        if (!Platform.isLoaded("sable")) return null;
+        var bridge = ClientBinding.INSTANCE;
+        return bridge == null ? null : call(bridge.id, call(bridge.renderSubLevel, renderData));
+    }
+
+    private static final class ServerBinding { private static final Server INSTANCE = load(Server::new); }
+    private static final class ClientBinding { private static final Client INSTANCE = load(Client::new); }
+    private interface Binding<T> { T resolve() throws ReflectiveOperationException; }
+    private static <T> T load(Binding<T> binding) {
+        try { return binding.resolve(); }
+        catch (ReflectiveOperationException | LinkageError | SecurityException e) {
+            if (LINK_WARNING.compareAndSet(false, true)) LogUtils.getLogger().warn("Voxy Distant could not link the Sable 2.0 bridge", e);
+            return null;
+        }
+    }
+
+    private static Class<?> sable(String name) throws ClassNotFoundException {
+        return Class.forName(SABLE + name, false, SableBridge.class.getClassLoader());
+    }
+    private static MethodHandle method(Class<?> type, String name, Class<?> result, Class<?>... parameters) throws ReflectiveOperationException {
+        return MethodHandles.publicLookup().findVirtual(type, name, MethodType.methodType(result, parameters));
+    }
+    @SuppressWarnings("unchecked")
+    private static <T> T call(MethodHandle handle, Object... arguments) {
+        try { return (T) handle.invokeWithArguments(arguments); }
+        catch (RuntimeException | Error e) { throw e; }
+        catch (Throwable e) { throw new IllegalStateException("Sable bridge invocation failed", e); }
+    }
+
+    private static class Common {
+        final Class<?> container = sable("api.sublevel.SubLevelContainer");
+        final Class<?> subLevel = sable("sublevel.SubLevel"), plot = sable("sublevel.plot.LevelPlot");
+        final Class<?> box = sable("companion.math.BoundingBox3ic");
+        final MethodHandle id = method(subLevel, "getUniqueId", UUID.class), removed = method(subLevel, "isRemoved", boolean.class);
+        final MethodHandle getPlot = method(subLevel, "getPlot", plot), plotBounds = method(plot, "getBoundingBox", box);
+        final MethodHandle minX = method(box, "minX", int.class), minY = method(box, "minY", int.class), minZ = method(box, "minZ", int.class);
+        final MethodHandle maxX = method(box, "maxX", int.class), maxY = method(box, "maxY", int.class), maxZ = method(box, "maxZ", int.class);
+        Common() throws ReflectiveOperationException {}
+        ClientSableView.Bounds bounds(Object plot) {
+            Object bounds = call(plotBounds, plot);
+            return new ClientSableView.Bounds(call(minX, bounds), call(minY, bounds), call(minZ, bounds),
+                    call(maxX, bounds), call(maxY, bounds), call(maxZ, bounds));
+        }
+    }
+
+    public static final class Server extends Common {
+        private final Class<?> observer = sable("api.sublevel.SubLevelObserver"), holder = sable("sublevel.plot.PlotChunkHolder");
+        private final Class<?> pose = sable("companion.math.Pose3dc"), worldBox = sable("companion.math.BoundingBox3dc");
+        private final MethodHandle getContainer = MethodHandles.publicLookup().findStatic(container, "getContainer",
+                MethodType.methodType(sable("api.sublevel.ServerSubLevelContainer"), ServerLevel.class));
+        private final MethodHandle addObserver = method(container, "addObserver", void.class, observer);
+        private final MethodHandle all = method(container, "getAllSubLevels", List.class);
+        private final MethodHandle inBounds = method(container, "inBounds", boolean.class, int.class, int.class);
+        private final MethodHandle plotAt = method(container, "getPlot", plot, int.class, int.class);
+        private final MethodHandle plotSubLevel = method(plot, "getSubLevel", subLevel);
+        private final MethodHandle logicalPose = method(subLevel, "logicalPose", sable("companion.math.Pose3d"));
+        private final MethodHandle worldBounds = method(subLevel, "boundingBox", worldBox);
+        private final MethodHandle worldMinX = method(worldBox, "minX", double.class), worldMinY = method(worldBox, "minY", double.class), worldMinZ = method(worldBox, "minZ", double.class);
+        private final MethodHandle worldMaxX = method(worldBox, "maxX", double.class), worldMaxY = method(worldBox, "maxY", double.class), worldMaxZ = method(worldBox, "maxZ", double.class);
+        private final MethodHandle position = method(pose, "position", Vector3dc.class), rotationPoint = method(pose, "rotationPoint", Vector3dc.class);
+        private final MethodHandle orientation = method(pose, "orientation", Quaterniondc.class);
+        private final MethodHandle chunks = method(plot, "getLoadedChunks", Collection.class);
+        private final MethodHandle chunk = method(holder, "getChunk", LevelChunk.class);
+        private Server() throws ReflectiveOperationException {}
+
+        public Object container(ServerLevel level) { return call(getContainer, level); }
+        public List<?> all(Object container) { return call(all, container); }
+        public UUID id(Object subLevel) { return call(id, subLevel); }
+        public boolean removed(Object subLevel) { return call(removed, subLevel); }
+        public Object plot(Object subLevel) { return call(getPlot, subLevel); }
+        public ClientSableView.Bounds plotBounds(Object plot) { return bounds(plot); }
+        public Collection<?> holders(Object plot) { return call(chunks, plot); }
+        public LevelChunk chunk(Object holder) { return call(chunk, holder); }
+
+        public Object changedSubLevel(Object container, int chunkX, int chunkZ) {
+            if (!SableBridge.<Boolean>call(inBounds, container, chunkX, chunkZ)) return null;
+            Object plot = call(plotAt, container, chunkX, chunkZ);
+            return plot == null ? null : call(plotSubLevel, plot);
+        }
+
+        public void observe(Object container, BiConsumer<Object, Boolean> removal) {
+            Object proxy = Proxy.newProxyInstance(observer.getClassLoader(), new Class<?>[]{observer}, (self, method, args) -> {
+                switch (method.getName()) {
+                    case "onSubLevelRemoved" -> removal.accept(args[0], ((Enum<?>) args[1]).name().equals("UNLOADED"));
+                    case "equals" -> { return self == args[0]; }
+                    case "hashCode" -> { return System.identityHashCode(self); }
+                    case "toString" -> { return "Voxy Distant Sable observer"; }
+                }
+                return null;
+            });
+            call(addObserver, container, proxy);
+        }
+
+        public SubLevelData.Pose pose(Object subLevel, SubLevelData.Key key, long tick, int version, boolean dormant, ClientSableView.Bounds plotBounds) {
+            Object pose = call(logicalPose, subLevel), world = call(worldBounds, subLevel);
+            Vector3dc p = call(position, pose), r = call(rotationPoint, pose);
+            Quaterniondc q = call(orientation, pose);
+            double x = Math.max(Math.abs(SableBridge.<Double>call(worldMinX, world) - p.x()), Math.abs(SableBridge.<Double>call(worldMaxX, world) - p.x()));
+            double y = Math.max(Math.abs(SableBridge.<Double>call(worldMinY, world) - p.y()), Math.abs(SableBridge.<Double>call(worldMaxY, world) - p.y()));
+            double z = Math.max(Math.abs(SableBridge.<Double>call(worldMinZ, world) - p.z()), Math.abs(SableBridge.<Double>call(worldMaxZ, world) - p.z()));
+            double px = Math.max(Math.abs(plotBounds.minX() - r.x()), Math.abs(plotBounds.maxX() + 1.0 - r.x()));
+            double py = Math.max(Math.abs(plotBounds.minY() - r.y()), Math.abs(plotBounds.maxY() + 1.0 - r.y()));
+            double pz = Math.max(Math.abs(plotBounds.minZ() - r.z()), Math.abs(plotBounds.maxZ() + 1.0 - r.z()));
+            // Plot bounds remain conservative while Sable is still refreshing the world AABB.
+            double radius = Math.max(Math.sqrt(px*px + py*py + pz*pz), Math.sqrt(x*x + y*y + z*z));
+            return new SubLevelData.Pose(key, tick, p.x(), p.y(), p.z(), (float) q.x(), (float) q.y(), (float) q.z(), (float) q.w(),
+                    r.x(), r.y(), r.z(), (float) Math.min(4096, radius), version, dormant);
+        }
+    }
+
+    private static final class Client extends Common {
+        private final Class<?> clientLevel = Class.forName("net.minecraft.client.multiplayer.ClientLevel", false, SableBridge.class.getClassLoader());
+        private final Class<?> client = sable("sublevel.ClientSubLevel"), renderData = sable("sublevel.render.SubLevelRenderData");
+        private final MethodHandle getContainer = MethodHandles.publicLookup().findStatic(container, "getContainer",
+                MethodType.methodType(sable("api.sublevel.ClientSubLevelContainer"), clientLevel));
+        private final MethodHandle getSubLevel = method(container, "getSubLevel", subLevel, UUID.class);
+        private final MethodHandle finalized = method(client, "isFinalized", boolean.class);
+        private final MethodHandle getRenderData = method(client, "getRenderData", renderData);
+        private final MethodHandle compiled = method(renderData, "isSectionCompiled", boolean.class, int.class, int.class, int.class);
+        private final MethodHandle renderSubLevel = method(renderData, "getSubLevel", client);
+        private Client() throws ReflectiveOperationException {}
+    }
+}
