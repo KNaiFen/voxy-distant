@@ -44,4 +44,11 @@ class RemoteClientSessionTest {
             engine.free();
         }
     }
+
+    @Test void effectiveViewClampsExtremeRenderDistancesForProtocolCompatibility() {
+        assertEquals(0, RemoteClient.effectiveView(-1));
+        assertEquals(10, RemoteClient.effectiveView(10));
+        assertEquals(64, RemoteClient.effectiveView(64));
+        assertEquals(64, RemoteClient.effectiveView(109));
+    }
 }

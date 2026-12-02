@@ -443,7 +443,7 @@ public final class RemoteServer {
     private void accept(ServerPlayer player, Protocol.Requests r) {
         if(exclusiveImport()||importStorageFailed)return;
         Session s=players.get(player.getUUID()); if (s==null) return;
-        ColumnCodec.bounded(r.radius(),0,2048); ColumnCodec.bounded(r.view(),0,64);
+        ColumnCodec.bounded(r.radius(),0,2048); int view=acceptView(r.view(),server.getPlayerList().getViewDistance());
         ColumnCodec.bounded(r.bandwidth(),0,131072); ColumnCodec.bounded(r.capacity(),0,1<<30);
         if(!acceptEpoch(r.epoch(),s.epoch,s.minEpoch))return;
         boolean newEpoch=s.epoch!=r.epoch();
@@ -453,7 +453,7 @@ public final class RemoteServer {
             for (Work w:work.values()) w.demands.removeIf(d -> {if(d.session!=s)return false;detach(w,d);return true;});
             s.epoch=r.epoch(); s.active=0;
         }
-        s.radius=Math.min(r.radius(),DistantConfig.SERVER_RADIUS.get()); s.view=Math.min(r.view(),server.getPlayerList().getViewDistance());
+        s.radius=Math.min(r.radius(),DistantConfig.SERVER_RADIUS.get()); s.view=view;
         s.shape=r.shape();
         s.bandwidth=r.bandwidth();s.advertisedCapacity=r.capacity();s.capacity=creditLimit(s);
         cancel(s,r.cancels());
@@ -494,6 +494,9 @@ public final class RemoteServer {
         if(SableBridge.isPlotChunk(s.player.serverLevel(),x,z))return false;
         long dx=(long)x-s.player.chunkPosition().x,dz=(long)z-s.player.chunkPosition().z;
         return s.radius>0 && withinRadius(dx,dz,s.radius) && s.player.serverLevel().getWorldBorder().isWithinBounds(new ChunkPos(x,z));
+    }
+    static int acceptView(int requestedView,int serverView){
+        return Math.min(ColumnCodec.bounded(requestedView,0,Integer.MAX_VALUE),Math.max(0,serverView));
     }
     static boolean acceptEpoch(int epoch,int currentEpoch,int minEpoch){
         return epoch>minEpoch&&epoch>=currentEpoch;

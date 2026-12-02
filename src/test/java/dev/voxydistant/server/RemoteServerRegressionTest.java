@@ -60,4 +60,12 @@ class RemoteServerRegressionTest {
         assertFalse(RemoteServer.acceptEpoch(2, 3, 2));
         assertTrue(RemoteServer.acceptEpoch(1, 0, 0));
     }
+
+    @Test void highClientViewDistanceClampsToServerViewDistance() {
+        assertEquals(10, RemoteServer.acceptView(109, 10));
+        assertEquals(10, RemoteServer.acceptView(Integer.MAX_VALUE, 10));
+        assertEquals(8, RemoteServer.acceptView(8, 10));
+        assertEquals(0, RemoteServer.acceptView(0, 10));
+        assertThrows(IllegalArgumentException.class, () -> RemoteServer.acceptView(-1, 10));
+    }
 }

@@ -205,11 +205,14 @@ public final class RemoteClient {
         if(s.radius<s.requestedRadius&&mc.player.tickCount%100==0)mc.gui.setOverlayMessage(net.minecraft.network.chat.Component.literal("索引预算不足：实际远景 "+s.radius+" / "+s.requestedRadius+" 区块；详情见 VD 设置"),false);
         capture(s);
         int receiveRadius=DistantConfig.RECEIVE_RADIUS.get(),renderRadius=VoxyBridge.radiusChunks();
-        s.frame.set(new Frame(mc.player.chunkPosition().x,mc.player.chunkPosition().z,mc.options.renderDistance().get(),Math.min(s.hello.radius(),receiveRadius>0?receiveRadius:renderRadius),renderRadius));
+        s.frame.set(new Frame(mc.player.chunkPosition().x,mc.player.chunkPosition().z,effectiveView(mc.options.getEffectiveRenderDistance()),Math.min(s.hello.radius(),receiveRadius>0?receiveRadius:renderRadius),renderRadius));
         if(s.tickQueued.compareAndSet(false,true)&&!s.offer(()->{
             var input=s.frame.getAndSet(null);s.tickQueued.set(false);if(s.closed||input==null)return;
             try{tick(s,input);}catch(RuntimeException e){failed(s,e);}
         }))s.tickQueued.set(false);
+    }
+    static int effectiveView(int renderDistance){
+        return Math.max(0,Math.min(64,renderDistance));
     }
     // The caller transfers one acquired reference to a successfully constructed session.
     static Session createSession(WorldEngine engine,net.minecraft.client.multiplayer.ClientLevel level,Protocol.Hello hello,DistanceBands bands){
