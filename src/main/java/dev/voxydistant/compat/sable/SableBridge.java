@@ -82,9 +82,14 @@ public final class SableBridge {
     }
 
     public static UUID renderDataId(Object renderData) {
-        if (!Platform.isLoaded("sable")) return null;
+        if (renderData == null || !Platform.isLoaded("sable")) return null;
         var bridge = ClientBinding.INSTANCE;
-        return bridge == null ? null : call(bridge.id, call(bridge.renderSubLevel, renderData));
+        return bridge == null ? null : renderDataId(renderData, bridge.renderSubLevel, bridge.id);
+    }
+
+    static UUID renderDataId(Object renderData, MethodHandle renderSubLevel, MethodHandle id) {
+        Object subLevel = call(renderSubLevel, renderData);
+        return subLevel == null ? null : call(id, subLevel);
     }
 
     private static final class ServerBinding { private static final Server INSTANCE = load(Server::new); }
@@ -128,8 +133,20 @@ public final class SableBridge {
         try { return MethodHandles.publicLookup().unreflect(sable(type).getMethod(name)); }
         catch (ReflectiveOperationException | LinkageError | SecurityException e) { return null; }
     }
+    static <T> T call(MethodHandle handle, Object a) {
+        return invoke(handle, new Object[]{a});
+    }
+    static <T> T call(MethodHandle handle, Object a, Object b) {
+        return invoke(handle, new Object[]{a, b});
+    }
+    static <T> T call(MethodHandle handle, Object a, Object b, Object c) {
+        return invoke(handle, new Object[]{a, b, c});
+    }
+    static <T> T call(MethodHandle handle, Object a, Object b, Object c, Object d) {
+        return invoke(handle, new Object[]{a, b, c, d});
+    }
     @SuppressWarnings("unchecked")
-    private static <T> T call(MethodHandle handle, Object... arguments) {
+    private static <T> T invoke(MethodHandle handle, Object[] arguments) {
         try { return (T) handle.invokeWithArguments(arguments); }
         catch (RuntimeException | Error e) { throw e; }
         catch (Throwable e) { throw new IllegalStateException("Sable bridge invocation failed", e); }

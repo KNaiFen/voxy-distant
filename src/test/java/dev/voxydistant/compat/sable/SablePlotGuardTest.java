@@ -69,6 +69,7 @@ class SablePlotGuardTest {
         assertFalse(SableBridge.isPlotChunk(level, PLOT, PLOT));
         assertSame(SableBridge.NO_PLOTS, SableBridge.plotFilter(level));
         assertFalse(SableBridge.plotFilter(level).test(PLOT, PLOT));
+        assertNull(SableBridge.renderDataId(new Object()));
     }
 
     @Test void capturedFilterWorksOnAnotherThreadAndOverrideCanBeCleared() {
