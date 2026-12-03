@@ -12,16 +12,25 @@ public final class CreateClient {
         return entity instanceof CarriageContraptionEntity carriage && carriage.validForRender && !carriage.firstPositionUpdate;
     }
     public static PoseTimeline.Sample pose(Entity entity, PoseTimeline.Sample sampled, float partial) {
-        var carriage = (CarriageContraptionEntity)entity;
-        var position = carriage.getPrevAnchorVec().lerp(carriage.getAnchorVec(), partial).add(.5, 0, .5);
+        if (!(entity instanceof CarriageContraptionEntity carriage)) return sampled;
+        var previous = carriage.getPrevAnchorVec();
+        var anchor = carriage.getAnchorVec();
+        if (previous == null || anchor == null) return sampled;
+        var position = previous.lerp(anchor, partial).add(.5, 0, .5);
         float yaw = -carriage.getViewYRot(partial);
         return new PoseTimeline.Sample(sampled.sequence(), sampled.tick(), position.x, position.y, position.z, yaw, yaw, carriage.getViewXRot(partial), sampled.flags());
     }
     public record BogeyFrame(float yaw, float pitch, float wheelRadians) {}
     public static BogeyFrame bogey(Entity entity, int index, float partial) {
-        var carriage = ((CarriageContraptionEntity)entity).getCarriage();
-        var bogey = (BogeyAccessor)(index == 0 ? carriage.leadingBogey() : carriage.trailingBogey());
-        return new BogeyFrame(bogey.voxyDistant$yaw().getValue(partial), bogey.voxyDistant$pitch().getValue(partial),
-                (float)Math.toRadians(bogey.voxyDistant$wheelAngle().getValue(partial)));
+        if (!(entity instanceof CarriageContraptionEntity carriageEntity)) return null;
+        var carriage = carriageEntity.getCarriage();
+        if (carriage == null) return null;
+        var target = index == 0 ? carriage.leadingBogey() : carriage.trailingBogey();
+        if (!(target instanceof BogeyAccessor bogey)) return null;
+        var yaw = bogey.voxyDistant$yaw();
+        var pitch = bogey.voxyDistant$pitch();
+        var wheelAngle = bogey.voxyDistant$wheelAngle();
+        if (yaw == null || pitch == null || wheelAngle == null) return null;
+        return new BogeyFrame(yaw.getValue(partial), pitch.getValue(partial), (float)Math.toRadians(wheelAngle.getValue(partial)));
     }
 }

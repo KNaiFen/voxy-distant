@@ -3,6 +3,7 @@ package dev.voxydistant.client.objects;
 import com.mojang.logging.LogUtils;
 import dev.voxydistant.DebugLog;
 import dev.voxydistant.compat.VoxyBridge;
+import dev.voxydistant.compat.sable.ClientSableView;
 import dev.voxydistant.compat.sable.SableBridge;
 import dev.voxydistant.compat.sable.SableHandoff;
 import dev.voxydistant.data.ColumnCodec;
@@ -16,6 +17,7 @@ import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.client.core.rendering.objects.DistantObjectRenderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.world.inventory.InventoryMenu;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
@@ -32,6 +34,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.function.Function;
 
 /** Client-owner scene, credited shape reception and Sable's shared vanilla draw gate. */
 public final class SubLevelClient {
@@ -45,6 +48,7 @@ public final class SubLevelClient {
     private static final SableHandoff.Draws draws = new SableHandoff.Draws();
     private static long nextHistory = 1L << 52, nextRequest, reserved, gpu;
     private static int epoch, visible, vanilla;
+    private static boolean handoffWarning;
     private SubLevelClient() {}
 
     private record Key(UUID id, int version) {
@@ -178,10 +182,17 @@ public final class SubLevelClient {
     }
 
     static boolean render(AbstractRenderPipeline pipeline, Viewport<?> view, double displayTick, long localTick, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
+        return render(pipeline, view, displayTick, localTick, output, allowCapture, SableBridge::client);
+    }
+
+    static boolean render(AbstractRenderPipeline pipeline, Viewport<?> view, double displayTick, long localTick, List<DistantObjectRenderer.Instance> output,
+                          boolean allowCapture, Function<Object, ClientSableView> client) {
         if (vehicles.isEmpty()) return false;
         var mc = Minecraft.getInstance();
-        var sable = SableBridge.client(mc.level);
-        if (sable == null) return false;
+        ClientSableView sable;
+        try { sable = client.apply(mc.level); }
+        catch (RuntimeException | LinkageError e) { handoffFailed(e); return false; }
+        if (sable == null) { clearDraws(); return false; }
         boolean captured = false;
         if (allowCapture) for (var resource : resources.values()) {
             if (resource.shape == null || resource.failure != null) continue;
@@ -194,13 +205,25 @@ public final class SubLevelClient {
         int atlas = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
         var anchor = new Vector3d();
         var rotation = new Quaternionf();
+        int initialSize = output.size();
         for (var vehicle : vehicles.values()) {
             var current = vehicle.timeline.latest();
             if (displayTick < vehicle.activeTick || localTick - vehicle.arrival > (current.dormant() ? 400 : 100)) continue;
             var pose = vehicle.timeline.sample(current.dormant() ? Math.min(displayTick, current.tick()) : displayTick);
             UUID id = current.key().id();
             double x = pose.x() - view.cameraX, y = pose.y() - view.cameraY, z = pose.z() - view.cameraZ;
-            var owner = SableHandoff.inspect(sable, id, x*x + y*y + z*z, depthFar);
+            SableHandoff.Owner owner;
+            try { owner = SableHandoff.inspect(sable, id, x*x + y*y + z*z, depthFar); }
+            catch (RuntimeException | LinkageError e) {
+                handoffFailed(e);
+                output.subList(initialSize, output.size()).clear();
+                return captured;
+            }
+            if (SableBridge.clientFailed()) {
+                clearDraws();
+                output.subList(initialSize, output.size()).clear();
+                return captured;
+            }
             vehicle.owner.update(owner.vanilla());
             if (owner.vanilla()) { vanilla++; continue; }
             var resource = resources.get(Key.of(current));
@@ -231,7 +254,7 @@ public final class SubLevelClient {
             if (resource.meshes.complete() || resource.failure != null) {
                 int bytes = resource.meshes.bytes(); gpu -= resource.gpuBytes - bytes; resource.gpuBytes = bytes;
             }
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | LinkageError e) {
             DebugLog.warnObject(LOG, "Sublevel mesh failed for {}", resource.key, e);
             if (resource.meshes != null) resource.meshes.close();
             resource.failure = "mesh-error";
@@ -242,11 +265,39 @@ public final class SubLevelClient {
     static void beginFrame() { stage.clear(); visible = vanilla = 0; }
     static void submitted(long tick) { draws.publish(stage, tick); }
     static void clearDraws() { beginFrame(); draws.clear(); }
+    public static boolean isVanillaRenderDataSuppressed(Object renderData, RenderType layer) {
+        return isVanillaRenderDataSuppressed(renderData, layer, SableBridge::renderDataId);
+    }
+
+    static boolean isVanillaRenderDataSuppressed(Object renderData, RenderType layer, Function<Object, UUID> resolveId) {
+        return (layer == RenderType.solid() || layer == RenderType.cutout() || layer == RenderType.cutoutMipped())
+                && isVanillaRenderDataSuppressed(renderData, resolveId);
+    }
+
     public static boolean isVanillaRenderDataSuppressed(Object renderData) {
+        return isVanillaRenderDataSuppressed(renderData, SableBridge::renderDataId);
+    }
+
+    private static boolean isVanillaRenderDataSuppressed(Object renderData, Function<Object, UUID> resolveId) {
         if (draws.empty()) return false;
-        long tick = ObjectClient.localTick();
-        if (!VoxyBridge.enabled() || !draws.fresh(tick)) { draws.clear(); return false; }
-        return draws.contains(SableBridge.renderDataId(renderData), tick);
+        try {
+            long tick = ObjectClient.localTick();
+            if (!VoxyBridge.enabled() || !draws.fresh(tick)) { draws.clear(); return false; }
+            var id = resolveId.apply(renderData);
+            if (SableBridge.clientFailed()) { clearDraws(); return false; }
+            return draws.contains(id, tick);
+        } catch (RuntimeException | LinkageError e) {
+            handoffFailed(e);
+            return false;
+        }
+    }
+
+    private static void handoffFailed(Throwable e) {
+        clearDraws();
+        if (!handoffWarning) {
+            handoffWarning = true;
+            LOG.warn("Sable LOD render handoff failed", e);
+        }
     }
 
     static void reload() {

@@ -54,7 +54,7 @@ final class BogeyMeshes implements AutoCloseable {
     void step() {
         if (this.complete || this.failure != null) return;
         try { this.captureStep(); }
-        catch (RuntimeException e) {
+        catch (RuntimeException | LinkageError e) {
             DebugLog.warnObject(LOG, "Bogey model capture or upload failed for {}", this.key, e);
             this.fail("mesh-error");
         }

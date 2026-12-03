@@ -4,16 +4,17 @@ import com.mojang.logging.LogUtils;
 import dev.voxydistant.objects.sable.SubLevelData;
 import dev.voxydistant.platform.Platform;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.phys.AABB;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.AABB;
 import org.joml.Quaterniondc;
 import org.joml.Vector3dc;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.lang.reflect.Array;
 import java.lang.reflect.Proxy;
 import java.util.Collection;
 import java.util.List;
@@ -25,9 +26,10 @@ import java.util.function.BiConsumer;
 public final class SableBridge {
     private static final String SABLE = "dev.ryanhcode.sable.";
     private static final ClientSableView UNTRACKED = id -> null;
-    private static final AtomicBoolean LINK_WARNING = new AtomicBoolean();
+    private static final ClientSableView.Bounds EMPTY_BOUNDS = new ClientSableView.Bounds(1, 1, 1, 0, 0, 0);
     public interface ChunkPredicate { boolean test(int chunkX, int chunkZ); }
     public static final ChunkPredicate NO_PLOTS = (x, z) -> false;
+    public static final ChunkPredicate ALL_PLOTS = (x, z) -> true;
     // Test only: overrides coordinate checks without linking Sable.
     static volatile ChunkPredicate plotOverride;
     private SableBridge() {}
@@ -36,10 +38,18 @@ public final class SableBridge {
         if (level == null) return false;
         var override = plotOverride;
         if (override != null) return override.test(chunkX, chunkZ);
-        var binding = PlotBinding.INSTANCE;
-        if (binding == null) return false;
-        Object container = binding.container(level);
-        return container != null && plotContains(binding.inBounds, container, chunkX, chunkZ);
+        return Platform.isLoaded("sable") && isPlotChunk(level, chunkX, chunkZ, PlotLink.INSTANCE);
+    }
+
+    static boolean isPlotChunk(Level level, int x, int z, PlotBinding binding) {
+        if (binding == null || Capability.PLOT.failed.get()) return true;
+        try {
+            Object container = (Object) binding.getContainer.invokeExact(level);
+            return container != null && binding.contains(container, x, z);
+        } catch (Throwable e) {
+            Capability.PLOT.fail(e);
+            return true;
+        }
     }
 
     public static boolean isPlotChunk(LevelChunk chunk) {
@@ -51,74 +61,99 @@ public final class SableBridge {
         if (level == null) return NO_PLOTS;
         var override = plotOverride;
         if (override != null) return override;
-        var binding = PlotBinding.INSTANCE;
-        if (binding == null) return NO_PLOTS;
-        Object container = binding.container(level);
-        if (container == null) return NO_PLOTS;
-        var inBounds = binding.inBounds;
-        return (x, z) -> plotContains(inBounds, container, x, z);
+        return Platform.isLoaded("sable") ? plotFilter(level, PlotLink.INSTANCE) : NO_PLOTS;
+    }
+
+    static ChunkPredicate plotFilter(Level level, PlotBinding binding) {
+        if (binding == null || Capability.PLOT.failed.get()) return ALL_PLOTS;
+        try {
+            Object container = (Object) binding.getContainer.invokeExact(level);
+            if (container == null) return NO_PLOTS;
+            return (x, z) -> {
+                try { return binding.contains(container, x, z); }
+                catch (Throwable e) { Capability.PLOT.fail(e); return true; }
+            };
+        } catch (Throwable e) {
+            Capability.PLOT.fail(e);
+            return ALL_PLOTS;
+        }
     }
 
     public static Server server() { return server(Platform.isLoaded("sable")); }
-    static Server server(boolean sableLoaded) { return sableLoaded ? ServerBinding.INSTANCE : null; }
+    static Server server(boolean sableLoaded) { return sableLoaded && !serverFailed() ? ServerBinding.INSTANCE : null; }
+    static boolean serverFailed() { return Capability.SERVER.failed.get(); }
+    public static boolean clientFailed() { return Capability.CLIENT.failed.get(); }
+
     public static ClientSableView client(Object level) {
+        if (clientFailed()) return null;
         if (!Platform.isLoaded("sable")) return UNTRACKED;
         var bridge = ClientBinding.INSTANCE;
         if (bridge == null) return null;
-        Object container = call(bridge.getContainer, level);
-        if (container == null) return UNTRACKED;
-        return id -> {
-            Object subLevel = call(bridge.getSubLevel, container, id);
-            if (subLevel == null) return null;
-            Object renderData = call(bridge.getRenderData, subLevel);
-            return new ClientSableView.Tracked() {
-                public boolean removed() { return call(bridge.removed, subLevel); }
-                public boolean finalized() { return call(bridge.finalized, subLevel); }
-                public boolean hasRenderData() { return renderData != null; }
-                public ClientSableView.Bounds bounds() { return bridge.bounds(call(bridge.getPlot, subLevel)); }
-                public boolean compiled(int x, int y, int z) { return call(bridge.compiled, renderData, x, y, z); }
-            };
-        };
+        return client(level, bridge.getContainer, bridge);
+    }
+
+    static ClientSableView client(Object level, MethodHandle getContainer, Client bridge) {
+        if (clientFailed()) return null;
+        try {
+            Object container = (Object) getContainer.invokeExact(level);
+            return container == null ? UNTRACKED : id -> bridge.tracked(container, id);
+        } catch (Throwable e) {
+            Capability.CLIENT.fail(e);
+            return null;
+        }
     }
 
     public static UUID renderDataId(Object renderData) {
-        if (renderData == null || !Platform.isLoaded("sable")) return null;
+        if (renderData == null || clientFailed() || !Platform.isLoaded("sable")) return null;
         var bridge = ClientBinding.INSTANCE;
         return bridge == null ? null : renderDataId(renderData, bridge.renderSubLevel, bridge.id);
     }
 
     static UUID renderDataId(Object renderData, MethodHandle renderSubLevel, MethodHandle id) {
-        Object subLevel = call(renderSubLevel, renderData);
-        return subLevel == null ? null : call(id, subLevel);
+        if (renderData == null || clientFailed()) return null;
+        try {
+            Object subLevel = (Object) renderSubLevel.invokeExact(renderData);
+            return subLevel == null ? null : (UUID) id.invokeExact(subLevel);
+        } catch (Throwable e) {
+            Capability.CLIENT.fail(e);
+            return null;
+        }
     }
 
-    private static final class ServerBinding { private static final Server INSTANCE = load(Server::new); }
-    private static final class ClientBinding { private static final Client INSTANCE = load(Client::new); }
-    private record PlotBinding(MethodHandle getContainer, MethodHandle inBounds) {
-        private static final PlotBinding INSTANCE = Platform.isLoaded("sable") ? load(PlotBinding::link) : null;
+    private static final class ServerBinding { private static final Server INSTANCE = load(Capability.SERVER, Server::new); }
+    private static final class ClientBinding { private static final Client INSTANCE = load(Capability.CLIENT, Client::new); }
+    private static final class PlotLink {
+        private static final PlotBinding INSTANCE = load(Capability.PLOT, PlotBinding::link);
+    }
+    record PlotBinding(MethodHandle getContainer, MethodHandle inBounds) {
         private static PlotBinding link() throws ReflectiveOperationException {
             var container = sable("api.sublevel.SubLevelContainer");
-            var get = MethodHandles.publicLookup().findStatic(container, "getContainer", MethodType.methodType(container, Level.class));
-            return new PlotBinding(get.asType(MethodType.methodType(Object.class, Level.class)),
-                    method(container, "inBounds", boolean.class, int.class, int.class)
-                            .asType(MethodType.methodType(boolean.class, Object.class, int.class, int.class)));
+            return new PlotBinding(containerGetter(container, container, Level.class, Level.class),
+                    method(container, "inBounds", boolean.class, int.class, int.class));
         }
-        private Object container(Level level) {
-            try { return (Object) getContainer.invokeExact(level); }
-            catch (RuntimeException | Error e) { throw e; }
-            catch (Throwable e) { throw new IllegalStateException("Sable plot container lookup failed", e); }
+        private boolean contains(Object container, int x, int z) throws Throwable {
+            return Capability.PLOT.failed.get() || (boolean) inBounds.invokeExact(container, x, z);
         }
     }
-    private static boolean plotContains(MethodHandle inBounds, Object container, int x, int z) {
-        try { return (boolean) inBounds.invokeExact(container, x, z); }
-        catch (RuntimeException | Error e) { throw e; }
-        catch (Throwable e) { throw new IllegalStateException("Sable plot bounds check failed", e); }
+
+    enum Capability {
+        PLOT, CLIENT, SERVER;
+        final AtomicBoolean linkWarning = new AtomicBoolean();
+        final AtomicBoolean failed = new AtomicBoolean();
+
+        void fail(Throwable e) {
+            if (e instanceof Error error && !(error instanceof LinkageError)) throw error;
+            if (failed.compareAndSet(false, true))
+                LogUtils.getLogger().warn("Disabled the Sable {} bridge after a runtime failure", name(), e);
+        }
     }
-    private interface Binding<T> { T resolve() throws ReflectiveOperationException; }
-    private static <T> T load(Binding<T> binding) {
+
+    interface Binding<T> { T resolve() throws ReflectiveOperationException; }
+    static <T> T load(Capability capability, Binding<T> binding) {
         try { return binding.resolve(); }
-        catch (ReflectiveOperationException | LinkageError | SecurityException e) {
-            if (LINK_WARNING.compareAndSet(false, true)) LogUtils.getLogger().warn("Voxy Distant could not link the Sable 2.0 bridge", e);
+        catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            if (capability.linkWarning.compareAndSet(false, true))
+                LogUtils.getLogger().warn("Could not link the Sable {} bridge", capability.name(), e);
             return null;
         }
     }
@@ -126,30 +161,34 @@ public final class SableBridge {
     private static Class<?> sable(String name) throws ClassNotFoundException {
         return Class.forName(SABLE + name, false, SableBridge.class.getClassLoader());
     }
-    private static MethodHandle method(Class<?> type, String name, Class<?> result, Class<?>... parameters) throws ReflectiveOperationException {
-        return MethodHandles.publicLookup().findVirtual(type, name, MethodType.methodType(result, parameters));
+
+    private static MethodHandle containerGetter(Class<?> owner, Class<?> result, Class<?> level, Class<?> parameter)
+            throws ReflectiveOperationException {
+        return MethodHandles.publicLookup().findStatic(owner, "getContainer", MethodType.methodType(result, level))
+                .asType(MethodType.methodType(Object.class, parameter));
     }
-    private static MethodHandle optional(String type, String name) {
-        try { return MethodHandles.publicLookup().unreflect(sable(type).getMethod(name)); }
-        catch (ReflectiveOperationException | LinkageError | SecurityException e) { return null; }
+
+    private static MethodHandle method(Class<?> owner, String name, Class<?> result, Class<?>... parameters)
+            throws ReflectiveOperationException {
+        var handle = MethodHandles.publicLookup().findVirtual(owner, name, MethodType.methodType(result, parameters));
+        var signature = handle.type().changeParameterType(0, Object.class);
+        if (result.getName().startsWith(SABLE)) signature = signature.changeReturnType(Object.class);
+        for (int i = 0; i < parameters.length; i++)
+            if (parameters[i].getName().startsWith(SABLE)) signature = signature.changeParameterType(i + 1, Object.class);
+        return handle.asType(signature);
     }
-    static <T> T call(MethodHandle handle, Object a) {
-        return invoke(handle, new Object[]{a});
+
+    private static MethodHandle optional(String type, String name, Class<?> expectedReturn) {
+        try { return optional(sable(type), name, expectedReturn); }
+        catch (ClassNotFoundException | LinkageError e) { return null; }
     }
-    static <T> T call(MethodHandle handle, Object a, Object b) {
-        return invoke(handle, new Object[]{a, b});
-    }
-    static <T> T call(MethodHandle handle, Object a, Object b, Object c) {
-        return invoke(handle, new Object[]{a, b, c});
-    }
-    static <T> T call(MethodHandle handle, Object a, Object b, Object c, Object d) {
-        return invoke(handle, new Object[]{a, b, c, d});
-    }
-    @SuppressWarnings("unchecked")
-    private static <T> T invoke(MethodHandle handle, Object[] arguments) {
-        try { return (T) handle.invokeWithArguments(arguments); }
-        catch (RuntimeException | Error e) { throw e; }
-        catch (Throwable e) { throw new IllegalStateException("Sable bridge invocation failed", e); }
+
+    static MethodHandle optional(Class<?> type, String name, Class<?> expectedReturn) {
+        try {
+            var method = type.getMethod(name);
+            if (!expectedReturn.isAssignableFrom(method.getReturnType())) return null;
+            return MethodHandles.publicLookup().unreflect(method).asType(MethodType.methodType(expectedReturn, Object.class));
+        } catch (ReflectiveOperationException | LinkageError | SecurityException e) { return null; }
     }
 
     private static class Common {
@@ -161,18 +200,20 @@ public final class SableBridge {
         final MethodHandle minX = method(box, "minX", int.class), minY = method(box, "minY", int.class), minZ = method(box, "minZ", int.class);
         final MethodHandle maxX = method(box, "maxX", int.class), maxY = method(box, "maxY", int.class), maxZ = method(box, "maxZ", int.class);
         Common() throws ReflectiveOperationException {}
-        ClientSableView.Bounds bounds(Object plot) {
-            Object bounds = call(plotBounds, plot);
-            return new ClientSableView.Bounds(call(minX, bounds), call(minY, bounds), call(minZ, bounds),
-                    call(maxX, bounds), call(maxY, bounds), call(maxZ, bounds));
+        ClientSableView.Bounds bounds(Object plot) throws Throwable {
+            if (plot == null) return EMPTY_BOUNDS;
+            Object bounds = (Object) plotBounds.invokeExact(plot);
+            if (bounds == null) return EMPTY_BOUNDS;
+            return new ClientSableView.Bounds((int) minX.invokeExact(bounds), (int) minY.invokeExact(bounds), (int) minZ.invokeExact(bounds),
+                    (int) maxX.invokeExact(bounds), (int) maxY.invokeExact(bounds), (int) maxZ.invokeExact(bounds));
         }
     }
 
     public static final class Server extends Common {
         private final Class<?> observer = sable("api.sublevel.SubLevelObserver"), holder = sable("sublevel.plot.PlotChunkHolder");
         private final Class<?> pose = sable("companion.math.Pose3dc"), worldBox = sable("companion.math.BoundingBox3dc");
-        private final MethodHandle getContainer = MethodHandles.publicLookup().findStatic(container, "getContainer",
-                MethodType.methodType(sable("api.sublevel.ServerSubLevelContainer"), ServerLevel.class));
+        private final Class<?> serverPlotClass = sable("sublevel.plot.ServerLevelPlot");
+        private final MethodHandle getContainer = containerGetter(container, sable("api.sublevel.ServerSubLevelContainer"), ServerLevel.class, ServerLevel.class);
         private final MethodHandle addObserver = method(container, "addObserver", void.class, observer);
         private final MethodHandle all = method(container, "getAllSubLevels", List.class);
         private final MethodHandle inBounds = method(container, "inBounds", boolean.class, int.class, int.class);
@@ -186,74 +227,165 @@ public final class SableBridge {
         private final MethodHandle orientation = method(pose, "orientation", Quaterniondc.class);
         private final MethodHandle chunks = method(plot, "getLoadedChunks", Collection.class);
         private final MethodHandle chunk = method(holder, "getChunk", LevelChunk.class);
-        private final MethodHandle getContraptions = optional("sublevel.plot.ServerLevelPlot", "getContraptions");
-        private final MethodHandle chunkMin = optional("sublevel.plot.LevelPlot", "getChunkMin");
-        private final MethodHandle chunkMax = optional("sublevel.plot.LevelPlot", "getChunkMax");
+        private final MethodHandle getContraptions = optional("sublevel.plot.ServerLevelPlot", "getContraptions", Collection.class);
+        private final MethodHandle chunkMin = optional("sublevel.plot.LevelPlot", "getChunkMin", ChunkPos.class);
+        private final MethodHandle chunkMax = optional("sublevel.plot.LevelPlot", "getChunkMax", ChunkPos.class);
         private Server() throws ReflectiveOperationException {}
 
-        public Object container(ServerLevel level) { return call(getContainer, level); }
-        public List<?> all(Object container) { return call(all, container); }
-        public UUID id(Object subLevel) { return call(id, subLevel); }
-        public boolean removed(Object subLevel) { return call(removed, subLevel); }
-        public Object plot(Object subLevel) { return call(getPlot, subLevel); }
-        public ClientSableView.Bounds plotBounds(Object plot) { return bounds(plot); }
-        public Collection<?> holders(Object plot) { return call(chunks, plot); }
-        public LevelChunk chunk(Object holder) { return call(chunk, holder); }
+        // Abort the enclosing source operation on a broken bridge so a partial capture is never persisted.
+        private static RuntimeException failure(Throwable e) {
+            Capability.SERVER.fail(e);
+            return e instanceof RuntimeException runtime ? runtime : new IllegalStateException("Sable server bridge invocation failed", e);
+        }
 
-        public Collection<?> contraptions(Object plot) { return getContraptions == null ? List.of() : call(getContraptions, plot); }
-        public AABB plotChunkBounds(Object plot, ClientSableView.Bounds bounds) {
+        Object container(ServerLevel level) {
+            try { return (Object) getContainer.invokeExact(level); }
+            catch (Throwable e) { throw failure(e); }
+        }
+        List<?> all(Object container) {
+            try {
+                var result = (List<?>) all.invokeExact(container);
+                return result == null ? List.of() : result;
+            } catch (Throwable e) { throw failure(e); }
+        }
+        UUID id(Object subLevel) {
+            try { return (UUID) id.invokeExact(subLevel); }
+            catch (Throwable e) { throw failure(e); }
+        }
+        boolean removed(Object subLevel) {
+            try { return (boolean) removed.invokeExact(subLevel); }
+            catch (Throwable e) { throw failure(e); }
+        }
+        Object plot(Object subLevel) {
+            try { return (Object) getPlot.invokeExact(subLevel); }
+            catch (Throwable e) { throw failure(e); }
+        }
+        ClientSableView.Bounds plotBounds(Object plot) {
+            try { return bounds(plot); }
+            catch (Throwable e) { throw failure(e); }
+        }
+        Collection<?> holders(Object plot) {
+            try {
+                var result = (Collection<?>) chunks.invokeExact(plot);
+                return result == null ? List.of() : result;
+            } catch (Throwable e) { throw failure(e); }
+        }
+        LevelChunk chunk(Object holder) {
+            try { return (LevelChunk) chunk.invokeExact(holder); }
+            catch (Throwable e) { throw failure(e); }
+        }
+
+        Collection<?> contraptions(Object plot) {
+            if (getContraptions == null || !serverPlotClass.isInstance(plot)) return List.of();
+            try {
+                var result = (Collection<?>) getContraptions.invokeExact(plot);
+                return result == null ? List.of() : result;
+            } catch (Throwable e) { throw failure(e); }
+        }
+        AABB plotChunkBounds(Object plot, ClientSableView.Bounds bounds) {
             if (chunkMin == null || chunkMax == null) return null;
-            ChunkPos min = call(chunkMin, plot), max = call(chunkMax, plot);
-            return new AABB(min.getMinBlockX(), (double) bounds.minY() - 16, min.getMinBlockZ(),
-                    max.getMaxBlockX() + 1.0, (double) bounds.maxY() + 16, max.getMaxBlockZ() + 1.0);
+            try {
+                ChunkPos min = (ChunkPos) chunkMin.invokeExact(plot), max = (ChunkPos) chunkMax.invokeExact(plot);
+                return min == null || max == null ? null : new AABB(min.getMinBlockX(), (double) bounds.minY() - 16, min.getMinBlockZ(),
+                        max.getMaxBlockX() + 1.0, (double) bounds.maxY() + 16, max.getMaxBlockZ() + 1.0);
+            } catch (Throwable e) { throw failure(e); }
         }
 
-        public Object changedSubLevel(Object container, int chunkX, int chunkZ) {
-            if (!SableBridge.<Boolean>call(inBounds, container, chunkX, chunkZ)) return null;
-            Object plot = call(plotAt, container, chunkX, chunkZ);
-            return plot == null ? null : call(plotSubLevel, plot);
+        Object changedSubLevel(Object container, int chunkX, int chunkZ) {
+            try {
+                if (!(boolean) inBounds.invokeExact(container, chunkX, chunkZ)) return null;
+                Object plot = (Object) plotAt.invokeExact(container, chunkX, chunkZ);
+                return plot == null ? null : (Object) plotSubLevel.invokeExact(plot);
+            } catch (Throwable e) { throw failure(e); }
         }
 
-        public void observe(Object container, BiConsumer<Object, Boolean> removal) {
-            Object proxy = Proxy.newProxyInstance(observer.getClassLoader(), new Class<?>[]{observer}, (self, method, args) -> {
-                switch (method.getName()) {
-                    case "onSubLevelRemoved" -> removal.accept(args[0], ((Enum<?>) args[1]).name().equals("UNLOADED"));
-                    case "equals" -> { return self == args[0]; }
-                    case "hashCode" -> { return System.identityHashCode(self); }
-                    case "toString" -> { return "Voxy Distant Sable observer"; }
-                }
-                return null;
-            });
-            call(addObserver, container, proxy);
+        void observe(Object container, BiConsumer<Object, Boolean> removal) {
+            try { addObserver.invokeExact(container, removalObserver(observer, removal)); }
+            catch (Throwable e) { throw failure(e); }
         }
 
-        public SubLevelData.Pose pose(Object subLevel, SubLevelData.Key key, long tick, int version, boolean dormant, ClientSableView.Bounds plotBounds) {
-            Object pose = call(logicalPose, subLevel), world = call(worldBounds, subLevel);
-            Vector3dc p = call(position, pose), r = call(rotationPoint, pose);
-            Quaterniondc q = call(orientation, pose);
-            double x = Math.max(Math.abs(SableBridge.<Double>call(worldMinX, world) - p.x()), Math.abs(SableBridge.<Double>call(worldMaxX, world) - p.x()));
-            double y = Math.max(Math.abs(SableBridge.<Double>call(worldMinY, world) - p.y()), Math.abs(SableBridge.<Double>call(worldMaxY, world) - p.y()));
-            double z = Math.max(Math.abs(SableBridge.<Double>call(worldMinZ, world) - p.z()), Math.abs(SableBridge.<Double>call(worldMaxZ, world) - p.z()));
-            double px = Math.max(Math.abs(plotBounds.minX() - r.x()), Math.abs(plotBounds.maxX() + 1.0 - r.x()));
-            double py = Math.max(Math.abs(plotBounds.minY() - r.y()), Math.abs(plotBounds.maxY() + 1.0 - r.y()));
-            double pz = Math.max(Math.abs(plotBounds.minZ() - r.z()), Math.abs(plotBounds.maxZ() + 1.0 - r.z()));
-            // Plot bounds remain conservative while Sable is still refreshing the world AABB.
-            double radius = Math.max(Math.sqrt(px*px + py*py + pz*pz), Math.sqrt(x*x + y*y + z*z));
-            return new SubLevelData.Pose(key, tick, p.x(), p.y(), p.z(), (float) q.x(), (float) q.y(), (float) q.z(), (float) q.w(),
-                    r.x(), r.y(), r.z(), (float) Math.min(4096, radius), version, dormant);
+        SubLevelData.Pose pose(Object subLevel, SubLevelData.Key key, long tick, int version, boolean dormant, ClientSableView.Bounds plotBounds) {
+            try {
+                Object pose = (Object) logicalPose.invokeExact(subLevel), world = (Object) worldBounds.invokeExact(subLevel);
+                if (pose == null || world == null) return null;
+                Vector3dc p = (Vector3dc) position.invokeExact(pose), r = (Vector3dc) rotationPoint.invokeExact(pose);
+                Quaterniondc q = (Quaterniondc) orientation.invokeExact(pose);
+                if (p == null || r == null || q == null) return null;
+                double x = Math.max(Math.abs((double) worldMinX.invokeExact(world) - p.x()), Math.abs((double) worldMaxX.invokeExact(world) - p.x()));
+                double y = Math.max(Math.abs((double) worldMinY.invokeExact(world) - p.y()), Math.abs((double) worldMaxY.invokeExact(world) - p.y()));
+                double z = Math.max(Math.abs((double) worldMinZ.invokeExact(world) - p.z()), Math.abs((double) worldMaxZ.invokeExact(world) - p.z()));
+                double px = Math.max(Math.abs(plotBounds.minX() - r.x()), Math.abs(plotBounds.maxX() + 1.0 - r.x()));
+                double py = Math.max(Math.abs(plotBounds.minY() - r.y()), Math.abs(plotBounds.maxY() + 1.0 - r.y()));
+                double pz = Math.max(Math.abs(plotBounds.minZ() - r.z()), Math.abs(plotBounds.maxZ() + 1.0 - r.z()));
+                // Plot bounds remain conservative while Sable is still refreshing the world AABB.
+                double radius = Math.max(Math.sqrt(px*px + py*py + pz*pz), Math.sqrt(x*x + y*y + z*z));
+                return new SubLevelData.Pose(key, tick, p.x(), p.y(), p.z(), (float) q.x(), (float) q.y(), (float) q.z(), (float) q.w(),
+                        r.x(), r.y(), r.z(), (float) Math.min(4096, radius), version, dormant);
+            } catch (Throwable e) { throw failure(e); }
         }
     }
 
-    private static final class Client extends Common {
+    private static final AtomicBoolean OBSERVER_WARNING = new AtomicBoolean();
+
+    static Object removalObserver(Class<?> observer, BiConsumer<Object, Boolean> removal) {
+        return Proxy.newProxyInstance(observer.getClassLoader(), new Class<?>[]{observer}, (self, method, args) -> {
+            switch (method.getName()) {
+                case "onSubLevelRemoved" -> {
+                    if (args != null && args.length >= 2 && args[0] != null) {
+                        try { removal.accept(args[0], args[1] instanceof Enum<?> reason && "UNLOADED".equals(reason.name())); }
+                        catch (RuntimeException | LinkageError e) {
+                            if (OBSERVER_WARNING.compareAndSet(false, true))
+                                LogUtils.getLogger().warn("Sable LOD removal observer failed", e);
+                        }
+                    }
+                }
+                case "equals" -> { return self == args[0]; }
+                case "hashCode" -> { return System.identityHashCode(self); }
+                case "toString" -> { return "Voxy Distant Sable observer"; }
+            }
+            var result = method.getReturnType();
+            return result.isPrimitive() && result != void.class ? Array.get(Array.newInstance(result, 1), 0) : null;
+        });
+    }
+
+    static final class Client extends Common {
         private final Class<?> clientLevel = Class.forName("net.minecraft.client.multiplayer.ClientLevel", false, SableBridge.class.getClassLoader());
         private final Class<?> client = sable("sublevel.ClientSubLevel"), renderData = sable("sublevel.render.SubLevelRenderData");
-        private final MethodHandle getContainer = MethodHandles.publicLookup().findStatic(container, "getContainer",
-                MethodType.methodType(sable("api.sublevel.ClientSubLevelContainer"), clientLevel));
+        private final MethodHandle getContainer = containerGetter(container, sable("api.sublevel.ClientSubLevelContainer"), clientLevel, Object.class);
         private final MethodHandle getSubLevel = method(container, "getSubLevel", subLevel, UUID.class);
         private final MethodHandle finalized = method(client, "isFinalized", boolean.class);
         private final MethodHandle getRenderData = method(client, "getRenderData", renderData);
         private final MethodHandle compiled = method(renderData, "isSectionCompiled", boolean.class, int.class, int.class, int.class);
         private final MethodHandle renderSubLevel = method(renderData, "getSubLevel", client);
         private Client() throws ReflectiveOperationException {}
+
+        private ClientSableView.Tracked tracked(Object container, UUID id) {
+            if (clientFailed()) return null;
+            try {
+                Object subLevel = (Object) getSubLevel.invokeExact(container, id);
+                if (subLevel == null) return null;
+                Object data = (Object) getRenderData.invokeExact(subLevel);
+                return new ClientSableView.Tracked() {
+                    public boolean removed() { return flag(Client.this.removed); }
+                    public boolean finalized() { return flag(Client.this.finalized); }
+                    private boolean flag(MethodHandle handle) {
+                        try { return !clientFailed() && (boolean) handle.invokeExact(subLevel); }
+                        catch (Throwable e) { Capability.CLIENT.fail(e); return false; }
+                    }
+                    public boolean hasRenderData() { return !clientFailed() && data != null; }
+                    public ClientSableView.Bounds bounds() {
+                        try { return clientFailed() ? EMPTY_BOUNDS : Client.this.bounds((Object) getPlot.invokeExact(subLevel)); }
+                        catch (Throwable e) { Capability.CLIENT.fail(e); return EMPTY_BOUNDS; }
+                    }
+                    public boolean compiled(int x, int y, int z) {
+                        try { return !clientFailed() && data != null && (boolean) compiled.invokeExact(data, x, y, z); }
+                        catch (Throwable e) { Capability.CLIENT.fail(e); return false; }
+                    }
+                };
+            } catch (Throwable e) {
+                Capability.CLIENT.fail(e);
+                return null;
+            }
+        }
     }
 }

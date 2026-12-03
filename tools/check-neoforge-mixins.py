@@ -5,6 +5,7 @@ and :railways-compat:1.21.1-neoforge:build first. Pass the real Create distribut
 JAR as --create (the same file as -PcreateJar when building from a local pack).
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,17 +18,28 @@ ROOT = Path(__file__).resolve().parents[1]
 VARIANT = Path("versions/1.21.1-neoforge/build")
 
 
-def product(directory, template):
-    return next((directory / "libs").glob(template))
+def product(build, name, classifier=""):
+    props = (build.parent / "gradle.properties").read_text(encoding="utf-8")
+    version, = (line.split("=", 1)[1].strip() for line in props.splitlines() if line.startswith("modVersion="))
+    return build / "libs" / f"{name}-{version}-neoforge-1.21.1{classifier}.jar"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--create", type=Path, required=True)
+    parser.add_argument("--distant", type=Path)
+    parser.add_argument("--railways", type=Path)
+    parser.add_argument("--sable", type=Path)
     parser.add_argument("--platform", default="windows", choices=("windows", "linux", "macos-arm64"))
     args = parser.parse_args()
-    distant = product(ROOT / VARIANT, f"voxy-distant-*-neoforge-1.21.1-{args.platform}.jar")
-    railways = product(ROOT / "railways-compat" / VARIANT, "noxy-railways-compat-*-neoforge-1.21.1.jar")
+    distant = (args.distant or product(ROOT / VARIANT, "voxy-distant", "-" + args.platform)).resolve()
+    railways = (args.railways or product(ROOT / "railways-compat" / VARIANT, "noxy-railways-compat")).resolve()
+    dependencies = [args.create.resolve()]
+    if args.sable:
+        dependencies.append(args.sable.resolve())
+    for path in (distant, railways, *dependencies):
+        with path.open("rb") as jar:
+            print(f"JAR {path.name} SHA-256 {hashlib.file_digest(jar, 'sha256').hexdigest()}", flush=True)
     with ZipFile(distant) as jar:
         metadata = jar.read("META-INF/neoforge.mods.toml").decode()
         assert "${" not in metadata and tomllib.loads(metadata)["mixins"] == [{"config": "voxy_distant.mixins.json"}]
@@ -48,10 +60,11 @@ def main():
     classpath = (ROOT / VARIANT / "mixin-classpath.txt").read_text(encoding="utf-8").strip().split(os.pathsep)
     java = Path(os.environ["JAVA_HOME"]) / "bin" if "JAVA_HOME" in os.environ else Path()
     with tempfile.TemporaryDirectory(dir=ROOT / VARIANT) as tmp:
-        cp = os.pathsep.join(dict.fromkeys(map(str, (tmp, distant, args.create.resolve(), *classpath))))
+        cp = os.pathsep.join(dict.fromkeys(map(str, (tmp, distant, *dependencies, *classpath))))
         subprocess.run([java / "javac", "-encoding", "UTF-8", "-proc:none", "-cp", cp,
                         "-d", tmp, ROOT / "tools/NeoForgeMixinCheck.java"], check=True, cwd=tmp)
-        subprocess.run([java / "java", "--add-opens=java.base/java.lang.invoke=ALL-UNNAMED", "-cp", cp, "NeoForgeMixinCheck", args.create.resolve()], check=True, cwd=tmp)
+        subprocess.run([java / "java", "--add-opens=java.base/java.lang.invoke=ALL-UNNAMED", "-cp", cp,
+                        "NeoForgeMixinCheck", *dependencies], check=True, cwd=tmp)
 
 
 if __name__ == "__main__":

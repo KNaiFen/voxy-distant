@@ -1,6 +1,7 @@
 package dev.voxydistant.client.objects;
 
 import dev.voxydistant.DebugLog;
+import dev.voxydistant.compat.create.CreateClient;
 import dev.voxydistant.objects.ObjectProtocol;
 import dev.voxydistant.objects.PoseTimeline;
 import dev.voxydistant.objects.TrainPackets;
@@ -27,6 +28,7 @@ final class TrainClient {
     private static final long BOGEY_GPU_LIMIT = 16L << 20;
     private static final Vector4f WHITE = new Vector4f(1);
     private static final boolean CREATE = dev.voxydistant.platform.Platform.isLoaded("create");
+    private static boolean createWarning;
     private record ShapeKey(CarriageData.CarriageKey key, int version) {}
     private static final class Train {
         CarriageData.Pose state;
@@ -266,7 +268,7 @@ final class TrainClient {
                     long retained = resource.meshes.bytes();
                     gpuReservation -= resource.gpuReserved - retained; resource.gpuReserved = retained;
                 }
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | LinkageError e) {
                 DebugLog.warnObject(LOG, "Train mesh failed for {}", resource.key, e);
                 if (resource.meshes != null) resource.meshes.close();
                 resource.failure = "mesh-error";
@@ -280,8 +282,11 @@ final class TrainClient {
         for (var train : trains.values()) {
             if (displayTick < train.activeTick || localTick - train.arrival > 100) continue;
             var entity = train.state.entityId() < 0 ? null : mc.level.getEntity(train.state.entityId());
-            boolean tracked = entity != null && entity.getUUID().equals(train.state.entityUuid()) && CREATE
-                    && dev.voxydistant.compat.create.CreateClient.ready(entity);
+            boolean tracked = false;
+            if (CREATE && entity != null && entity.getUUID().equals(train.state.entityUuid())) {
+                try { tracked = CreateClient.ready(entity); }
+                catch (RuntimeException | LinkageError e) { warnCreate(e); }
+            }
             boolean owned = tracked
                     && (mc.getEntityRenderDispatcher().shouldRender(entity, mc.levelRenderer.getFrustum(), camera.x, camera.y, camera.z) || entity.hasIndirectPassenger(mc.player))
                     && (mc.level.isOutsideBuildHeight(entity.blockPosition().getY()) || mc.levelRenderer.isSectionCompiled(entity.blockPosition()));
@@ -289,7 +294,10 @@ final class TrainClient {
             if (train.realtime != realtime) { train.realtime = realtime; train.history = reserveHistory(); train.lastDraw = null; }
             if (!tracked && train.vanillaChild) continue;
             var pose = train.poses.sample(displayTick);
-            if (realtime) pose = dev.voxydistant.compat.create.CreateClient.pose(entity, pose, mc.getTimer().getGameTimeDeltaPartialTick(false));
+            if (realtime) {
+                try { pose = CreateClient.pose(entity, pose, mc.getTimer().getGameTimeDeltaPartialTick(false)); }
+                catch (RuntimeException | LinkageError e) { warnCreate(e); }
+            }
             train.anchor = pose;
             train.root.translation(0, .5f, 0).rotateY((float)Math.toRadians(-pose.bodyYaw()))
                     .rotateZ((float)Math.toRadians(pose.pitch())).rotateY((float)Math.toRadians(train.state.initialYaw())).translate(-.5f, -.5f, -.5f);
@@ -334,7 +342,7 @@ final class TrainClient {
                 }
                 if (!asset.complete() && asset.failure() == null && allowCapture && !captured) {
                     try { asset.step(); }
-                    catch (RuntimeException e) {
+                    catch (RuntimeException | LinkageError e) {
                         DebugLog.warnObject(LOG, "Bogey capture failed for {}", asset.key, e);
                         asset.fail("mesh-error");
                     }
@@ -348,8 +356,12 @@ final class TrainClient {
                 float bogeyYaw = angles.bodyYaw(), bogeyPitch = angles.pitch();
                 double phase = train.wheelPhase[i];
                 if (realtime) {
-                    var actual = dev.voxydistant.compat.create.CreateClient.bogey(entity, i, mc.getTimer().getGameTimeDeltaPartialTick(false));
-                    bogeyYaw = actual.yaw(); bogeyPitch = actual.pitch(); phase = actual.wheelRadians();
+                    try {
+                        var actual = CreateClient.bogey(entity, i, mc.getTimer().getGameTimeDeltaPartialTick(false));
+                        if (actual != null) {
+                            bogeyYaw = actual.yaw(); bogeyPitch = actual.pitch(); phase = actual.wheelRadians();
+                        }
+                    } catch (RuntimeException | LinkageError e) { warnCreate(e); }
                 }
                 float yaw = (float)Math.toRadians(90 - pose.bodyYaw()), pitch = (float)Math.toRadians(pose.pitch());
                 try {
@@ -384,7 +396,7 @@ final class TrainClient {
                                 train.history + 512 + i * 32 + chunk++, palette, offsets));
                     }
                     visibleBogeys++;
-                } catch (RuntimeException e) {
+                } catch (RuntimeException | LinkageError e) {
                     DebugLog.warnObject(LOG, "Bogey animation failed for {}", asset.key, e);
                     var failed = asset;
                     // Another carriage may already have queued draws using this shared mesh.
@@ -397,10 +409,17 @@ final class TrainClient {
         }
         return captured;
     }
+    private static void warnCreate(Throwable e) {
+        if (!createWarning) {
+            createWarning = true;
+            LOG.warn("Create train rendering data is unavailable; using the network pose", e);
+        }
+    }
+
     private static BogeyMeshes cacheBogey(BogeyModels.Entry entry) {
         BogeyMeshes asset;
         try { asset = new BogeyMeshes(entry); }
-        catch (RuntimeException e) {
+        catch (RuntimeException | LinkageError e) {
             DebugLog.warnObject(LOG, "Bogey factory failed for {}", entry.key(), e);
             asset = BogeyMeshes.failed(entry.key(), "model-error");
         }

@@ -1,5 +1,6 @@
 package dev.voxydistant.railways;
 
+import com.mojang.logging.LogUtils;
 import dev.voxydistant.api.client.BogeyModels;
 import com.railwayteam.railways.content.custom_bogeys.renderer.unified.ElementProvider;
 import com.railwayteam.railways.content.custom_bogeys.renderer.unified.BogeyDisplay;
@@ -49,40 +50,40 @@ final class RailwaysBogeys {
         register("mono_bogey", "monobogey", "small", 4, provider -> new MonoBogeyDisplay(provider, true));
         register("invisible_bogey", "invisible", "small", 4, provider -> (data, degrees) -> {});
         register("invisible_mono_bogey", "invisible_monobogey", "small", 4, provider -> (data, degrees) -> {});
-        register("singleaxle_bogey", "singleaxle", "small", 4, SingleaxleBogeyDisplay::new);
-        register("singleaxle_bogey", "leafspring", "small", 4, LeafspringBogeyDisplay::new);
-        register("singleaxle_bogey", "coilspring", "small", 4, CoilspringBogeyDisplay::new);
-        register("large_platform_doubleaxle_bogey", "freight", "small", 4, FreightBogeyDisplay::new);
-        register("large_platform_doubleaxle_bogey", "archbar", "small", 4, ArchbarBogeyDisplay::new);
-        register("doubleaxle_bogey", "passenger", "small", 4, PassengerBogeyDisplay::new);
-        register("doubleaxle_bogey", "modern", "small", 4, ModernBogeyDisplay::new);
-        register("doubleaxle_bogey", "blomberg", "small", 4, BlombergBogeyDisplay::new);
-        register("large_platform_doubleaxle_bogey", "y25", "small", 4, Y25BogeyDisplay::new);
-        register("tripleaxle_bogey", "heavyweight", "small", 4, HeavyweightBogeyDisplay::new);
-        register("tripleaxle_bogey", "radial", "small", 4, RadialBogeyDisplay::new);
-        register("wide_doubleaxle_bogey", "wide_default", "small", 4, WideDefaultBogeyDisplay::new);
-        register("wide_scotch_bogey", "wide_default", "large", 4, WideScotchYokeBogeyDisplay::new);
-        register("wide_comically_large_bogey", "wide_comically_large", "large", 5, WideComicallyLargeScotchYokeBogeyDisplay::new);
-        register("narrow_small_bogey", "narrow_default", "small", 4, NarrowSmallBogeyDisplay::new);
-        register("narrow_scotch_bogey", "narrow_default", "large", 4, NarrowScotchYokeBogeyDisplay::new);
-        register("narrow_double_scotch_bogey", "narrow_double_scotch", "large", 5, NarrowDoubleScotchYokeBogeyDisplay::new);
-        register("handcar", "handcar", "small", 4, HandcarBogeyDisplay::new);
-        register("medium_bogey", "medium_standard", "small", 7, MediumStandardDisplay::new);
-        register("medium_bogey", "medium_single_wheel", "small", 7, MediumSingleWheelDisplay::new);
-        register("medium_triple_wheel", "medium_triple_wheel", "small", 7, MediumTripleWheelDisplay::new);
-        register("medium_quadruple_wheel", "medium_quadruple_wheel", "small", 7, MediumQuadrupleWheelDisplay::new);
-        register("medium_quintuple_wheel", "medium_quintuple_wheel", "small", 7, MediumQuintupleWheelDisplay::new);
-        register("medium_2_0_2_trailing", "medium_2_0_2_trailing", "small", 7, Medium202TrailingDisplay::new);
-        register("medium_4_0_4_trailing", "medium_4_0_4_trailing", "small", 7, Medium404TrailingDisplay::new);
-        register("medium_triple_wheel", "medium_6_0_6_trailing", "small", 7, Medium606TrailingDisplay::new);
-        register("medium_triple_wheel", "medium_6_0_6_tender", "small", 7, Medium606TenderDisplay::new);
-        register("medium_quadruple_wheel", "medium_8_0_8_tender", "small", 7, Medium808TenderDisplay::new);
-        register("medium_quintuple_wheel", "medium_10_0_10_tender", "small", 7, Medium10010TenderDisplay::new);
-        register("large_create_styled_0_4_0", "large_create_style_0_4_0", "large", 8, LargeCreateStyled040Display::new);
-        register("large_create_styled_0_6_0", "large_create_style_0_6_0", "large", 8, LargeCreateStyled060Display::new);
-        register("large_create_styled_0_8_0", "large_create_style_0_8_0", "large", 8, LargeCreateStyled080Display::new);
-        register("large_create_styled_0_10_0", "large_create_style_0_10_0", "large", 8, LargeCreateStyled0100Display::new);
-        register("large_create_styled_0_12_0", "large_create_style_0_12_0", "large", 8, LargeCreateStyled0120Display::new);
+        register("singleaxle_bogey", "singleaxle", "small", 4, provider -> new SingleaxleBogeyDisplay(provider));
+        register("singleaxle_bogey", "leafspring", "small", 4, provider -> new LeafspringBogeyDisplay(provider));
+        register("singleaxle_bogey", "coilspring", "small", 4, provider -> new CoilspringBogeyDisplay(provider));
+        register("large_platform_doubleaxle_bogey", "freight", "small", 4, provider -> new FreightBogeyDisplay(provider));
+        register("large_platform_doubleaxle_bogey", "archbar", "small", 4, provider -> new ArchbarBogeyDisplay(provider));
+        register("doubleaxle_bogey", "passenger", "small", 4, provider -> new PassengerBogeyDisplay(provider));
+        register("doubleaxle_bogey", "modern", "small", 4, provider -> new ModernBogeyDisplay(provider));
+        register("doubleaxle_bogey", "blomberg", "small", 4, provider -> new BlombergBogeyDisplay(provider));
+        register("large_platform_doubleaxle_bogey", "y25", "small", 4, provider -> new Y25BogeyDisplay(provider));
+        register("tripleaxle_bogey", "heavyweight", "small", 4, provider -> new HeavyweightBogeyDisplay(provider));
+        register("tripleaxle_bogey", "radial", "small", 4, provider -> new RadialBogeyDisplay(provider));
+        register("wide_doubleaxle_bogey", "wide_default", "small", 4, provider -> new WideDefaultBogeyDisplay(provider));
+        register("wide_scotch_bogey", "wide_default", "large", 4, provider -> new WideScotchYokeBogeyDisplay(provider));
+        register("wide_comically_large_bogey", "wide_comically_large", "large", 5, provider -> new WideComicallyLargeScotchYokeBogeyDisplay(provider));
+        register("narrow_small_bogey", "narrow_default", "small", 4, provider -> new NarrowSmallBogeyDisplay(provider));
+        register("narrow_scotch_bogey", "narrow_default", "large", 4, provider -> new NarrowScotchYokeBogeyDisplay(provider));
+        register("narrow_double_scotch_bogey", "narrow_double_scotch", "large", 5, provider -> new NarrowDoubleScotchYokeBogeyDisplay(provider));
+        register("handcar", "handcar", "small", 4, provider -> new HandcarBogeyDisplay(provider));
+        register("medium_bogey", "medium_standard", "small", 7, provider -> new MediumStandardDisplay(provider));
+        register("medium_bogey", "medium_single_wheel", "small", 7, provider -> new MediumSingleWheelDisplay(provider));
+        register("medium_triple_wheel", "medium_triple_wheel", "small", 7, provider -> new MediumTripleWheelDisplay(provider));
+        register("medium_quadruple_wheel", "medium_quadruple_wheel", "small", 7, provider -> new MediumQuadrupleWheelDisplay(provider));
+        register("medium_quintuple_wheel", "medium_quintuple_wheel", "small", 7, provider -> new MediumQuintupleWheelDisplay(provider));
+        register("medium_2_0_2_trailing", "medium_2_0_2_trailing", "small", 7, provider -> new Medium202TrailingDisplay(provider));
+        register("medium_4_0_4_trailing", "medium_4_0_4_trailing", "small", 7, provider -> new Medium404TrailingDisplay(provider));
+        register("medium_triple_wheel", "medium_6_0_6_trailing", "small", 7, provider -> new Medium606TrailingDisplay(provider));
+        register("medium_triple_wheel", "medium_6_0_6_tender", "small", 7, provider -> new Medium606TenderDisplay(provider));
+        register("medium_quadruple_wheel", "medium_8_0_8_tender", "small", 7, provider -> new Medium808TenderDisplay(provider));
+        register("medium_quintuple_wheel", "medium_10_0_10_tender", "small", 7, provider -> new Medium10010TenderDisplay(provider));
+        register("large_create_styled_0_4_0", "large_create_style_0_4_0", "large", 8, provider -> new LargeCreateStyled040Display(provider));
+        register("large_create_styled_0_6_0", "large_create_style_0_6_0", "large", 8, provider -> new LargeCreateStyled060Display(provider));
+        register("large_create_styled_0_8_0", "large_create_style_0_8_0", "large", 8, provider -> new LargeCreateStyled080Display(provider));
+        register("large_create_styled_0_10_0", "large_create_style_0_10_0", "large", 8, provider -> new LargeCreateStyled0100Display(provider));
+        register("large_create_styled_0_12_0", "large_create_style_0_12_0", "large", 8, provider -> new LargeCreateStyled0120Display(provider));
         for (String block : new String[]{
                 "doubleaxle_bogey",
                 "handcar",
@@ -109,11 +110,18 @@ final class RailwaysBogeys {
                 "wide_comically_large_bogey",
                 "wide_doubleaxle_bogey",
                 "wide_scotch_bogey"
-        }) BogeyModels.registerStateOnlyTop(BuiltInRegistries.BLOCK.get(ResourceLocation.fromNamespaceAndPath("railways", block)));
+        }) {
+            try { BogeyModels.registerStateOnlyTop(BuiltInRegistries.BLOCK.get(ResourceLocation.tryParse("railways:" + block))); }
+            catch (RuntimeException | LinkageError e) { LogUtils.getLogger().warn("Could not register Railways bogey block {}", block, e); }
+        }
     }
     private static void register(String block, String style, String size, float radius,
                                  Function<ElementProvider<?>, BogeyDisplay> factory) {
-        BogeyModels.register("railways:" + block, "railways:" + style, "create:" + size,
-                () -> new RailwaysBogeyModel(factory, radius));
+        try {
+            BogeyModels.register("railways:" + block, "railways:" + style, "create:" + size,
+                    () -> new RailwaysBogeyModel(factory, radius));
+        } catch (RuntimeException | LinkageError e) {
+            LogUtils.getLogger().warn("Could not register Railways bogey style {} ({})", style, size, e);
+        }
     }
 }

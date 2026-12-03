@@ -1,10 +1,14 @@
 package dev.voxydistant.client.objects;
 
 import com.electronwill.nightconfig.core.CommentedConfig;
+import com.simibubi.create.content.trains.entity.Carriage;
+import com.simibubi.create.content.trains.entity.CarriageContraptionEntity;
 import dev.voxydistant.api.client.BogeyModel;
 import dev.voxydistant.api.client.BogeyModels;
 import dev.voxydistant.client.RemoteClient;
 import dev.voxydistant.compat.VoxyBridge;
+import dev.voxydistant.compat.create.CreateClient;
+import dev.voxydistant.compat.sable.SableHandoff;
 import dev.voxydistant.compat.create.CreateTrackModels;
 import dev.voxydistant.config.DistantConfig;
 import dev.voxydistant.generation.ChunkSnapshot;
@@ -13,16 +17,20 @@ import dev.voxydistant.objects.create.CarriageData;
 import dev.voxydistant.objects.create.TrackData;
 import dev.voxydistant.objects.sable.SubLevelData;
 import me.cortex.voxy.client.VoxyClientInstance;
+import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.AbstractRenderPipeline;
 import me.cortex.voxy.common.world.WorldEngine;
 import me.cortex.voxy.common.world.service.VoxelIngestService;
 import me.cortex.voxy.commonImpl.VoxyInstance;
+import me.cortex.voxy.commonImpl.VoxyCommon;
+import net.createmod.catnip.data.Couple;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.Holder;
 import net.minecraft.core.IdMapper;
@@ -37,6 +45,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.chunk.*;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.phys.Vec3;
@@ -411,6 +420,88 @@ class ClientIsolationTest {
         assertEquals(0L, read(resource.getClass(), "request", resource));
         assertDoesNotThrow(() -> SubLevelClient.chunk(badFragment));
         assertEquals(0L, SubLevelClient.diagnostics(0).get("subLevelReceiveBytes"));
+    }
+
+    @Test void sableSuppressesOnlyMeshedLayersAndClearsDrawsAfterLookupFailure() throws Exception {
+        var originalFactory = read(VoxyCommon.class, "FACTORY", null);
+        var originalConfig = VoxyConfig.CONFIG;
+        var draws = (SableHandoff.Draws) read(SubLevelClient.class, "draws", null);
+        var id = UUID.randomUUID();
+        try {
+            set(VoxyCommon.class, "FACTORY", null, (VoxyCommon.IInstanceFactory) () -> null);
+            VoxyConfig.CONFIG = new VoxyConfig();
+            draws.publish(Set.of(id), ObjectClient.localTick());
+            for (var layer : List.of(RenderType.solid(), RenderType.cutout(), RenderType.cutoutMipped()))
+                assertTrue(SubLevelClient.isVanillaRenderDataSuppressed(id, layer, value -> UUID.class.cast(value)));
+            assertFalse(SubLevelClient.isVanillaRenderDataSuppressed(id, RenderType.translucent(), value -> {
+                throw new AssertionError("translucent must not query the Sable bridge");
+            }));
+            assertFalse(draws.empty());
+            assertFalse(SubLevelClient.isVanillaRenderDataSuppressed(id, RenderType.solid(), value -> {
+                throw new IllegalStateException("test gate");
+            }));
+            assertTrue(draws.empty());
+            draws.publish(Set.of(id), ObjectClient.localTick());
+            assertFalse(SubLevelClient.isVanillaRenderDataSuppressed(id, RenderType.solid(), value -> {
+                throw new NoSuchMethodError("test gate linkage");
+            }));
+            assertTrue(draws.empty());
+        } finally {
+            set(VoxyCommon.class, "FACTORY", null, originalFactory);
+            VoxyConfig.CONFIG = originalConfig;
+        }
+    }
+
+    @Test void sableRenderReturnsWithoutDiscardingOtherObjectStateAfterBridgeFailure() throws Exception {
+        var id = UUID.randomUUID();
+        var pose = new SubLevelData.Pose(new SubLevelData.Key(id, DIMENSION), 1, 0, 0, 0, 0, 0, 0, 1,
+                0, 0, 0, 1, 1, false);
+        SubLevelClient.add(new SubLevelPackets.Added(EPOCH, 1, pose), 1);
+        var draws = (SableHandoff.Draws) read(SubLevelClient.class, "draws", null);
+        for (var error : List.of(new IllegalStateException("test bridge"), new NoSuchMethodError("test bridge"))) {
+            draws.publish(Set.of(id), ObjectClient.localTick());
+            assertFalse(SubLevelClient.render(null, null, 1, 1, List.of(), false, level -> {
+                if (error instanceof RuntimeException e) throw e;
+                throw (LinkageError) error;
+            }));
+            assertTrue(draws.empty());
+            assertEquals(1, SubLevelClient.diagnostics(1).get("subLevels"));
+        }
+    }
+
+    @Test void offlineBlockEntityCaptureIsolatesLinkageButPropagatesOtherErrors() throws Exception {
+        var id = UUID.randomUUID();
+        var block = new SubLevelData.Block(0, 0, 0, Blocks.STONE.defaultBlockState());
+        try (var mesh = new SubLevelMeshes(new SubLevelData.Shape(id, 1, 0, 0, 0, List.of(block)), false)) {
+            var create = method(SubLevelMeshes.class, "createEntity", VirtualShapeLevel.class, SubLevelData.Block.class, EntityBlock.class);
+            EntityBlock broken = (pos, state) -> { throw new NoSuchMethodError("test block entity"); };
+            assertDoesNotThrow(() -> create.invoke(mesh, null, block, broken));
+            var fatal = new OutOfMemoryError("test block entity");
+            EntityBlock fatalFactory = (pos, state) -> { throw fatal; };
+            assertSame(fatal, assertThrows(java.lang.reflect.InvocationTargetException.class,
+                    () -> create.invoke(mesh, null, block, fatalFactory)).getCause());
+        }
+    }
+
+    @Test void createMissingCarriageAndBogeyFallBack() throws Exception {
+        var entity = allocate(CarriageContraptionEntity.class);
+        var sampled = new PoseTimeline.Sample(1, 1, 0, 0, 0, 0, 0, 0, 0);
+        assertSame(sampled, CreateClient.pose(null, sampled, 0));
+        assertNull(CreateClient.bogey(entity, 0, 0));
+        var carriage = allocate(Carriage.class);
+        carriage.bogeys = Couple.create(null, null);
+        set(CarriageContraptionEntity.class, "carriage", entity, carriage);
+        assertNull(CreateClient.bogey(entity, 0, 0));
+        assertNull(CreateClient.bogey(entity, 1, 0));
+    }
+
+    @Test void trainIsolatesBogeyFactoryLinkageFailure() throws Exception {
+        var entry = new BogeyModels.Entry(new BogeyModels.Key("test:linkage", "test:style", "test:size"),
+                () -> { throw new NoSuchMethodError("test Create API change"); });
+        var cache = method(TrainClient.class, "cacheBogey", BogeyModels.Entry.class);
+        var asset = (BogeyMeshes) cache.invoke(null, entry);
+        assertEquals("model-error", asset.failure());
+        assertEquals(0L, TrainClient.diagnostics(0).get("bogeyGpuReservedBytes"));
     }
 
     @Test void sublevelDropsEntireBerTriangleWithNonFinitePositionOrUv() throws Exception {

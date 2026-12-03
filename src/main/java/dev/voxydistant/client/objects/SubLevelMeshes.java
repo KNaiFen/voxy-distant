@@ -121,7 +121,7 @@ final class SubLevelMeshes implements AutoCloseable {
     void step(VirtualShapeLevel level, AbstractRenderPipeline pipeline) {
         if (complete || failure != null) return;
         try { captureStep(level, pipeline); }
-        catch (RuntimeException e) {
+        catch (RuntimeException | LinkageError e) {
             DebugLog.warnObject(LOG, "Sublevel capture or mesh upload failed", e);
             failure = "mesh-error";
             close();
@@ -198,7 +198,7 @@ final class SubLevelMeshes implements AutoCloseable {
         try {
             var entity = factory.newBlockEntity(BlockPos.of(block.pos()), block.state());
             if (entity != null) { entity.setLevel(level); view.entities.put(block.pos(), entity); }
-        } catch (Throwable e) {
+        } catch (RuntimeException | LinkageError e) {
             if (WARNED_ENTITIES.add(factory.getClass())) LogUtils.getLogger().warn("Could not create offline block entity for {}", block.state(), e);
         }
     }
@@ -210,7 +210,7 @@ final class SubLevelMeshes implements AutoCloseable {
             //?} else {
             /*entity.handleUpdateTag(tag.tag().copy());
             *///?}
-        } catch (Throwable e) {
+        } catch (RuntimeException | LinkageError e) {
             if (WARNED_ENTITIES.add(entity.getClass())) LogUtils.getLogger().warn("Could not restore offline block entity {}", entity.getType(), e);
         }
     }
@@ -234,12 +234,12 @@ final class SubLevelMeshes implements AutoCloseable {
                 random.setSeed(state.getSeed(pos));
                 layers = model.getRenderTypes(state, random, data).iterator();
             }
-        } catch (RuntimeException e) { rejectModel(e); }
+        } catch (RuntimeException | LinkageError e) { rejectModel(e); }
     }
 
     private int offlineEmission(VirtualShapeLevel level, BlockState state) {
         try { return state.getLightEmission(level, pos); }
-        catch (RuntimeException e) {
+        catch (RuntimeException | LinkageError e) {
             warnModel(state, e);
             return state.getLightEmission();
         }
@@ -247,7 +247,7 @@ final class SubLevelMeshes implements AutoCloseable {
 
     private ModelData safeModelData(VirtualShapeLevel level, BlockState state, ModelData initial) {
         try { return model.getModelData(level, pos, state, initial); }
-        catch (RuntimeException e) {
+        catch (RuntimeException | LinkageError e) {
             warnModel(state, e);
             return initial;
         }
@@ -255,7 +255,7 @@ final class SubLevelMeshes implements AutoCloseable {
 
     static ModelData safeBeModelData(BlockEntity entity) {
         try { return entity.getModelData(); }
-        catch (RuntimeException e) {
+        catch (RuntimeException | LinkageError e) {
             if (WARNED_ENTITIES.add(entity.getClass())) LogUtils.getLogger().warn("Could not query offline model data for {}", entity.getType(), e);
             return ModelDataAccess.EMPTY;
         }
@@ -268,7 +268,7 @@ final class SubLevelMeshes implements AutoCloseable {
                 if (drawing.hasNext()) { emitQuad(level, drawing.next()); return; }
                 drawing = null;
             }
-        } catch (RuntimeException e) { rejectModel(e); }
+        } catch (RuntimeException | LinkageError e) { rejectModel(e); }
         if (checkBer) {
             checkBer = false;
             captureBer(view.entities.get(block.pos()));
@@ -285,11 +285,11 @@ final class SubLevelMeshes implements AutoCloseable {
         } else { block = null; ber = null; }
     }
 
-    private static void warnModel(BlockState state, RuntimeException error) {
+    private static void warnModel(BlockState state, Throwable error) {
         if (WARNED_MODELS.add(state)) LogUtils.getLogger().warn("Could not query offline sublevel block {}", state, error);
     }
 
-    private void rejectModel(RuntimeException error) {
+    private void rejectModel(Throwable error) {
         warnModel(block.state(), error);
         building = null; drawing = null; model = null; data = null; layers = null; layer = null; quads = null;
     }
@@ -350,13 +350,16 @@ final class SubLevelMeshes implements AutoCloseable {
                     return;
                 }
             }
-        } catch (RuntimeException e) { staging.position(start); throw e; }
+        } catch (RuntimeException | LinkageError e) { staging.position(start); throw e; }
     }
 
     private void captureBer(BlockEntity entity) {
-        var renderer = Minecraft.getInstance().getBlockEntityRenderDispatcher().getRenderer(entity);
-        if (renderer == null || FAILED_BERS.contains(renderer.getClass())) return;
+        Class<?> rendererType = null;
         try {
+            if (FAILED_BERS.contains(entity.getClass())) return;
+            var renderer = Minecraft.getInstance().getBlockEntityRenderDispatcher().getRenderer(entity);
+            if (renderer == null || FAILED_BERS.contains(renderer.getClass())) return;
+            rendererType = renderer.getClass();
             var pose = new PoseStack();
             if (view.rotation != null) {
                 pose.translate(view.translation.x, view.translation.y, view.translation.z);
@@ -368,9 +371,10 @@ final class SubLevelMeshes implements AutoCloseable {
             renderer.render(entity, 0, pose, capture, LightTexture.pack(light & 15, light >> 4), OverlayTexture.NO_OVERLAY);
             ber = capture.finish(); berIndex = 0;
         } catch (SubLevelBerCapture.LimitException e) {
-            if (OVERSIZED_BERS.add(renderer.getClass())) LogUtils.getLogger().warn("Skipped oversized offline block entity renderer {}", renderer.getClass());
-        } catch (Throwable e) {
-            if (FAILED_BERS.add(renderer.getClass())) LogUtils.getLogger().warn("Could not capture offline block entity renderer {}", renderer.getClass(), e);
+            if (OVERSIZED_BERS.add(rendererType)) LogUtils.getLogger().warn("Skipped oversized offline block entity renderer {}", rendererType);
+        } catch (RuntimeException | LinkageError e) {
+            var failedType = rendererType == null ? entity.getClass() : rendererType;
+            if (FAILED_BERS.add(failedType)) LogUtils.getLogger().warn("Could not capture offline block entity renderer for {}", failedType, e);
         }
     }
 

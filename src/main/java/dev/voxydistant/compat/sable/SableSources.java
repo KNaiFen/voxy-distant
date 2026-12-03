@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 public final class SableSources {
     private static final int MAX_SECTIONS = 512;
     private static SableSources instance;
+    private static boolean warned;
     private final SableBridge.Server bridge;
     private final MinecraftServer server;
     private final SableShapes shapes;
@@ -62,45 +63,73 @@ public final class SableSources {
         scan = shapes.scan();
     }
     public static void start(MinecraftServer server) {
-        var bridge = SableBridge.server();
-        if (bridge != null) {
+        try {
+            var bridge = SableBridge.server();
+            if (bridge == null) return;
             instance = new SableSources(server, bridge);
-            instance.discover();
+            serverTick();
+        } catch (RuntimeException | LinkageError e) {
+            warn("start", e);
         }
     }
     public static boolean active() { return instance != null; }
     public static SableShapes shapes() { return instance == null ? null : instance.shapes; }
-    public static void serverTick() { if (instance != null) instance.discover(); }
+    public static void serverTick() {
+        var active = instance;
+        if (active == null || SableBridge.serverFailed()) return;
+        try { active.discover(); }
+        catch (RuntimeException | LinkageError e) { warn("discover", e); }
+    }
 
     public static void stop() {
         var current = instance;
         if (current == null) return;
         instance = null; // The container may notify removal again as its level closes.
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2000);
-        for (var level : current.server.getAllLevels()) {
-            var container = current.bridge.container(level);
-            if (container == null) continue;
-            for (var subLevel : current.bridge.all(container)) if (!current.bridge.removed(subLevel))
-                current.sleep(level, key(level, current.bridge.id(subLevel)), subLevel, deadline);
+        try {
+            if (!SableBridge.serverFailed()) for (var level : current.server.getAllLevels()) {
+                var container = current.bridge.container(level);
+                if (container == null) continue;
+                for (var subLevel : current.bridge.all(container)) if (!current.bridge.removed(subLevel))
+                    current.sleep(level, key(level, current.bridge.id(subLevel)), subLevel, deadline);
+            }
+        } catch (RuntimeException | LinkageError e) {
+            warn("save during shutdown", e);
+        } finally {
+            try {
+                if (!current.shapes.stop(deadline)) LogUtils.getLogger().warn("Sable LOD store did not drain within 2000 ms");
+            } catch (RuntimeException | LinkageError e) {
+                LogUtils.getLogger().warn("Could not stop the Sable LOD store", e);
+            }
         }
-        if (!current.shapes.stop(deadline)) LogUtils.getLogger().warn("Sable LOD store did not drain within 2000 ms");
+    }
+
+    private static void warn(String operation, Throwable e) {
+        if (!SableBridge.serverFailed() && !warned) {
+            warned = true;
+            LogUtils.getLogger().warn("Sable LOD could not {}", operation, e);
+        }
     }
 
     public static void blockChanged(ServerLevel level, int chunkX, int chunkZ) {
         var active = instance;
-        if (active == null) return;
-        var source = active.changedSource(level, chunkX, chunkZ);
-        if (source != null) {
-            source.dirtyRevision++;
-            source.lastDirtyTick = active.server.getTickCount();
-        }
+        if (active == null || SableBridge.serverFailed()) return;
+        try {
+            var source = active.changedSource(level, chunkX, chunkZ);
+            if (source != null) {
+                source.dirtyRevision++;
+                source.lastDirtyTick = active.server.getTickCount();
+            }
+        } catch (RuntimeException | LinkageError e) { warn("handle a block change", e); }
     }
 
     public static void blockEntityChanged(ServerLevel level, BlockPos pos) {
         var active = instance;
-        if (active == null) return;
-        var source = active.changedSource(level, pos.getX() >> 4, pos.getZ() >> 4);
-        if (source != null && source.pendingBeChecks.size() < 256) source.pendingBeChecks.add(pos.asLong());
+        if (active == null || SableBridge.serverFailed()) return;
+        try {
+            var source = active.changedSource(level, pos.getX() >> 4, pos.getZ() >> 4);
+            if (source != null && source.pendingBeChecks.size() < 256) source.pendingBeChecks.add(pos.asLong());
+        } catch (RuntimeException | LinkageError e) { warn("handle a block entity change", e); }
     }
 
     private Source changedSource(ServerLevel level, int chunkX, int chunkZ) {
@@ -134,15 +163,23 @@ public final class SableSources {
             Object container = bridge.container(level);
             if (container == null) continue;
             if (containers.put(level, container) != container)
-                bridge.observe(container, (subLevel, unload) -> {
-                    if (instance == this) onRemoved(level, key(level, bridge.id(subLevel)), subLevel, unload);
-                });
+                bridge.observe(container, (subLevel, unload) -> onRemoved(level, subLevel, unload));
             if (scan != null) continue;
-            for (Object subLevel : bridge.all(container)) if (!bridge.removed(subLevel)) sample(level, key(level, bridge.id(subLevel)), subLevel, false);
+            for (Object subLevel : bridge.all(container)) {
+                try { if (!bridge.removed(subLevel)) sample(level, key(level, bridge.id(subLevel)), subLevel, false); }
+                catch (RuntimeException | LinkageError e) {
+                    if (SableBridge.serverFailed()) return;
+                    warn("sample a sublevel", e);
+                }
+            }
         }
         for (var source : sources.values()) {
             if (source.persisted != null && source.persisted.isDone()) {
-                source.unavailable = SableShapes.result(source.persisted); source.persisted = null;
+                try { source.unavailable = SableShapes.result(source.persisted); }
+                catch (IllegalStateException e) {
+                    LogUtils.getLogger().warn("Could not persist Sable LOD {}", source.pose == null ? null : source.pose.key(), e);
+                    source.unavailable = UnavailableReason.MISSING;
+                } finally { source.persisted = null; }
             }
             if (source.live == null && source.pose != null) source.pose = atTick(source.pose, tick);
         }
@@ -157,6 +194,7 @@ public final class SableSources {
         if (newInstance) { source.pendingBeChecks.clear(); source.capturedBeHashes.clear(); }
         else if ((force || tick % 10 == 0) && (force || capture == null || capture.live != subLevel)) checkVisualTags(source);
         var pose = bridge.pose(subLevel, key, tick, source.version, false, bounds);
+        if (pose == null) return null;
         float radius = pose.boundingRadius();
         if (Platform.isLoaded("create")) {
             var parts = CreateSubLevelContraptions.sample(level, bridge.contraptions(plot), bridge.plotChunkBounds(plot, bounds), pose);
@@ -202,11 +240,15 @@ public final class SableSources {
         if (changed) { source.dirtyRevision++; source.lastDirtyTick = tick; }
     }
 
-    private void onRemoved(ServerLevel level, SubLevelData.Key key, Object subLevel, boolean unload) {
-        if (unload) { sleep(level, key, subLevel, 0); return; }
-        sources.remove(key);
-        var guard = generations.computeIfAbsent(key, ignored -> new SableStore.Generation());
-        shapes.delete(key, guard, guard.advance());
+    private void onRemoved(ServerLevel level, Object subLevel, boolean unload) {
+        if (instance != this || SableBridge.serverFailed()) return;
+        try {
+            var key = key(level, bridge.id(subLevel));
+            if (unload) { sleep(level, key, subLevel, 0); return; }
+            sources.remove(key);
+            var guard = generations.computeIfAbsent(key, ignored -> new SableStore.Generation());
+            shapes.delete(key, guard, guard.advance());
+        } catch (RuntimeException | LinkageError e) { warn("handle sublevel removal", e); }
     }
 
     private void sleep(ServerLevel level, SubLevelData.Key key, Object subLevel, long stopDeadline) {
@@ -248,21 +290,28 @@ public final class SableSources {
 
     public static Collection<SubLevelData.Pose> poses() {
         var active = instance;
-        if (active == null) return List.of();
+        if (active == null || SableBridge.serverFailed()) return List.of();
         var result = new ArrayList<SubLevelData.Pose>(active.sources.size());
         for (var source : active.sources.values()) if (source.pose != null) result.add(source.pose);
         return result;
     }
 
     public static UnavailableReason unavailable(SableShapes.Key key) {
-        var source = instance.sources.get(key.object());
+        var active = instance;
+        if (active == null || SableBridge.serverFailed()) return UnavailableReason.MISSING;
+        var source = active.sources.get(key.object());
         if (source == null || source.version != key.version()) return UnavailableReason.MISSING;
         return source.unavailable;
     }
 
     public static void demand(Set<SableShapes.Key> wanted) {
         var active = instance;
-        if (active != null) active.capture(wanted);
+        if (active == null || SableBridge.serverFailed()) return;
+        try { active.capture(wanted); }
+        catch (RuntimeException | LinkageError e) {
+            active.capture = null;
+            warn("capture a sublevel", e);
+        }
     }
 
     private void capture(Set<SableShapes.Key> wanted) {
@@ -362,6 +411,7 @@ public final class SableSources {
                         catch (SubLevelShapeCodec.LimitException e) { tooLarge = true; return true; }
                     }
                     chunk = bridge.chunk(holders.next()); index = 0;
+                    if (chunk == null) continue;
                     blockEntities = List.copyOf(chunk.getBlockEntities().values()).iterator();
                 }
                 var section = chunk.getSections()[index++];

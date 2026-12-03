@@ -77,7 +77,7 @@ public final class CreateTrackModels {
         public void step() {
             if (this.ready() || this.failure != null) return;
             try { this.captureStep(); }
-            catch (RuntimeException e) {
+            catch (RuntimeException | LinkageError e) {
                 DebugLog.warnObject(LOG, "Track template capture failed for {}", this.material == null ? this.state : this.material, e);
                 this.fail();
             }

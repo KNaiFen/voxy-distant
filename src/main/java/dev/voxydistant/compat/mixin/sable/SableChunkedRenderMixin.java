@@ -16,7 +16,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class SableChunkedRenderMixin {
     @Inject(method = "renderChunkedSubLevel", at = @At("HEAD"), cancellable = true, require = 0, remap = false)
     private void distant$gate(RenderType layer, ShaderInstance shader, Matrix4f modelView, double x, double y, double z, CallbackInfo ci) {
-        if (SubLevelClient.isVanillaRenderDataSuppressed(this)) ci.cancel();
+        if (SubLevelClient.isVanillaRenderDataSuppressed(this, layer)) ci.cancel();
     }
 }
 //?}

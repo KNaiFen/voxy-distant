@@ -247,12 +247,18 @@ final class TrackClient {
                     long count = templates.keySet().stream().filter(k -> (k instanceof ResourceLocation) == curve).count();
                     // Capacity is temporary: removed entries can release template slots next tick.
                     if (count >= (curve ? 16 : 64)) { waitingTemplates++; break; }
-                    template = curve ? new CreateTrackModels.Capture((ResourceLocation)key) : new CreateTrackModels.Capture((BlockState)key);
+                    try { template = curve ? new CreateTrackModels.Capture((ResourceLocation)key) : new CreateTrackModels.Capture((BlockState)key); }
+                    catch (RuntimeException | LinkageError e) {
+                        DebugLog.warnObject(LOG, "Could not initialize track template for {}", key, e);
+                        entry.failure = "template-error";
+                        clearBuild(entry);
+                        break;
+                    }
                     templates.put(key, template);
                 }
                 if (!template.ready() && template.failure() == null) {
                     try { template.step(); }
-                    catch (RuntimeException e) {
+                    catch (RuntimeException | LinkageError e) {
                         DebugLog.warnObject(LOG, "Track template failed for {}", key, e);
                         template.fail();
                     }
@@ -270,7 +276,7 @@ final class TrackClient {
                 var buffer = MemoryUtil.memAllocFloat(data.length);
                 try { buffer.put(data).flip(); entry.meshes.add(new ObjectMesh(buffer)); }
                 finally { MemoryUtil.memFree(buffer); }
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | LinkageError e) {
                 DebugLog.warnObject(LOG, "Track mesh upload failed at {}", entry.origin, e);
                 entry.failure = "mesh-upload";
                 clearBuild(entry);

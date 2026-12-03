@@ -19,7 +19,7 @@ public final class SableHandoff {
         if (tracked == null || tracked.removed() || !tracked.finalized() || !tracked.hasRenderData()
                 || !(distanceSquared < threshold * threshold)) return false;
         var bounds = tracked.bounds();
-        if (!bounds.nonempty()) return false;
+        if (bounds == null || !bounds.nonempty()) return false;
         for (int y = bounds.minY() >> 4; y <= bounds.maxY() >> 4; y++)
             for (int z = bounds.minZ() >> 4; z <= bounds.maxZ() >> 4; z++)
                 for (int x = bounds.minX() >> 4; x <= bounds.maxX() >> 4; x++)

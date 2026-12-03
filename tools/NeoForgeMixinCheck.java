@@ -75,10 +75,13 @@ public final class NeoForgeMixinCheck {
     }
 
     public static void main(String[] args) throws Exception {
-        // Use Create's real mod metadata for the packaged Mixin plugin's loader query.
-        var create = new ModFile(SecureJar.from(Path.of(args[0])), ModFileParser::modsTomlParser,
-                IModFile.Type.MOD, ModFileDiscoveryAttributes.DEFAULT);
-        var modList = LoadingModList.of(List.of(), List.of(create), List.of(), List.of(), Map.of());
+        // Use the real mod metadata for the packaged Mixin plugin's loader queries.
+        if (args.length < 1 || args.length > 2) throw new IllegalArgumentException("Expected Create JAR and optional Sable JAR");
+        var mods = new ArrayList<ModFile>();
+        for (String path : args)
+            mods.add(new ModFile(SecureJar.from(Path.of(path)), ModFileParser::modsTomlParser,
+                    IModFile.Type.MOD, ModFileDiscoveryAttributes.DEFAULT));
+        var modList = LoadingModList.of(List.of(), mods, List.of(), List.of(), Map.of());
         var loading = FMLLoader.class.getDeclaredField("loadingModList");
         loading.setAccessible(true);
         loading.set(null, modList);
@@ -97,7 +100,8 @@ public final class NeoForgeMixinCheck {
         try (var in = new InputStreamReader(Objects.requireNonNull(service.getResourceAsStream(config)), StandardCharsets.UTF_8)) {
             var json = JsonParser.parseReader(in).getAsJsonObject();
             String prefix = json.get("package").getAsString() + ".";
-            for (String group : List.of("mixins", "client")) {
+            for (String group : List.of("mixins", "client", "server")) {
+                if (!json.has(group)) continue;
                 for (var member : json.getAsJsonArray(group)) {
                     String shortName = member.getAsString(), name = prefix + shortName;
                     if (!plugin.shouldApplyMixin("", name)) { skipped.add(shortName); continue; }
@@ -115,7 +119,9 @@ public final class NeoForgeMixinCheck {
                 }
             }
         }
-        if (!skipped.equals(Set.of("create.ThreadedTrainsMixin"))) throw new AssertionError("Unexpected exclusions: " + skipped);
+        var expectedSkipped = args.length == 2 ? Set.of("create.ThreadedTrainsMixin")
+                : Set.of("create.ThreadedTrainsMixin", "sable.SableChunkedRenderMixin", "sable.SableSingleRenderMixin");
+        if (!skipped.equals(expectedSkipped)) throw new AssertionError("Unexpected exclusions: " + skipped);
         var constructor = Class.forName("org.spongepowered.asm.mixin.transformer.MixinTransformer$Factory").getDeclaredConstructor();
         constructor.setAccessible(true);
         var transformer = ((IMixinTransformerFactory) constructor.newInstance()).createTransformer();
@@ -142,11 +148,33 @@ public final class NeoForgeMixinCheck {
                 missing.removeAll(actual);
                 throw new AssertionError(name + " did not apply " + missing);
             }
+            if (name.equals("dev.ryanhcode.sable.sublevel.render.vanilla.VanillaChunkedSubLevelRenderData"))
+                checkSableGate(node, "renderChunkedSubLevel");
+            if (name.equals("dev.ryanhcode.sable.sublevel.render.vanilla.VanillaSingleSubLevelRenderData"))
+                checkSableGate(node, "renderSingleBlock");
             applied.addAll(entry.getValue());
             System.out.println("APPLIED " + name + " " + entry.getValue());
         }
-        if (applied.size() != selected.size() || selected.size() != 22) throw new AssertionError("Unexpected application count: " + applied);
+        if (applied.size() != selected.size() || applied.size() + skipped.size() != 29)
+            throw new AssertionError("Unexpected application count: " + applied);
         System.out.println("NEOFORGE_MIXIN_PASS Mixin " + env.getVersion() + " mixins=" + applied.size() + " targets=" + targets.size()
                 + " skipped=" + skipped);
+    }
+
+    private static void checkSableGate(ClassNode node, String name) {
+        var gateHandlers = new HashSet<String>();
+        for (var handler : node.methods)
+            for (var instruction : handler.instructions)
+                if (instruction instanceof MethodInsnNode call
+                        && call.owner.equals("dev/voxydistant/client/objects/SubLevelClient")
+                        && call.name.equals("isVanillaRenderDataSuppressed")
+                        && call.desc.equals("(Ljava/lang/Object;Lnet/minecraft/client/renderer/RenderType;)Z"))
+                    gateHandlers.add(handler.name + handler.desc);
+        for (var method : node.methods)
+            if (method.name.equals(name))
+                for (var instruction : method.instructions)
+                    if (instruction instanceof MethodInsnNode call && call.owner.equals(node.name)
+                            && gateHandlers.contains(call.name + call.desc)) return;
+        throw new AssertionError(node.name + "." + name + " did not call the injected layer gate");
     }
 }

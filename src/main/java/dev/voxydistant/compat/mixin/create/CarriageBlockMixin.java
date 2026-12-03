@@ -14,7 +14,8 @@ public abstract class CarriageBlockMixin {
     @Inject(method = "setBlock", at = @At("RETURN"))
     private void voxyDistant$changed(CallbackInfo ci) {
         var carriage = ((CarriageContraptionEntity)(Object)this).getCarriage();
-        if (carriage != null) carriage.forEachPresentEntity(entity ->
-                ((ContraptionShapeAccess)entity.getContraption()).voxyDistant$shapeChanged());
+        if (carriage != null) carriage.forEachPresentEntity(entity -> {
+            if (entity.getContraption() instanceof ContraptionShapeAccess access) access.voxyDistant$shapeChanged();
+        });
     }
 }

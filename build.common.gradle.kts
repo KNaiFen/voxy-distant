@@ -88,6 +88,10 @@ afterEvaluate {
             java.setSrcDirs(listOf(layout.buildDirectory.dir("generated/stonecutter/test/java")))
             compileClasspath += getByName("main").compileClasspath
             runtimeClasspath += getByName("main").runtimeClasspath
+            // Exercise Create carriages and the Voxy render gate with the mapped dependencies used to compile.
+            runtimeClasspath += getByName("main").compileClasspath.filter {
+                it.name.lowercase().contains(Regex("create-1\\.2[01]\\.1|ponder-(neo)?forge|flywheel-(neo)?forge|registrate|embeddium|sodium-neoforge"))
+            }
         }
     }
 }
@@ -96,7 +100,10 @@ tasks.matching { it.name in listOf("compileJava", "compileTestJava", "processRes
 }
 tasks.named("compileJava") { diagnosticSource?.let { dependsOn(it) } }
 if (!railways) tasks.named("compileTestJava") { dependsOn("stonecutterGenerateTest") }
-tasks.withType<JavaCompile>().configureEach { options.encoding = "UTF-8" }
+tasks.withType<JavaCompile>().configureEach {
+    options.encoding = "UTF-8"
+    options.compilerArgs.addAll(listOf("-Xlint:unchecked", "-Xlint:varargs", "-Xlint:rawtypes", "-Xlint:cast"))
+}
 tasks.named<ProcessResources>("processResources") {
     val properties = mapOf("version" to project.version.toString(), "minecraft" to minecraft, "modId" to modId)
     inputs.properties(properties)
