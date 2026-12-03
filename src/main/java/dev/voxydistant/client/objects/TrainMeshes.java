@@ -21,6 +21,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import dev.voxydistant.platform.ModelDataAccess;
+import org.joml.Vector3f;
 import org.lwjgl.system.MemoryUtil;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -54,6 +55,7 @@ final class TrainMeshes implements AutoCloseable {
     private final ShapeView shape;
     private final List<ObjectMesh> meshes = new ArrayList<>();
     private final FloatArrayList vertices = new FloatArrayList(CHUNK_FLOATS);
+    private final Vector3f normal = new Vector3f();
     private final RandomSource random = RandomSource.create(42);
     // Reuse owner-evaluated support for state-only models; data-dependent blocks never enter this path.
     private Map<BlockState, Boolean> supported = new HashMap<>();
@@ -135,14 +137,16 @@ final class TrainMeshes implements AutoCloseable {
                 this.layer = null; this.quads = null;
             } else if (this.quads != null && this.quads.hasNext()) {
                 if (this.bytes + (this.vertices.size() + 48) * Float.BYTES > MAX_BYTES) { this.failure = "mesh-budget"; break; }
-                int[] data = this.quads.next().getVertices(); int stride = data.length / 4;
+                var quad = this.quads.next();
+                int[] data = quad.getVertices(); int stride = data.length / 4;
+                Direction direction = quad.getDirection();
                 for (int index : TRIANGLE) {
                     int offset = index * stride;
                     this.vertices.add(Float.intBitsToFloat(data[offset]) + this.position.getX());
                     this.vertices.add(Float.intBitsToFloat(data[offset + 1]) + this.position.getY());
                     this.vertices.add(Float.intBitsToFloat(data[offset + 2]) + this.position.getZ());
-                    int normal = data[offset + 7];
-                    this.vertices.add((byte)normal / 127f); this.vertices.add((byte)(normal >> 8) / 127f); this.vertices.add((byte)(normal >> 16) / 127f);
+                    MeshNormals.unpack(data[offset + 7], direction, this.normal);
+                    this.vertices.add(this.normal.x); this.vertices.add(this.normal.y); this.vertices.add(this.normal.z);
                     this.vertices.add(Float.intBitsToFloat(data[offset + 4])); this.vertices.add(Float.intBitsToFloat(data[offset + 5]));
                 }
             } else if (this.layer == null || this.faceCursor == FACES.length) {

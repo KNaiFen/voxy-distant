@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.voxydistant.compat.sable.SableVisualTags;
 import dev.voxydistant.objects.sable.SubLevelData;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import org.joml.Quaterniond;
 import org.joml.Quaternionf;
@@ -60,6 +61,35 @@ class SubLevelFidelityTest {
         }
     }
 
+    @Test void sanitizesBerNormalsWithoutLosingOrReorderingVertices() {
+        var capture = new SubLevelBerCapture(type -> true);
+        var triangles = capture.getBuffer(type(VertexFormat.Mode.TRIANGLES));
+        var east = new Vector3f(1, 0, 0);
+        var north = new Vector3f(0, 0, -1);
+        var up = new Vector3f(0, 1, 0);
+        Vector3f[] normals = {east, new Vector3f(), new Vector3f(Float.NaN, 1, 0),
+                new Vector3f(Float.POSITIVE_INFINITY, 0, 0), new Vector3f(0, 0, Float.NEGATIVE_INFINITY), north,
+                new Vector3f(1e-7f, 0, 0), new Vector3f(Float.MAX_VALUE, 0, 0), new Vector3f(0, -2, 0)};
+        for (int i = 0; i < normals.length; i++) {
+            var normal = normals[i];
+            writeVertex(triangles, i, normal.x, normal.y, normal.z);
+        }
+        var vertices = capture.finish();
+        assertEquals(List.of(0f, 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f), vertices.stream().map(SubLevelBerCapture.Vertex::x).toList());
+        assertEquals(List.of(east, up, up, up, up, north, up, up, new Vector3f(0, -1, 0)),
+                vertices.stream().map(v -> new Vector3f(v.nx(), v.ny(), v.nz())).toList());
+    }
+
+    @Test void packedNormalIgnoresHighByteAndUsesQuadDirectionForZero() {
+        var normal = new Vector3f();
+        MeshNormals.unpack(0xFF000000, Direction.EAST, normal);
+        assertEquals(new Vector3f(1, 0, 0), normal);
+        MeshNormals.unpack(0, null, normal);
+        assertEquals(new Vector3f(0, 1, 0), normal);
+        MeshNormals.unpack(0xFF810000, Direction.EAST, normal);
+        assertEquals(new Vector3f(0, 0, -1), normal);
+    }
+
     @Test void rejectsOverflowAndUsesReusableDiscardConsumerForUnsupportedLayers() {
         var capture = new SubLevelBerCapture();
         VertexConsumer discard = capture.getBuffer(RenderType.translucent());
@@ -103,10 +133,13 @@ class SubLevelFidelityTest {
         return new RenderType("sublevel_test", DefaultVertexFormat.NEW_ENTITY, mode, 256, false, false, () -> {}, () -> {}) {};
     }
     private static void writeVertex(VertexConsumer consumer, float x) {
+        writeVertex(consumer, x, 1, 0, 0);
+    }
+    private static void writeVertex(VertexConsumer consumer, float x, float nx, float ny, float nz) {
         //? if >=1.21.1 {
-        consumer.addVertex(x, 0, 0).setNormal(1, 0, 0).setUv(.25f, .75f).setColor(1, 2, 3, 4).setUv2(240, 0);
+        consumer.addVertex(x, 0, 0).setNormal(nx, ny, nz).setUv(.25f, .75f).setColor(1, 2, 3, 4).setUv2(240, 0);
         //?} else {
-        /*consumer.vertex(x, 0, 0).normal(1, 0, 0).uv(.25f, .75f).color(1, 2, 3, 4).uv2(240, 0).endVertex();
+        /*consumer.vertex(x, 0, 0).normal(nx, ny, nz).uv(.25f, .75f).color(1, 2, 3, 4).uv2(240, 0).endVertex();
         *///?}
     }
 }

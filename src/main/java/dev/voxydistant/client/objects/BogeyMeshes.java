@@ -9,6 +9,7 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
+import org.joml.Vector3f;
 import org.lwjgl.system.MemoryUtil;
 import java.util.Iterator;
 import java.util.ArrayList;
@@ -26,6 +27,7 @@ final class BogeyMeshes implements AutoCloseable {
     final float radius;
     record Chunk(ObjectMesh mesh, int firstPart) {}
     private FloatArrayList vertices = new FloatArrayList();
+    private final Vector3f normal = new Vector3f();
     private final RandomSource random = RandomSource.create(42);
     private Iterator<BakedQuad> quads;
     private Iterator<RenderType> layers;
@@ -63,12 +65,14 @@ final class BogeyMeshes implements AutoCloseable {
             long item = System.nanoTime();
             if (this.quads != null && this.quads.hasNext()) {
                 if (this.bytes + (this.vertices.size() + 54) * Float.BYTES > MAX_BYTES) { this.fail("bogey-mesh-budget"); return; }
-                int[] data = this.quads.next().getVertices(); int stride = data.length / 4;
+                var quad = this.quads.next();
+                int[] data = quad.getVertices(); int stride = data.length / 4;
+                Direction direction = quad.getDirection();
                 for (int vertex : TRIANGLE) {
                     int offset = vertex * stride;
                     this.vertices.add(Float.intBitsToFloat(data[offset])); this.vertices.add(Float.intBitsToFloat(data[offset + 1])); this.vertices.add(Float.intBitsToFloat(data[offset + 2]));
-                    int normal = data[offset + 7];
-                    this.vertices.add((byte)normal / 127f); this.vertices.add((byte)(normal >> 8) / 127f); this.vertices.add((byte)(normal >> 16) / 127f);
+                    MeshNormals.unpack(data[offset + 7], direction, this.normal);
+                    this.vertices.add(this.normal.x); this.vertices.add(this.normal.y); this.vertices.add(this.normal.z);
                     float u = Float.intBitsToFloat(data[offset + 4]), v = Float.intBitsToFloat(data[offset + 5]);
                     this.vertices.add(this.model.u(this.part, u)); this.vertices.add(this.model.v(this.part, v)); this.vertices.add(this.part - this.firstPart);
                 }

@@ -327,6 +327,7 @@ final class SubLevelMeshes implements AutoCloseable {
         if (!reserve(6)) return;
         int[] packed = quad.getVertices();
         int stride = packed.length / 4;
+        Direction direction = quad.getDirection();
         int light = view.rotation == null ? lighting.sample(pos, side, emission) : 0;
         int start = staging.position();
         try {
@@ -334,11 +335,7 @@ final class SubLevelMeshes implements AutoCloseable {
                 int p = index * stride, n = packed[p + 7], color = packed[p + 3];
                 vertex.set(Float.intBitsToFloat(packed[p]) + pos.getX(), Float.intBitsToFloat(packed[p + 1]) + pos.getY(),
                         Float.intBitsToFloat(packed[p + 2]) + pos.getZ());
-                normal.set((byte) n / 127f, (byte) (n >> 8) / 127f, (byte) (n >> 16) / 127f);
-                if (n == 0) {
-                    var dir = quad.getDirection();
-                    normal.set(dir.getStepX(), dir.getStepY(), dir.getStepZ());
-                }
+                MeshNormals.unpack(n, direction, normal);
                 if (view.rotation != null) {
                     view.rotation.transform(vertex).add(view.translation);
                     view.rotation.transform(normal).normalize();
@@ -388,11 +385,11 @@ final class SubLevelMeshes implements AutoCloseable {
     }
 
     private boolean put(float x, float y, float z, float nx, float ny, float nz, float u, float v, int color, int light) {
-        if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z) || !Float.isFinite(nx) || !Float.isFinite(ny)
-                || !Float.isFinite(nz) || !Float.isFinite(u) || !Float.isFinite(v)) {
+        if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z) || !Float.isFinite(u) || !Float.isFinite(v)) {
             DebugLog.warnObject(LOG, "Discarded non-finite sublevel geometry for {}", block.state());
             return false;
         }
+        if (!MeshNormals.isUsable(nx, ny, nz)) { nx = 0f; ny = 1f; nz = 0f; }
         staging.putFloat(x).putFloat(y).putFloat(z).putFloat(nx).putFloat(ny).putFloat(nz).putFloat(u).putFloat(v);
         staging.put((byte) (color >> 24)).put((byte) (color >> 16)).put((byte) (color >> 8)).put((byte) color);
         staging.put((byte) SubLevelLighting.unorm(light & 15)).put((byte) SubLevelLighting.unorm(light >> 4)).putShort((short) 0).putInt(material);

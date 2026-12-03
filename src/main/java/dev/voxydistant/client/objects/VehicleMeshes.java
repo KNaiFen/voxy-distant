@@ -70,6 +70,7 @@ final class VehicleMeshes implements AutoCloseable {
         int vertex;
         public VertexConsumer addVertex(float x, float y, float z) { int i = this.vertex * 8; this.quad[i] = (float)x; this.quad[i+1] = (float)y; this.quad[i+2] = (float)z; return this; }
         public VertexConsumer setNormal(float x, float y, float z) {
+            if (!MeshNormals.isUsable(x, y, z)) { x = 0f; y = 1f; z = 0f; }
             int i = this.vertex * 8; this.quad[i+3] = x; this.quad[i+4] = y; this.quad[i+5] = z;
             //? if >=1.21.1
             endVertex(); // ModelPart's packed vertex call writes the normal last.

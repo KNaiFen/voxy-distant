@@ -100,7 +100,14 @@ final class SubLevelBerCapture implements MultiBufferSource {
             return this;
         }
         @Override public VertexConsumer setNormal(float x, float y, float z) {
-            if (capture != null) { nx = x; ny = y; nz = z; }
+            if (capture != null) {
+                if (MeshNormals.isUsable(x, y, z)) {
+                    float invLen = 1f / (float) Math.sqrt(x * x + y * y + z * z);
+                    nx = x * invLen; ny = y * invLen; nz = z * invLen;
+                } else {
+                    nx = 0f; ny = 1f; nz = 0f;
+                }
+            }
             return this;
         }
         //? if 1.20.1 {
