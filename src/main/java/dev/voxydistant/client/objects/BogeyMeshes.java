@@ -1,5 +1,6 @@
 package dev.voxydistant.client.objects;
 
+import dev.voxydistant.DebugLog;
 import dev.voxydistant.api.client.BogeyModel;
 import dev.voxydistant.api.client.BogeyModels;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
@@ -15,11 +16,14 @@ import java.util.List;
 
 /** Shared bounded palette capture. Each draw has at most 16 parts, matching Noxy's public contract. */
 final class BogeyMeshes implements AutoCloseable {
+    private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
     static final int MAX_BYTES = 1024 * 1024, CHUNK_FLOATS = 606 * 54;
     private static final Direction[] FACES = {Direction.DOWN, Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST, null};
     private static final int[] TRIANGLE = {0, 1, 2, 0, 2, 3};
     final BogeyModel model;
     final BogeyModels.Key key;
+    final int parts;
+    final float radius;
     record Chunk(ObjectMesh mesh, int firstPart) {}
     private FloatArrayList vertices = new FloatArrayList();
     private final RandomSource random = RandomSource.create(42);
@@ -34,17 +38,31 @@ final class BogeyMeshes implements AutoCloseable {
     private long stepNanos, maxItemNanos;
     BogeyMeshes(BogeyModels.Entry entry) {
         this.key = entry.key(); this.model = entry.factory().get();
-        if (this.model.parts() < 0 || this.model.parts() > 64 || !Float.isFinite(this.model.radius()) || this.model.radius() <= 0 || this.model.radius() > 16)
+        this.parts = this.model.parts(); this.radius = this.model.radius();
+        if (this.parts < 0 || this.parts > 64 || !Float.isFinite(this.radius) || this.radius <= 0 || this.radius > 16)
             throw new IllegalArgumentException("LOD bogey requires 0..64 parts and a radius in (0,16]: " + this.key);
-        this.complete = this.model.parts() == 0;
+        this.complete = this.parts == 0;
     }
+    private BogeyMeshes(BogeyModels.Key key, String failure) {
+        this.key = key; this.model = null; this.parts = 0; this.radius = 0;
+        this.failure = failure; this.vertices = null;
+    }
+    static BogeyMeshes failed(BogeyModels.Key key, String reason) { return new BogeyMeshes(key, reason); }
+    void fail(String reason) { this.failure = reason; this.complete = false; this.close(); }
     void step() {
         if (this.complete || this.failure != null) return;
+        try { this.captureStep(); }
+        catch (RuntimeException e) {
+            DebugLog.warnObject(LOG, "Bogey model capture or upload failed for {}", this.key, e);
+            this.fail("mesh-error");
+        }
+    }
+    private void captureStep() {
         long start = System.nanoTime(), deadline = start + 500_000;
-        while (this.part < Math.min(this.firstPart + 16, this.model.parts()) && this.vertices.size() < CHUNK_FLOATS && System.nanoTime() < deadline) {
+        while (this.part < Math.min(this.firstPart + 16, this.parts) && this.vertices.size() < CHUNK_FLOATS && System.nanoTime() < deadline) {
             long item = System.nanoTime();
             if (this.quads != null && this.quads.hasNext()) {
-                if (this.bytes + (this.vertices.size() + 54) * Float.BYTES > MAX_BYTES) { this.failure = "bogey-mesh-budget"; this.close(); break; }
+                if (this.bytes + (this.vertices.size() + 54) * Float.BYTES > MAX_BYTES) { this.fail("bogey-mesh-budget"); return; }
                 int[] data = this.quads.next().getVertices(); int stride = data.length / 4;
                 for (int vertex : TRIANGLE) {
                     int offset = vertex * stride;
@@ -67,13 +85,15 @@ final class BogeyMeshes implements AutoCloseable {
             }
             this.maxItemNanos = Math.max(this.maxItemNanos, System.nanoTime() - item);
         }
-        boolean groupFinished = this.part == Math.min(this.firstPart + 16, this.model.parts());
-        boolean finished = this.part == this.model.parts();
+        boolean groupFinished = this.part == Math.min(this.firstPart + 16, this.parts);
+        boolean finished = this.part == this.parts;
         if (this.failure == null && !this.vertices.isEmpty() && (this.vertices.size() == CHUNK_FLOATS || groupFinished)) {
+            for (int i = 0; i < this.vertices.size(); i++) if (!Float.isFinite(this.vertices.getFloat(i)))
+                throw new IllegalArgumentException("Non-finite bogey mesh vertex");
             var buffer = MemoryUtil.memAllocFloat(this.vertices.size());
             try {
                 buffer.put(this.vertices.elements(), 0, this.vertices.size()).flip();
-                this.meshes.add(new Chunk(new ObjectMesh(buffer, Math.min(16, this.model.parts() - this.firstPart), this.model.radius()), this.firstPart));
+                this.meshes.add(new Chunk(new ObjectMesh(buffer, Math.min(16, this.parts - this.firstPart), this.radius), this.firstPart));
                 this.bytes += this.vertices.size() * Float.BYTES;
             } finally { MemoryUtil.memFree(buffer); }
             this.vertices.clear();

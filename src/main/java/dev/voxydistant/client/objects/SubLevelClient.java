@@ -1,6 +1,7 @@
 package dev.voxydistant.client.objects;
 
 import com.mojang.logging.LogUtils;
+import dev.voxydistant.DebugLog;
 import dev.voxydistant.compat.VoxyBridge;
 import dev.voxydistant.compat.sable.SableBridge;
 import dev.voxydistant.compat.sable.SableHandoff;
@@ -14,6 +15,7 @@ import me.cortex.voxy.client.core.AbstractRenderPipeline;
 import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.client.core.rendering.objects.DistantObjectRenderer;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.inventory.InventoryMenu;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
@@ -33,6 +35,7 @@ import java.util.concurrent.Future;
 
 /** Client-owner scene, credited shape reception and Sable's shared vanilla draw gate. */
 public final class SubLevelClient {
+    private static final org.slf4j.Logger LOG = LogUtils.getLogger();
     private static final long RECEIVE_LIMIT = 64L << 20, GPU_LIMIT = 64L << 20;
     private static final Vector4f WHITE = new Vector4f(1);
     private static final Map<Integer, Vehicle> vehicles = new LinkedHashMap<>();
@@ -104,9 +107,18 @@ public final class SubLevelClient {
 
     static void chunk(SubLevelPackets.ShapeChunk chunk) {
         var resource = resources.get(new Key(chunk.id(), chunk.version()));
-        if (resource == null || resource.request != chunk.requestId() || resource.offer == null) return;
-        if (resource.encoded == null || chunk.offset() != resource.offset || resource.offset + chunk.bytes().length > resource.encoded.length)
-            throw new IllegalArgumentException("Sublevel shape fragment is out of order");
+        if (resource == null || resource.request != chunk.requestId() || resource.offer == null
+                || resource.failure != null || resource.decode != null || resource.shape != null) return;
+        if (resource.encoded == null || chunk.offset() != resource.offset || chunk.bytes().length > resource.encoded.length - resource.offset) {
+            DebugLog.warnObject(LOG, "Discarded out-of-order sublevel shape for {} in epoch {}", resource.key, epoch);
+            resource.failure = "fragment-order";
+            resource.encoded = null; resource.request = 0;
+            reserved -= resource.receiveBytes; resource.receiveBytes = 0;
+            var connection = Minecraft.getInstance().getConnection();
+            if (connection != null && connection.getConnection().isConnected())
+                ObjectProtocol.sendToServer(new SubLevelPackets.ShapeCredit(epoch, chunk.id(), chunk.version(), chunk.requestId(), false));
+            return;
+        }
         System.arraycopy(chunk.bytes(), 0, resource.encoded, resource.offset, chunk.bytes().length);
         resource.offset += chunk.bytes().length;
     }
@@ -149,12 +161,14 @@ public final class SubLevelClient {
 
     private static SubLevelData.Shape decoded(Resource resource) {
         try { return resource.decode.get(); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
-        catch (ExecutionException e) {
-            LogUtils.getLogger().warn("Could not decode sublevel mesh {}", resource.key, e.getCause());
-            resource.failure = "decode";
-            return null;
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            DebugLog.warnObject(LOG, "Sublevel decode interrupted for {}", resource.key, e);
+        } catch (ExecutionException | RuntimeException e) {
+            DebugLog.warnObject(LOG, "Sublevel decode failed for {}", resource.key, e instanceof ExecutionException ? e.getCause() : e);
         }
+        resource.failure = "decode";
+        return null;
     }
     static void drainRetired() {
         for (var it = retired.iterator(); it.hasNext();) {
@@ -171,17 +185,8 @@ public final class SubLevelClient {
         boolean captured = false;
         if (allowCapture) for (var resource : resources.values()) {
             if (resource.shape == null || resource.failure != null) continue;
-            if (resource.meshes == null) {
-                if (gpu + SubLevelMeshes.MAX_BYTES > GPU_LIMIT) continue;
-                resource.meshes = new SubLevelMeshes(resource.shape, mc.level.dimensionType().hasSkyLight());
-                resource.gpuBytes = SubLevelMeshes.MAX_BYTES; gpu += resource.gpuBytes;
-            }
-            if (resource.meshes.complete()) continue;
-            resource.meshes.step(VirtualShapeLevel.of(mc.level), pipeline); captured = true;
-            if (resource.meshes.failed()) resource.failure = "mesh-budget";
-            if (resource.meshes.complete() || resource.meshes.failed()) {
-                int bytes = resource.meshes.bytes(); gpu -= resource.gpuBytes - bytes; resource.gpuBytes = bytes;
-            }
+            if (resource.meshes == null ? gpu + SubLevelMeshes.MAX_BYTES > GPU_LIMIT : resource.meshes.complete()) continue;
+            captureMesh(resource, mc.level, pipeline); captured = true;
             break;
         }
 
@@ -213,6 +218,25 @@ public final class SubLevelClient {
             if (decision.suppressVanilla()) stage.add(id);
         }
         return captured;
+    }
+
+    private static void captureMesh(Resource resource, ClientLevel level, AbstractRenderPipeline pipeline) {
+        try {
+            if (resource.meshes == null) {
+                resource.meshes = new SubLevelMeshes(resource.shape, level.dimensionType().hasSkyLight());
+                resource.gpuBytes = SubLevelMeshes.MAX_BYTES; gpu += resource.gpuBytes;
+            }
+            resource.meshes.step(VirtualShapeLevel.of(level), pipeline);
+            resource.failure = resource.meshes.failure();
+            if (resource.meshes.complete() || resource.failure != null) {
+                int bytes = resource.meshes.bytes(); gpu -= resource.gpuBytes - bytes; resource.gpuBytes = bytes;
+            }
+        } catch (RuntimeException e) {
+            DebugLog.warnObject(LOG, "Sublevel mesh failed for {}", resource.key, e);
+            if (resource.meshes != null) resource.meshes.close();
+            resource.failure = "mesh-error";
+            gpu -= resource.gpuBytes; resource.gpuBytes = 0;
+        }
     }
 
     static void beginFrame() { stage.clear(); visible = vanilla = 0; }

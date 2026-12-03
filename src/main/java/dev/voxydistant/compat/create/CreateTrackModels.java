@@ -1,5 +1,6 @@
 package dev.voxydistant.compat.create;
 
+import dev.voxydistant.DebugLog;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.simibubi.create.AllPartialModels;
 import com.simibubi.create.content.trains.track.BezierConnection;
@@ -32,6 +33,7 @@ import java.util.Map;
 
 /** Optional Create client adapter. Models stay on their owner; a worker sees only captured vertices. */
 public final class CreateTrackModels {
+    private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
     public static final int MAX_BYTES = 8 << 20, CHUNK_FLOATS = 682 * 48;
     public static final int MAX_CURVE_BYTES = 9 << 20;
     private static final Direction[] FACES = {Direction.DOWN, Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST, null};
@@ -74,6 +76,21 @@ public final class CreateTrackModels {
         }
         public void step() {
             if (this.ready() || this.failure != null) return;
+            try { this.captureStep(); }
+            catch (RuntimeException e) {
+                DebugLog.warnObject(LOG, "Track template capture failed for {}", this.material == null ? this.state : this.material, e);
+                this.fail();
+            }
+        }
+        public void fail() {
+            this.failure = "template-error";
+            this.clearCapture();
+        }
+        private void clearCapture() {
+            this.vertices = null; this.quads = null; this.layers = null;
+            if (this.failure != null) { java.util.Arrays.fill(this.models, null); this.bytes = 0; }
+        }
+        private void captureStep() {
             long start = System.nanoTime(), deadline = start + 500_000;
             while (!this.ready() && this.failure == null && System.nanoTime() < deadline) {
                 long item = System.nanoTime();
@@ -112,7 +129,7 @@ public final class CreateTrackModels {
                 }
                 this.maxItemNanos = Math.max(this.maxItemNanos, System.nanoTime() - item);
             }
-            if (this.ready() || this.failure != null) { this.vertices = null; this.quads = null; this.layers = null; }
+            if (this.ready() || this.failure != null) this.clearCapture();
             this.lastNanos = System.nanoTime() - start;
         }
         public boolean ready() { return this.part == this.models.length; }

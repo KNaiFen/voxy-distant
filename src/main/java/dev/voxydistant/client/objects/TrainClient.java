@@ -1,5 +1,6 @@
 package dev.voxydistant.client.objects;
 
+import dev.voxydistant.DebugLog;
 import dev.voxydistant.objects.ObjectProtocol;
 import dev.voxydistant.objects.PoseTimeline;
 import dev.voxydistant.objects.TrainPackets;
@@ -95,8 +96,10 @@ final class TrainClient {
     static void pose(TrainPackets.PoseItem update, long tick) {
         var train = trains.get(update.handle());
         if (train == null) return;
-        if (!train.state.key().equals(update.pose().key()))
-            throw new IllegalArgumentException("Train pose changed its identity");
+        if (!train.state.key().equals(update.pose().key())) {
+            DebugLog.warnObject(LOG, "Discarded train pose changing identity for handle {} in epoch {}", update.handle(), epoch);
+            return;
+        }
         var previous = train.poses.latest(); var pose = sample(update.pose());
         if (!train.poses.add(pose)) return;
         if (bogeysChanged(train.state, update.pose())) {
@@ -165,9 +168,18 @@ final class TrainClient {
     }
     static void chunk(TrainPackets.ShapeChunk chunk) {
         var resource = resources.get(new ShapeKey(chunk.key(), chunk.version()));
-        if (resource == null || resource.requestId != chunk.requestId() || resource.offer == null) return;
-        if (resource.encoded == null || chunk.offset() != resource.offset || resource.offset + chunk.bytes().length > resource.encoded.length)
-            throw new IllegalArgumentException("Train shape fragment is out of order");
+        if (resource == null || resource.requestId != chunk.requestId() || resource.offer == null
+                || resource.failure != null || resource.decode != null || resource.shape != null) return;
+        if (resource.encoded == null || chunk.offset() != resource.offset || chunk.bytes().length > resource.encoded.length - resource.offset) {
+            DebugLog.warnObject(LOG, "Discarded out-of-order train shape for {} in epoch {}", resource.key, epoch);
+            resource.failure = "fragment-order";
+            resource.encoded = null; resource.requested = false;
+            reservation -= resource.reserved; resource.reserved = 0;
+            var connection = Minecraft.getInstance().getConnection();
+            if (connection != null && connection.getConnection().isConnected())
+                ObjectProtocol.sendToServer(new TrainPackets.ShapeCredit(epoch, chunk.key(), chunk.version(), chunk.requestId(), false));
+            return;
+        }
         System.arraycopy(chunk.bytes(), 0, resource.encoded, resource.offset, chunk.bytes().length); resource.offset += chunk.bytes().length;
     }
 
@@ -201,10 +213,10 @@ final class TrainClient {
             if (resource.decode != null && resource.decode.isDone()) {
                 resource.shape = decoded(resource);
                 resource.decode = null; resource.encoded = null;
-                long retained = resource.offer.blocks() * 96L;
+                long retained = resource.shape == null ? 0 : resource.offer.blocks() * 96L;
                 reservation -= resource.reserved - retained; resource.reserved = retained;
             }
-            if (resource.requested && resource.shape == null) pending++;
+            if (resource.requested && resource.shape == null && resource.failure == null) pending++;
         }
         for (var key : used) {
             var resource = resources.computeIfAbsent(key, Resource::new);
@@ -220,15 +232,21 @@ final class TrainClient {
             var resource = iterator.next();
             if (!resource.decode.isDone()) continue;
             iterator.remove(); reservation -= resource.reserved;
-            try { decoded(resource); }
-            catch (IllegalStateException e) { LOG.warn("Retired train decode failed", e); }
+            decoded(resource);
         }
     }
 
     private static TrainMeshes.ShapeView decoded(Resource resource) {
         try { return resource.decode.get(); } // Caller has checked completion; never waits for worker progress.
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException("Object decode interrupted", e); }
-        catch (ExecutionException e) { throw new IllegalStateException("Object decode failed", e.getCause()); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            DebugLog.warnObject(LOG, "Train decode interrupted for {}", resource.key, e);
+        } catch (ExecutionException | RuntimeException e) {
+            DebugLog.warnObject(LOG, "Train decode failed for {}", resource.key, e instanceof ExecutionException ? e.getCause() : e);
+        }
+        resource.failure = "decode";
+        resource.requested = false;
+        return null;
     }
 
     static boolean render(Viewport<?> view, double displayTick, long localTick, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
@@ -236,20 +254,26 @@ final class TrainClient {
         if (trains.isEmpty()) return false;
         boolean captured = false;
         if (allowCapture) for (var resource : resources.values()) if (resource.shape != null && resource.failure == null) {
-            if (resource.meshes == null) {
-                if (gpuReservation + TrainMeshes.MAX_BYTES > GPU_LIMIT) continue;
-                resource.gpuReserved = TrainMeshes.MAX_BYTES; gpuReservation += resource.gpuReserved;
-                resource.meshes = new TrainMeshes(resource.shape);
-            }
-            if (!resource.meshes.complete()) {
+            try {
+                if (resource.meshes == null) {
+                    if (gpuReservation + TrainMeshes.MAX_BYTES > GPU_LIMIT) continue;
+                    resource.meshes = new TrainMeshes(resource.shape);
+                    resource.gpuReserved = TrainMeshes.MAX_BYTES; gpuReservation += resource.gpuReserved;
+                }
+                if (resource.meshes.complete()) continue;
                 resource.meshes.step(); resource.failure = resource.meshes.failure();
-                captured = true;
                 if (resource.meshes.complete() || resource.failure != null) {
                     long retained = resource.meshes.bytes();
                     gpuReservation -= resource.gpuReserved - retained; resource.gpuReserved = retained;
                 }
-                break; // One owner-model capture/upload job per frame, shared across all carriages.
+            } catch (RuntimeException e) {
+                DebugLog.warnObject(LOG, "Train mesh failed for {}", resource.key, e);
+                if (resource.meshes != null) resource.meshes.close();
+                resource.failure = "mesh-error";
+                gpuReservation -= resource.gpuReserved; resource.gpuReserved = 0;
             }
+            captured = true;
+            break; // One owner-model capture/upload job per frame, shared across all carriages.
         }
         var mc = Minecraft.getInstance(); var camera = mc.gameRenderer.getMainCamera().getPosition();
         int atlas = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
@@ -290,7 +314,8 @@ final class TrainClient {
             float radius = resource.meshes.radius();
             for (int i = 0; i < train.state.bogeys().size(); i++) if (train.models[i] != null) {
                 var asset = bogeyMeshes.get(train.models[i]);
-                radius = Math.max(radius, (i == 0 ? 0 : train.state.bogeySpacing()) + (asset == null ? 16 : asset.model.radius()) + 2);
+                if (asset == null || asset.failure() == null)
+                    radius = Math.max(radius, (i == 0 ? 0 : train.state.bogeySpacing()) + (asset == null ? 16 : asset.radius) + 2);
             }
             if (!view.frustum.testSphere(x, y, z, radius)) continue;
             var root = train.root;
@@ -304,12 +329,16 @@ final class TrainClient {
                 boolean created = false;
                 if (asset == null) {
                     if (!allowCapture || captured || bogeyReservation + BogeyMeshes.MAX_BYTES > BOGEY_GPU_LIMIT) continue;
-                    asset = new BogeyMeshes(entry); bogeyMeshes.put(entry, asset);
+                    asset = cacheBogey(entry);
                     created = true;
-                    if (!asset.complete()) bogeyReservation += BogeyMeshes.MAX_BYTES;
                 }
                 if (!asset.complete() && asset.failure() == null && allowCapture && !captured) {
-                    asset.step(); captured = true;
+                    try { asset.step(); }
+                    catch (RuntimeException e) {
+                        DebugLog.warnObject(LOG, "Bogey capture failed for {}", asset.key, e);
+                        asset.fail("mesh-error");
+                    }
+                    captured = true;
                     if (asset.complete() || asset.failure() != null) bogeyReservation -= BogeyMeshes.MAX_BYTES - asset.bytes();
                 }
                 captured |= created;
@@ -323,35 +352,61 @@ final class TrainClient {
                     bogeyYaw = actual.yaw(); bogeyPitch = actual.pitch(); phase = actual.wheelRadians();
                 }
                 float yaw = (float)Math.toRadians(90 - pose.bodyYaw()), pitch = (float)Math.toRadians(pose.pitch());
-                var draw = train.bogeyDraws[i];
-                if (draw == null || draw.asset != asset) train.bogeyDraws[i] = draw = new BogeyDraw(asset);
-                var transform = draw.root.rotationY(yaw).rotateX(-pitch).rotateY((float)Math.PI).translate(0, 0, i == 0 ? 0 : -train.state.bogeySpacing())
-                        .rotateY(-(float)Math.PI).rotateX(pitch).rotateY(-yaw).rotateY((float)Math.toRadians(bogeyYaw)).rotateX((float)Math.toRadians(bogeyPitch))
-                        .translate(0, .5f, 0).rotateZ(bogey.upsideDown() ? (float)Math.PI : 0).translate(0, bogey.upsideDown() != train.state.bogeys().get(0).upsideDown() ? 2 : 0, 0)
-                        .translate(0, -1.5f - 1 / 128f, 0); // BogeyStyle.render's shared local origin, after the upside-down transform.
-                var animation = asset.model.pose(phase, draw.workspace); int chunk = 0;
-                for (var mesh : asset.meshes()) {
-                    int first = mesh.firstPart(), count = mesh.mesh().parts;
-                    var palette = animation.transforms();
-                    var offsets = animation.uvOffsets();
-                    if (first != 0 || count != palette.length) {
-                        if (draw.palettes[chunk] == null) draw.palettes[chunk] = new Matrix4fc[count];
-                        System.arraycopy(palette, first, draw.palettes[chunk], 0, count);
-                        palette = draw.palettes[chunk];
+                try {
+                    var draw = train.bogeyDraws[i];
+                    if (draw == null || draw.asset != asset) train.bogeyDraws[i] = draw = new BogeyDraw(asset);
+                    var transform = draw.root.rotationY(yaw).rotateX(-pitch).rotateY((float)Math.PI).translate(0, 0, i == 0 ? 0 : -train.state.bogeySpacing())
+                            .rotateY(-(float)Math.PI).rotateX(pitch).rotateY(-yaw).rotateY((float)Math.toRadians(bogeyYaw)).rotateX((float)Math.toRadians(bogeyPitch))
+                            .translate(0, .5f, 0).rotateZ(bogey.upsideDown() ? (float)Math.PI : 0).translate(0, bogey.upsideDown() != train.state.bogeys().get(0).upsideDown() ? 2 : 0, 0)
+                            .translate(0, -1.5f - 1 / 128f, 0); // BogeyStyle.render's shared local origin, after the upside-down transform.
+                    var animation = asset.model.pose(phase, draw.workspace); int chunk = 0;
+                    if (animation.transforms().length != asset.parts || animation.uvOffsets() != null && animation.uvOffsets().length != asset.parts * 2)
+                        throw new IllegalArgumentException("Bogey animation palette does not match its model");
+                    for (var matrix : animation.transforms()) if (!matrix.isFinite())
+                        throw new IllegalArgumentException("Non-finite bogey animation transform");
+                    if (animation.uvOffsets() != null) for (float uv : animation.uvOffsets()) if (!Float.isFinite(uv))
+                        throw new IllegalArgumentException("Non-finite bogey animation UV");
+                    for (var mesh : asset.meshes()) {
+                        int first = mesh.firstPart(), count = mesh.mesh().parts;
+                        var palette = animation.transforms();
+                        var offsets = animation.uvOffsets();
+                        if (first != 0 || count != palette.length) {
+                            if (draw.palettes[chunk] == null) draw.palettes[chunk] = new Matrix4fc[count];
+                            System.arraycopy(palette, first, draw.palettes[chunk], 0, count);
+                            palette = draw.palettes[chunk];
+                        }
+                        if (offsets != null && (first != 0 || count * 2 != offsets.length)) {
+                            if (draw.uvOffsets[chunk] == null) draw.uvOffsets[chunk] = new float[count * 2];
+                            System.arraycopy(offsets, first * 2, draw.uvOffsets[chunk], 0, count * 2);
+                            offsets = draw.uvOffsets[chunk];
+                        }
+                        output.add(new DistantObjectRenderer.Instance(mesh.mesh(), pose.x(), pose.y(), pose.z(), transform, WHITE, atlas, 0, 1, 10000,
+                                train.history + 512 + i * 32 + chunk++, palette, offsets));
                     }
-                    if (offsets != null && (first != 0 || count * 2 != offsets.length)) {
-                        if (draw.uvOffsets[chunk] == null) draw.uvOffsets[chunk] = new float[count * 2];
-                        System.arraycopy(offsets, first * 2, draw.uvOffsets[chunk], 0, count * 2);
-                        offsets = draw.uvOffsets[chunk];
-                    }
-                    output.add(new DistantObjectRenderer.Instance(mesh.mesh(), pose.x(), pose.y(), pose.z(), transform, WHITE, atlas, 0, 1, 10000,
-                            train.history + 512 + i * 32 + chunk++, palette, offsets));
+                    visibleBogeys++;
+                } catch (RuntimeException e) {
+                    DebugLog.warnObject(LOG, "Bogey animation failed for {}", asset.key, e);
+                    var failed = asset;
+                    // Another carriage may already have queued draws using this shared mesh.
+                    output.removeIf(instance -> failed.meshes().stream().anyMatch(mesh -> mesh.mesh() == instance.mesh()));
+                    bogeyReservation -= asset.bytes();
+                    asset.fail("pose-error");
                 }
-                visibleBogeys++;
             }
             if (output.size() != before) visible++;
         }
         return captured;
+    }
+    private static BogeyMeshes cacheBogey(BogeyModels.Entry entry) {
+        BogeyMeshes asset;
+        try { asset = new BogeyMeshes(entry); }
+        catch (RuntimeException e) {
+            DebugLog.warnObject(LOG, "Bogey factory failed for {}", entry.key(), e);
+            asset = BogeyMeshes.failed(entry.key(), "model-error");
+        }
+        bogeyMeshes.put(entry, asset);
+        if (!asset.complete() && asset.failure() == null) bogeyReservation += BogeyMeshes.MAX_BYTES;
+        return asset;
     }
     static void reload() {
         for (var resource : resources.values()) {
@@ -401,7 +456,7 @@ final class TrainClient {
             bogeyBytes += asset.bytes();
             if (asset.failure() != null) out.put("bogeyFailure", asset.failure());
             out.put("bogeyCaptureNanos", asset.stepNanos()); out.put("bogeyMaxItemNanos", asset.maxItemNanos());
-            assets.add(Map.of("type", asset.key.type(), "style", asset.key.style(), "size", asset.key.size(), "parts", asset.model.parts(),
+            assets.add(Map.of("type", asset.key.type(), "style", asset.key.style(), "size", asset.key.size(), "parts", asset.parts,
                     "state", asset.failure() != null ? asset.failure() : asset.complete() ? "ready" : "capturing", "bytes", asset.bytes()));
         }
         out.put("bogeyAssets", assets); out.put("bogeyGpuReservedBytes", bogeyReservation);

@@ -39,8 +39,9 @@ public final class VoxyBridge {
     public static boolean enabled() { return VoxyConfig.CONFIG.isRenderingEnabled(); }
 
     public static boolean backedUp(WorldEngine world) {
-        return world.instanceIn.getIngestService().getTaskCount() >= 512
-                || !world.instanceIn.savingServiceRateLimiter.getAsBoolean();
+        return world != null && world.instanceIn != null
+                && (world.instanceIn.getIngestService().getTaskCount() >= 512
+                || !world.instanceIn.savingServiceRateLimiter.getAsBoolean());
     }
 
     private static VoxelizedSection convert(WorldEngine world,ChunkSnapshot snapshot){

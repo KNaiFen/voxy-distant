@@ -1,5 +1,6 @@
 package dev.voxydistant.client.objects;
 
+import dev.voxydistant.DebugLog;
 import dev.voxydistant.objects.create.CarriageData;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -29,6 +30,7 @@ import java.util.Map;
 
 /** Owner-thread bounded block-model capture. Each uploaded chunk stays private until the shape completes. */
 final class TrainMeshes implements AutoCloseable {
+    private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
     static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final int CHUNK_FLOATS = 682 * 48; // Whole quads, strictly below 128 KiB per upload.
     private static final Direction[] FACES = {Direction.DOWN, Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST, null};
@@ -81,6 +83,15 @@ final class TrainMeshes implements AutoCloseable {
 
     void step() {
         if (this.complete || this.failure != null) return;
+        try { this.captureStep(); }
+        catch (RuntimeException e) {
+            DebugLog.warnObject(LOG, "Train block model capture or upload failed for {}", this.shape.shape.key(), e);
+            this.failure = "mesh-error";
+            this.close();
+        }
+    }
+
+    private void captureStep() {
         this.steps++; this.lastUploadBytes = 0;
         long started = System.nanoTime(), deadline = started + 500_000;
         int work = 0;
@@ -157,6 +168,8 @@ final class TrainMeshes implements AutoCloseable {
         }
         boolean finished = this.model == null && this.cursor == this.shape.shape.blocks().size();
         if (this.failure == null && (!this.vertices.isEmpty() && (this.vertices.size() == CHUNK_FLOATS || finished))) {
+            for (int i = 0; i < this.vertices.size(); i++) if (!Float.isFinite(this.vertices.getFloat(i)))
+                throw new IllegalArgumentException("Non-finite train mesh vertex");
             var buffer = MemoryUtil.memAllocFloat(this.vertices.size());
             try {
                 buffer.put(this.vertices.elements(), 0, this.vertices.size()).flip();

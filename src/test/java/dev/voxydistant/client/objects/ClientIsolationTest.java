@@ -1,0 +1,563 @@
+package dev.voxydistant.client.objects;
+
+import com.electronwill.nightconfig.core.CommentedConfig;
+import dev.voxydistant.api.client.BogeyModel;
+import dev.voxydistant.api.client.BogeyModels;
+import dev.voxydistant.client.RemoteClient;
+import dev.voxydistant.compat.VoxyBridge;
+import dev.voxydistant.compat.create.CreateTrackModels;
+import dev.voxydistant.config.DistantConfig;
+import dev.voxydistant.generation.ChunkSnapshot;
+import dev.voxydistant.objects.*;
+import dev.voxydistant.objects.create.CarriageData;
+import dev.voxydistant.objects.create.TrackData;
+import dev.voxydistant.objects.sable.SubLevelData;
+import me.cortex.voxy.client.VoxyClientInstance;
+import me.cortex.voxy.client.core.AbstractRenderPipeline;
+import me.cortex.voxy.common.world.WorldEngine;
+import me.cortex.voxy.common.world.service.VoxelIngestService;
+import me.cortex.voxy.commonImpl.VoxyInstance;
+import net.minecraft.SharedConstants;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientChunkCache;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.core.Holder;
+import net.minecraft.core.IdMapper;
+import net.minecraft.core.SectionPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.chunk.*;
+import net.minecraft.world.level.lighting.LevelLightEngine;
+import net.minecraft.world.phys.Vec3;
+//? if >=1.21.1 {
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl;
+import net.neoforged.fml.ModList;
+import net.neoforged.fml.config.IConfigSpec;
+import net.neoforged.fml.config.ModConfig;
+import net.neoforged.fml.loading.LoadingModList;
+//?} else {
+/*import net.minecraftforge.fml.ModList;
+*///?}
+import org.junit.jupiter.api.*;
+import sun.misc.Unsafe;
+
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ClientIsolationTest {
+    private static final String DIMENSION = "minecraft:overworld";
+    private static final ResourceLocation OVERWORLD = ResourceLocation.tryParse(DIMENSION);
+    private static final ResourceLocation NETHER = ResourceLocation.tryParse("minecraft:the_nether");
+    private static final int EPOCH = 25;
+    private static Unsafe allocator;
+    private static Object previousModList, previousMinecraft;
+
+    @BeforeAll static void bootstrap() throws Exception {
+        previousModList = read(ModList.class, "INSTANCE", null);
+        var setLoadedMods = method(ModList.class, "setLoadedMods", List.class);
+        setLoadedMods.invoke(ModList.of(List.of(), List.of()), List.of());
+        SharedConstants.tryDetectVersion();
+        var boot = field(Bootstrap.class, "isBootstrapped");
+        if (!boot.getBoolean(null)) {
+            //? if >=1.21.1 {
+            LoadingModList.of(List.of(), List.of(), List.of(), List.of(), Map.of());
+            //?}
+            boot.setBoolean(null, true);
+            BuiltInRegistries.bootStrap();
+        }
+        allocator = (Unsafe) read(Unsafe.class, "theUnsafe", null);
+        previousMinecraft = read(Minecraft.class, "instance", null);
+        set(Minecraft.class, "instance", null, allocate(Minecraft.class));
+    }
+
+    @AfterEach void clearClients() throws Exception {
+        method(ObjectClient.class, "closeScene").invoke(null);
+        method(ObjectClient.class, "clearWire").invoke(null);
+        set(ObjectClient.class, "wireEpoch", null, 0);
+        set(ObjectClient.class, "wireConnection", null, null);
+        set(ObjectClient.class, "epoch", null, 0);
+        TrainClient.drainRetired();
+        SubLevelClient.drainRetired();
+        TrackClient.drainRetired();
+    }
+
+    @AfterAll static void restore() throws Exception {
+        set(Minecraft.class, "instance", null, previousMinecraft);
+        set(ModList.class, "INSTANCE", null, previousModList);
+    }
+
+    @Test void captureQueuesSurviveIngestAndSavingBackpressureAndResume() throws Exception {
+        assertFalse(VoxyBridge.backedUp(null));
+        var engine = allocate(WorldEngine.class);
+        assertFalse(VoxyBridge.backedUp(engine));
+
+        var instance = allocate(VoxyClientInstance.class);
+        var ingest = allocate(VoxelIngestService.class);
+        var pending = new HashMap<>();
+        var saving = new AtomicBoolean(true);
+        set(WorldEngine.class, "instanceIn", engine, instance);
+        set(VoxyInstance.class, "ingestService", instance, ingest);
+        set(VoxyInstance.class, "savingServiceRateLimiter", instance, (BooleanSupplier) saving::get);
+        set(VoxelIngestService.class, "pending", ingest, pending);
+
+        var level = allocate(ClientLevel.class);
+        set(Level.class, "dimension", level, Level.OVERWORLD);
+        var cache = allocate(SnapshotCache.class);
+        cache.light = new LevelLightEngine(cache, false, false);
+        set(ClientLevel.class, "chunkSource", level, cache);
+        var chunk = allocate(SnapshotChunk.class);
+        set(ChunkAccess.class, "chunkPos", chunk, new ChunkPos(9, 9));
+        var blockStates = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(), PalettedContainer.Strategy.SECTION_STATES);
+        var biomes = new PalettedContainer<>(new IdMapper<Holder<Biome>>(), Holder.direct(allocate(Biome.class)), PalettedContainer.Strategy.SECTION_BIOMES);
+        set(ChunkAccess.class, "sections", chunk, new LevelChunkSection[] {
+                new LevelChunkSection(blockStates, biomes), new LevelChunkSection(blockStates, biomes)});
+        cache.chunk = chunk;
+
+        var sessionType = Class.forName(RemoteClient.class.getName() + "$Session");
+        var session = allocate(sessionType);
+        var captures = new LinkedHashMap<Long, Integer>();
+        var sections = new LinkedHashSet<Long>();
+        var snapshots = new ConcurrentHashMap<Long, ChunkSnapshot>();
+        var memory = new AtomicLong();
+        var column = chunk.getPos().toLong();
+        var second = SectionPos.asLong(9, 1, 9);
+        captures.put(column, 0);
+        sections.add(second);
+        var worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>()) {
+            // Stop before disk ingest and apply saving pressure immediately after the first accepted snapshot.
+            @Override public void execute(Runnable task) { getQueue().add(task); if (getQueue().size() == 1) saving.set(false); }
+        };
+        var lightReady = (Set<?>) read(RemoteClient.class, "lightReady", null);
+        @SuppressWarnings("unchecked") var ready = (Set<Long>) lightReady;
+        assertTrue(ready.add(column));
+        try {
+            set(sessionType, "engine", session, engine);
+            set(sessionType, "level", session, level);
+            set(sessionType, "snapshotLimit", session, 4 * ChunkSnapshot.RESERVED_BYTES);
+            set(sessionType, "worker", session, worker);
+            set(sessionType, "captures", session, captures);
+            set(sessionType, "sectionCaptures", session, sections);
+            set(sessionType, "captureRequested", session, ConcurrentHashMap.newKeySet());
+            set(sessionType, "versions", session, new ConcurrentHashMap<>(Map.of(column, 1L)));
+            set(sessionType, "latestSnapshots", session, snapshots);
+            set(sessionType, "snapshotMemory", session, memory);
+            set(sessionType, "memory", session, new AtomicLong());
+            var capture = method(RemoteClient.class, "capture", sessionType);
+            var captureSection = method(RemoteClient.class, "capture", sessionType, LevelChunk.class, int.class);
+            for (int i = 0; i < 512; i++) pending.put(i, i);
+            assertTrue(VoxyBridge.backedUp(engine));
+            capture.invoke(null, session);
+            assertEquals(Map.of(column, 0), captures);
+            assertEquals(Set.of(second), sections);
+            assertEquals(0, memory.get());
+            assertTrue(worker.getQueue().isEmpty());
+
+            pending.remove(511);
+            saving.set(false);
+            assertTrue(VoxyBridge.backedUp(engine));
+            capture.invoke(null, session);
+            assertEquals(Map.of(column, 0), captures);
+            assertEquals(Set.of(second), sections);
+            assertEquals(0, memory.get());
+            assertTrue(worker.getQueue().isEmpty());
+
+            saving.set(true);
+            assertFalse(VoxyBridge.backedUp(engine));
+            for (int i = 0; i < 100 && !sections.isEmpty(); i++) capture.invoke(null, session);
+            assertTrue(sections.isEmpty());
+            assertEquals(Map.of(column, 0), captures);
+            assertEquals(Set.of(second), snapshots.keySet());
+            assertEquals(ChunkSnapshot.RESERVED_BYTES, memory.get());
+            assertEquals(1, worker.getQueue().size());
+            assertEquals(false, captureSection.invoke(null, session, chunk, 0));
+
+            // The next owner pass sees the first snapshot finish and can capture both sections of the column.
+            snapshots.clear();
+            saving.set(true);
+            for (int i = 0; i < 100 && !captures.isEmpty(); i++) capture.invoke(null, session);
+            assertTrue(captures.isEmpty());
+            assertEquals(Set.of(SectionPos.asLong(9, 0, 9), second), snapshots.keySet());
+            assertEquals(3 * ChunkSnapshot.RESERVED_BYTES, memory.get());
+            assertEquals(3, worker.getQueue().size());
+        } finally {
+            ready.remove(column);
+            worker.shutdownNow();
+        }
+    }
+
+    @Test void controlInboxDiscardsOnlyFailedEpochAndAcceptsNewReset() throws Exception {
+        var peer = peer();
+        for (int i = 0; i < 1023; i++) ObjectClient.receive(peer, new ObjectPackets.Removed(EPOCH, 1, 0));
+        assertFalse(desynced());
+        ObjectClient.receive(peer, new ObjectPackets.Removed(EPOCH + 1, 1, 0));
+        assertFalse(desynced(), "a stale/noncurrent control does not overflow a full inbox");
+        assertDoesNotThrow(() -> ObjectClient.receive(peer, new ObjectPackets.Removed(EPOCH, 1, 0)));
+        assertRecovery(peer);
+    }
+
+    @Test void trackControlInboxCoalescesKeysAndDegradesOnOverflow() throws Exception {
+        var peer = peer();
+        for (int i = 0; i < 2048; i++)
+            ObjectClient.receive(peer, new TrackPackets.Removed(EPOCH, new TrackData.CurveKey(OVERWORLD, i, i + 1), 1));
+        ObjectClient.receive(peer, new TrackPackets.Removed(EPOCH, new TrackData.CurveKey(OVERWORLD, 0, 1), 2));
+        assertFalse(desynced(), "replacement does not consume a slot");
+        assertDoesNotThrow(() -> ObjectClient.receive(peer, new TrackPackets.Removed(EPOCH, new TrackData.CurveKey(OVERWORLD, 2048, 2049), 1)));
+        assertRecovery(peer);
+    }
+
+    @Test void identityAndMissingParentQuarantineTheirEpoch() throws Exception {
+        var peer = peer();
+        var original = trainPose(new CarriageData.CarriageKey(UUID.randomUUID(), 1), 1);
+        var replacement = trainPose(new CarriageData.CarriageKey(UUID.randomUUID(), 1), 2);
+        ObjectClient.receive(peer, new TrainPackets.Added(EPOCH, 1, original));
+        assertDoesNotThrow(() -> ObjectClient.receive(peer, new TrainPackets.Poses(EPOCH, List.of(new TrainPackets.PoseItem(1, replacement)))));
+        assertRecovery(peer);
+
+        var sample = new PoseTimeline.Sample(1, 1, 0, 0, 0, 0, 0, 0, 0);
+        var empty = new PlayerArmor.Piece(PlayerArmor.Material.NONE, 0xffffff);
+        var player = new ObjectPackets.PlayerAdded(EPOCH + 1, 1, UUID.randomUUID(), 7, 1, new PlayerArmor(empty, empty, empty, empty), sample, 1, 2);
+        assertDoesNotThrow(() -> ObjectClient.receive(peer, player));
+        assertWireCleared(EPOCH + 1);
+        ObjectClient.receive(peer, new ObjectPackets.Reset(EPOCH + 2, DIMENSION, 4, 32));
+        assertFalse(desynced());
+    }
+
+    @Test void ownerTickDropsStaleTracksAndInvalidRelationWithoutLosingOtherObjects() throws Exception {
+        var peer = peer();
+        var level = allocate(ClientLevel.class);
+        var player = allocate(LocalPlayer.class);
+        var listener = allocate(ClientPacketListener.class);
+        set(Level.class, "dimension", level, Level.OVERWORLD);
+        set(LocalPlayer.class, "connection", player, listener);
+        //? if >=1.21.1 {
+        set(ClientCommonPacketListenerImpl.class, "connection", listener, peer);
+        //?} else {
+        /*set(ClientPacketListener.class, "connection", listener, peer);
+        *///?}
+        var config = CommentedConfig.inMemory();
+        config.set(DistantConfig.OBJECTS.getPath(), false);
+        config.set(DistantConfig.TRACKS.getPath(), false);
+        //? if >=1.21.1 {
+        DistantConfig.SPEC.correct(config);
+        var loaded = Class.forName("net.neoforged.fml.config.LoadedConfig")
+                .getDeclaredConstructor(CommentedConfig.class, java.nio.file.Path.class, ModConfig.class);
+        loaded.setAccessible(true);
+        DistantConfig.SPEC.acceptConfig((IConfigSpec.ILoadedConfig) loaded.newInstance(config, null, null));
+        //?} else {
+        /*DistantConfig.SPEC.setConfig(config);
+        *///?}
+        var mc = Minecraft.getInstance();
+        mc.level = level;
+        mc.player = player;
+        try {
+            // The Reset was applied on the preceding owner tick. Seed the already advertised
+            // subscriptions so this test exercises only incoming traffic.
+            var controls = (ArrayDeque<?>) read(ObjectClient.class, "controls", null);
+            method(ObjectClient.class, "applyControls", List.class).invoke(null, List.of(controls.removeFirst()));
+            set(ObjectClient.class, "connection", null, peer);
+            set(ObjectClient.class, "subscription", null, new ObjectPackets.Subscription(EPOCH, false, DistantConfig.OBJECT_RADIUS.get(),
+                    Math.min(32, DistantConfig.OBJECT_LIMIT.get()), 0));
+            set(TrackClient.class, "subscription", null, new TrackPackets.Subscription(EPOCH, false, DistantConfig.TRACK_RADIUS.get(),
+                    DistantConfig.TRACK_LIMIT.get(), DistantConfig.TRACK_CHUNK_LIMIT.get()));
+            ObjectClient.receive(peer, new TrackPackets.Added(EPOCH, curve(NETHER, 4)));
+            ObjectClient.receive(peer, new TrackPackets.StraightAdded(EPOCH, straight(NETHER)));
+            ObjectClient.receive(peer, new TrackPackets.Added(EPOCH, curve(OVERWORLD, 4)));
+            ObjectClient.receive(peer, new TrackPackets.StraightAdded(EPOCH, straight(OVERWORLD)));
+            var sample = new PoseTimeline.Sample(3, 3, 0, 0, 0, 0, 0, 0, 0);
+            var empty = new PlayerArmor.Piece(PlayerArmor.Material.NONE, 0xffffff);
+            var armor = new PlayerArmor(empty, empty, empty, empty);
+            ObjectClient.receive(peer, new ObjectPackets.PlayerAdded(EPOCH, 1, UUID.randomUUID(), 6, 1, armor, sample));
+            ObjectClient.receive(peer, new ObjectPackets.PlayerAdded(EPOCH, 2, UUID.randomUUID(), 7, 1, armor, sample));
+            ObjectClient.receive(peer, new ObjectPackets.Relation(EPOCH, 1, 2, 0, sample, false));
+            assertDoesNotThrow(ObjectClient::tick);
+            assertDoesNotThrow(ObjectClient::tick); // straight updates are limited to one per tick
+            assertEquals(Set.of(2), map(ObjectClient.class, "players").keySet());
+            assertEquals(1L, TrackClient.diagnostics().get("trackCurves"));
+            assertEquals(1, TrackClient.diagnostics().get("trackChunks"));
+            assertTrue(map(ObjectClient.class, "trackControls").isEmpty());
+            assertFalse(desynced());
+        } finally {
+            mc.player = null;
+            mc.level = null;
+            set(ObjectClient.class, "connection", null, null);
+            set(ObjectClient.class, "level", null, null);
+            //? if >=1.21.1 {
+            DistantConfig.SPEC.acceptConfig(null);
+            //?} else {
+            /*DistantConfig.SPEC.setConfig(null);
+            *///?}
+        }
+    }
+
+    @Test void trainRejectsMismatchedPoseAndReturnsCreditForOutOfOrderFragments() throws Exception {
+        var key = new CarriageData.CarriageKey(UUID.randomUUID(), 1);
+        var original = trainPose(key, 1);
+        TrainClient.reset(EPOCH);
+        TrainClient.add(new TrainPackets.Added(EPOCH, 1, original), 1);
+        assertDoesNotThrow(() -> TrainClient.pose(new TrainPackets.PoseItem(1, trainPose(new CarriageData.CarriageKey(UUID.randomUUID(), 1), 2)), 2));
+        assertEquals(original.key().toString(), TrainClient.parents().getFirst().get("key"));
+
+        var resource = trainResource(key);
+        var fragment = new TrainPackets.ShapeChunk(EPOCH, key, 1, 11, 2, new byte[2]);
+        assertDoesNotThrow(() -> TrainClient.chunk(fragment));
+        assertEquals("fragment-order", read(resource.getClass(), "failure", resource));
+        assertEquals(0L, TrainClient.diagnostics(1).get("trainReservedBytes"));
+        assertNull(read(resource.getClass(), "encoded", resource));
+        assertEquals(false, read(resource.getClass(), "requested", resource));
+        assertDoesNotThrow(() -> TrainClient.chunk(fragment));
+        assertEquals(0L, TrainClient.diagnostics(1).get("trainReservedBytes"));
+    }
+
+    @Test void failedAndCancelledTrainDecodesDoNotRetainAnyCredit() throws Exception {
+        for (boolean cancelled : new boolean[] {false, true}) {
+            var key = new CarriageData.CarriageKey(UUID.randomUUID(), 1);
+            TrainClient.reset(EPOCH);
+            TrainClient.add(new TrainPackets.Added(EPOCH, 1, trainPose(key, 1)), 1);
+            var resource = trainResource(key);
+            var future = new CompletableFuture<TrainMeshes.ShapeView>();
+            if (cancelled) future.cancel(false);
+            else future.completeExceptionally(new IllegalArgumentException("damaged test shape"));
+            set(resource.getClass(), "decode", resource, future);
+            assertDoesNotThrow(() -> TrainClient.tick(true));
+            assertEquals("decode", TrainClient.diagnostics(1).get("trainFailure"));
+            assertEquals(0L, TrainClient.diagnostics(1).get("trainReservedBytes"));
+        }
+    }
+
+    @Test void badBogeyFactoriesCacheAnUnchargedFailure() throws Exception {
+        var cache = method(TrainClient.class, "cacheBogey", BogeyModels.Entry.class);
+        var throwsFactory = new BogeyModels.Entry(new BogeyModels.Key("test:throws", "test:style", "test:size"),
+                () -> { throw new IllegalStateException("damaged test bogey"); });
+        var invalidFactory = new BogeyModels.Entry(new BogeyModels.Key("test:invalid", "test:style", "test:size"), () -> new BogeyModel() {
+            public int parts() { return 65; }
+            public float radius() { return Float.NaN; }
+            public BakedModel model(int part) { throw new AssertionError("invalid model must not be captured"); }
+            public Pose pose(double radians) { throw new AssertionError("invalid model must not be animated"); }
+        });
+        for (var entry : List.of(throwsFactory, invalidFactory)) {
+            var asset = (BogeyMeshes) assertDoesNotThrow(() -> cache.invoke(null, entry));
+            assertSame(asset, map(TrainClient.class, "bogeyMeshes").get(entry));
+            assertFalse(asset.complete());
+            assertEquals("model-error", asset.failure());
+            assertEquals(0, asset.bytes());
+        }
+        assertEquals(0L, TrainClient.diagnostics(0).get("bogeyGpuReservedBytes"));
+        TrainClient.tick(true); // no live train uses them; eviction must not subtract any bytes
+        assertTrue(map(TrainClient.class, "bogeyMeshes").isEmpty());
+        assertEquals(0L, TrainClient.diagnostics(0).get("bogeyGpuReservedBytes"));
+    }
+
+    @Test void trackTickReturnsOnlyTheFailedBuildsCpuAndGpuReservations() throws Exception {
+        var bad = curve(OVERWORLD, 0);
+        var overBudget = curve(OVERWORLD, 1);
+        var good = curve(OVERWORLD, 2);
+        for (var track : List.of(bad, overBudget, good)) TrackClient.add(new TrackPackets.Added(EPOCH, track));
+        var entries = map(TrackClient.class, "entries");
+        attachBuild(entries.get(bad.key()), CompletableFuture.failedFuture(new IllegalStateException("damaged test track")));
+        attachBuild(entries.get(overBudget.key()), CompletableFuture.completedFuture(new CreateTrackModels.Built(List.of(), 196, 1, 0, null, 0, 0)));
+        attachBuild(entries.get(good.key()), CompletableFuture.completedFuture(new CreateTrackModels.Built(List.of(), 96, 1, 0, null, 0, 0)));
+        set(TrackClient.class, "cpuReserved", null, 3 * 256L);
+        set(TrackClient.class, "gpuReserved", null, 3 * 128L);
+        assertDoesNotThrow(() -> TrackClient.tick(false));
+        assertEquals("build", read(entries.get(bad.key()).getClass(), "failure", entries.get(bad.key())));
+        assertEquals("gpu-budget", read(entries.get(overBudget.key()).getClass(), "failure", entries.get(overBudget.key())));
+        for (var track : List.of(bad, overBudget)) {
+            var entry = entries.get(track.key());
+            assertNull(read(entry.getClass(), "built", entry));
+            assertNull(read(entry.getClass(), "future", entry));
+            assertEquals(0L, read(entry.getClass(), "cpuReserved", entry));
+            assertEquals(0L, read(entry.getClass(), "gpuReserved", entry));
+        }
+        assertEquals(96L, TrackClient.diagnostics().get("trackCpuReserved"));
+        assertEquals(96L, TrackClient.diagnostics().get("trackGpuReserved"));
+        TrackClient.close();
+        assertEquals(0L, TrackClient.diagnostics().get("trackCpuReserved"));
+        assertEquals(0L, TrackClient.diagnostics().get("trackGpuReserved"));
+    }
+
+    @Test void sublevelRejectsOverflowingFragmentAndReturnsCreditOnce() throws Exception {
+        var id = UUID.randomUUID();
+        var resource = subResource(id);
+        set(resource.getClass(), "request", resource, 11L);
+        set(resource.getClass(), "offer", resource, new SubLevelPackets.ShapeOffer(EPOCH, id, 1, 11, false, 4, 4, 1));
+        set(resource.getClass(), "encoded", resource, new byte[4]);
+        set(resource.getClass(), "receiveBytes", resource, 123L);
+        set(SubLevelClient.class, "reserved", null, 123L);
+        var badFragment = new SubLevelPackets.ShapeChunk(EPOCH, id, 1, 11, 0, new byte[5]);
+        assertDoesNotThrow(() -> SubLevelClient.chunk(badFragment));
+        assertEquals("fragment-order", read(resource.getClass(), "failure", resource));
+        assertNull(read(resource.getClass(), "encoded", resource));
+        assertEquals(0L, read(resource.getClass(), "request", resource));
+        assertDoesNotThrow(() -> SubLevelClient.chunk(badFragment));
+        assertEquals(0L, SubLevelClient.diagnostics(0).get("subLevelReceiveBytes"));
+    }
+
+    @Test void sublevelDropsEntireBerTriangleWithNonFinitePositionOrUv() throws Exception {
+        var id = UUID.randomUUID();
+        var block = new SubLevelData.Block(0, 0, 0, Blocks.AIR.defaultBlockState());
+        var mesh = new SubLevelMeshes(new SubLevelData.Shape(id, 1, 0, 0, 0, List.of(block)), false);
+        set(SubLevelMeshes.class, "block", mesh, block);
+        var good = new SubLevelBerCapture.Vertex(0, 0, 0, 0, 1, 0, 0, 0, -1, 0);
+        var badPos = new SubLevelBerCapture.Vertex(Float.NaN, 0, 0, 0, 1, 0, 0, 0, -1, 0);
+        var badUv = new SubLevelBerCapture.Vertex(0, 0, 0, 0, 1, 0, 0, Float.POSITIVE_INFINITY, -1, 0);
+        set(SubLevelMeshes.class, "ber", mesh, List.of(good, badPos, good, good, good, badUv, good, good, good));
+        var emit = method(SubLevelMeshes.class, "meshStep", VirtualShapeLevel.class);
+        var staging = (ByteBuffer) read(SubLevelMeshes.class, "staging", mesh);
+        for (int i = 0; i < 2; i++) {
+            assertDoesNotThrow(() -> emit.invoke(mesh, (Object) null));
+            assertEquals(0, staging.position(), "an invalid vertex must not leave part of a triangle");
+        }
+        emit.invoke(mesh, (Object) null);
+        assertEquals(3 * me.cortex.voxy.client.core.rendering.objects.ObjectMesh.RICH_STRIDE, staging.position());
+        mesh.close();
+    }
+
+    @Test void failedSublevelUploadCleansStagingAndReturnsGpuReservation() throws Exception {
+        var id = UUID.randomUUID();
+        var resource = subResource(id);
+        var shape = new SubLevelData.Shape(id, 1, 0, 0, 0, List.of());
+        var mesh = new SubLevelMeshes(shape, false);
+        var staging = (ByteBuffer) read(SubLevelMeshes.class, "staging", mesh);
+        staging.position(staging.capacity() - 1); // Force upload of invalid triangle count before any OpenGL call.
+        set(resource.getClass(), "shape", resource, shape);
+        set(resource.getClass(), "meshes", resource, mesh);
+        set(resource.getClass(), "gpuBytes", resource, (long) SubLevelMeshes.MAX_BYTES);
+        set(SubLevelClient.class, "gpu", null, (long) SubLevelMeshes.MAX_BYTES);
+
+        var virtual = allocate(VirtualShapeLevel.class);
+        set(VirtualShapeLevel.class, "client", virtual, new WeakReference<ClientLevel>(null));
+        set(VirtualShapeLevel.class, "cached", null, virtual);
+        var capture = method(SubLevelClient.class, "captureMesh", resource.getClass(), ClientLevel.class, AbstractRenderPipeline.class);
+        assertDoesNotThrow(() -> capture.invoke(null, resource, null, null));
+        assertEquals("mesh-error", mesh.failure());
+        assertFalse(mesh.complete());
+        assertNull(read(SubLevelMeshes.class, "staging", mesh));
+        assertTrue(mesh.meshes().isEmpty());
+        assertEquals("mesh-error", read(resource.getClass(), "failure", resource));
+        assertEquals(0L, SubLevelClient.diagnostics(0).get("subLevelGpuBytes"));
+    }
+
+    private static void attachBuild(Object entry, Future<CreateTrackModels.Built> future) throws Exception {
+        set(entry.getClass(), "future", entry, future);
+        set(entry.getClass(), "cpuReserved", entry, 256L);
+        set(entry.getClass(), "gpuReserved", entry, 128L);
+    }
+
+    private static Connection peer() {
+        var peer = new Connection(PacketFlow.CLIENTBOUND) { @Override public boolean isConnected() { return true; } };
+        ObjectClient.receive(peer, new ObjectPackets.Reset(EPOCH, DIMENSION, 0, 32));
+        return peer;
+    }
+
+    private static boolean desynced() throws Exception { return (boolean) read(ObjectClient.class, "wireDesynced", null); }
+
+    private static void assertWireCleared(int epoch) throws Exception {
+        assertTrue(desynced());
+        assertEquals(epoch, read(ObjectClient.class, "wireEpoch", null));
+        assertTrue(((ArrayDeque<?>) read(ObjectClient.class, "controls", null)).isEmpty());
+        assertTrue(((Set<?>) read(ObjectClient.class, "wireHandles", null)).isEmpty());
+        for (String cache : List.of("trackControls", "wireTracks", "wireTrackChunks", "poses", "wireVehicles", "wireTrains", "trainPoses", "wireSubLevels", "subLevelPoses"))
+            assertTrue(map(ObjectClient.class, cache).isEmpty(), cache);
+    }
+
+    private static void assertRecovery(Connection peer) throws Exception {
+        assertWireCleared(EPOCH);
+        ObjectClient.receive(peer, new ObjectPackets.Reset(EPOCH, DIMENSION, 0, 32));
+        ObjectClient.receive(peer, new ObjectPackets.Removed(EPOCH, 1, 0));
+        assertWireCleared(EPOCH);
+        var reset = new ObjectPackets.Reset(EPOCH + 1, DIMENSION, 1, 32);
+        ObjectClient.receive(peer, reset);
+        assertFalse(desynced());
+        var add = new TrainPackets.Added(EPOCH + 1, 1, trainPose(new CarriageData.CarriageKey(UUID.randomUUID(), 1), 1));
+        ObjectClient.receive(peer, add);
+        assertEquals(List.of(reset, add), new ArrayList<>((ArrayDeque<?>) read(ObjectClient.class, "controls", null)));
+    }
+
+    private static TrackData.Curve curve(ResourceLocation dimension, long first) {
+        return new TrackData.Curve(new TrackData.CurveKey(dimension, first, first + 1), 1, ResourceLocation.tryParse("create:andesite"),
+                Vec3.ZERO, Vec3.ZERO, Vec3.ZERO, Vec3.ZERO, Vec3.ZERO, Vec3.ZERO, true, false, false, 0, 0, false);
+    }
+    private static TrackData.StraightChunk straight(ResourceLocation dimension) {
+        return new TrackData.StraightChunk(new TrackData.ChunkKey(dimension, 4, 5), 1,
+                List.of(new TrackData.Block(2048 << 8, Blocks.AIR.defaultBlockState())), 0);
+    }
+    private static CarriageData.Pose trainPose(CarriageData.CarriageKey key, long tick) {
+        return new CarriageData.Pose(new CarriageData.Key(key, DIMENSION), tick, 0, 0, 0, 0, 0, 0,
+                Integer.MIN_VALUE, Integer.MAX_VALUE, -1, null, 1);
+    }
+
+    private static Object trainResource(CarriageData.CarriageKey key) throws Exception {
+        var resource = addResource(TrainClient.class, "ShapeKey", CarriageData.CarriageKey.class, key);
+        set(resource.getClass(), "offer", resource, new TrainPackets.ShapeOffer(EPOCH, key, 1, 11, false, 4, 4, 1, 0));
+        set(resource.getClass(), "requestId", resource, 11L);
+        set(resource.getClass(), "requested", resource, true);
+        set(resource.getClass(), "encoded", resource, new byte[4]);
+        set(resource.getClass(), "reserved", resource, 108L);
+        set(TrainClient.class, "reservation", null, 108L);
+        return resource;
+    }
+
+    private static Object subResource(UUID id) throws Exception { return addResource(SubLevelClient.class, "Key", UUID.class, id); }
+
+    private static Object addResource(Class<?> owner, String keyName, Class<?> idType, Object id) throws Exception {
+        var keyType = Class.forName(owner.getName() + "$" + keyName);
+        var resourceType = Class.forName(owner.getName() + "$Resource");
+        var keyCtor = keyType.getDeclaredConstructor(idType, int.class);
+        keyCtor.setAccessible(true);
+        var key = keyCtor.newInstance(id, 1);
+        var ctor = resourceType.getDeclaredConstructor(keyType);
+        ctor.setAccessible(true);
+        var resource = ctor.newInstance(key);
+        map(owner, "resources").put(key, resource);
+        return resource;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<Object, Object> map(Class<?> type, String name) throws Exception {
+        return (Map<Object, Object>) read(type, name, null);
+    }
+    private static <T> T allocate(Class<T> type) throws InstantiationException { return type.cast(allocator.allocateInstance(type)); }
+    private static Method method(Class<?> owner, String name, Class<?>... parameters) throws Exception {
+        var m = owner.getDeclaredMethod(name, parameters); m.setAccessible(true); return m;
+    }
+    private static Field field(Class<?> owner, String name) throws Exception {
+        var f = owner.getDeclaredField(name); f.setAccessible(true); return f;
+    }
+    private static Object read(Class<?> owner, String name, Object receiver) throws Exception { return field(owner, name).get(receiver); }
+    private static void set(Class<?> owner, String name, Object receiver, Object value) throws Exception { field(owner, name).set(receiver, value); }
+
+    // Allocate only the storage needed by the capture loop, without creating a window or opening a save.
+    private static final class SnapshotCache extends ClientChunkCache {
+        SnapshotChunk chunk;
+        LevelLightEngine light;
+        SnapshotCache() { super(null, 0); }
+        @Override public LevelChunk getChunk(int x, int z, ChunkStatus status, boolean load) { return chunk; }
+        @Override public LevelLightEngine getLightEngine() { return light; }
+    }
+    private static final class SnapshotChunk extends LevelChunk {
+        SnapshotChunk() { super(null, null); }
+        @Override public int getMinSection() { return 0; }
+        @Override public int getSectionsCount() { return 2; }
+    }
+}

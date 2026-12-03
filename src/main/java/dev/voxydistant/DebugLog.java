@@ -13,6 +13,13 @@ import java.util.concurrent.atomic.LongAdder;
 
 /** Opt-in diagnostics; counters are cumulative for this JVM, timings are wall time. */
 public final class DebugLog {
+    private static final AtomicLong lastObjectWarning = new AtomicLong(System.nanoTime() - 5_000_000_000L);
+
+    public static void warnObject(org.slf4j.Logger logger, String message, Object... values) {
+        long now = System.nanoTime(), last = lastObjectWarning.get();
+        if (now - last >= 5_000_000_000L && lastObjectWarning.compareAndSet(last, now)) logger.warn(message, values);
+    }
+
     public enum Metric {
         CLIENT_INDEX, CLIENT_QUEUE, CLIENT_RECEIVE_QUEUE, CLIENT_DECODE, CLIENT_APPLY, CLIENT_CHECKPOINT, CLIENT_RECEIPT_CONTROL,
         CLIENT_MESH_ACCEPT, CLIENT_MESH_REJECT, CLIENT_MESH_REBUILD, CLIENT_MESH_RECOVERED, CLIENT_REFINE, CLIENT_NO_PROGRESS, CLIENT_OLD_VERSION_REPLACED,

@@ -1,5 +1,6 @@
 package dev.voxydistant.client.objects;
 
+import dev.voxydistant.DebugLog;
 import dev.voxydistant.config.DistantConfig;
 import dev.voxydistant.objects.ObjectPackets;
 import dev.voxydistant.objects.ObjectProtocol;
@@ -25,6 +26,7 @@ import java.util.*;
 
 /** One bounded wire inbox and one render-thread scene; no proxy entities or world reads on workers. */
 public final class ObjectClient {
+    private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
     private static final Object LOCK = new Object();
     private static final ArrayDeque<Object> controls = new ArrayDeque<>();
     // Static track updates have no player/vehicle ordering dependency. Keep only the latest per key.
@@ -43,6 +45,8 @@ public final class ObjectClient {
     private static Connection wireConnection;
     private static volatile Connection connection;
     private static volatile int wireEpoch;
+    private static volatile boolean wireDesynced;
+    private static int stoppedWireEpoch;
     private static int wireCapacity, epoch, capacity;
     private static String wireDimension;
     private static String dimension;
@@ -139,23 +143,34 @@ public final class ObjectClient {
                 if (reset.epoch() <= wireEpoch) return;
                 clearWire();
                 wireEpoch = reset.epoch(); wireCapacity = reset.capacity(); wireDimension = reset.dimension(); controls.add(reset);
-            } else if (message instanceof ObjectPackets.PlayerAdded add) {
+                return;
+            }
+            if (wireDesynced) return;
+            if (message instanceof ObjectPackets.PlayerAdded add) {
                 if (add.epoch() != wireEpoch) return;
-                if (!wireHandles.add(add.handle()) || wireHandles.size() > wireCapacity)
-                    throw new IllegalArgumentException("Object subscription exceeds negotiated capacity");
-                if (add.parentHandle() != 0 && !wireVehicles.containsKey(add.parentHandle()) && !wireTrains.containsKey(add.parentHandle()))
-                    throw new IllegalArgumentException("Player requires its declared vehicle first");
+                if (!wireHandles.add(add.handle()) || wireHandles.size() > wireCapacity) {
+                    desync("Object subscription exceeds negotiated capacity");
+                    return;
+                }
+                if (add.parentHandle() != 0 && !wireVehicles.containsKey(add.parentHandle()) && !wireTrains.containsKey(add.parentHandle())) {
+                    desync("Player requires its declared vehicle first");
+                    return;
+                }
                 controls.add(add);
             } else if (message instanceof ObjectPackets.VehicleAdded add) {
                 if (add.epoch() != wireEpoch) return;
-                if (!wireHandles.add(add.handle()) || wireHandles.size() > wireCapacity)
-                    throw new IllegalArgumentException("Object subscription exceeds negotiated capacity");
+                if (!wireHandles.add(add.handle()) || wireHandles.size() > wireCapacity) {
+                    desync("Object subscription exceeds negotiated capacity");
+                    return;
+                }
                 wireVehicles.put(add.handle(), add.kind()); controls.add(add);
             } else if (message instanceof ObjectPackets.Relation relation) {
                 if (relation.epoch() != wireEpoch) return;
                 if (!wireHandles.contains(relation.handle()) || wireVehicles.containsKey(relation.handle()) || wireTrains.containsKey(relation.handle()) || wireSubLevels.containsKey(relation.handle())
-                        || relation.parentHandle() != 0 && !wireVehicles.containsKey(relation.parentHandle()) && !wireTrains.containsKey(relation.parentHandle()))
-                    throw new IllegalArgumentException("Invalid player vehicle relation");
+                        || relation.parentHandle() != 0 && !wireVehicles.containsKey(relation.parentHandle()) && !wireTrains.containsKey(relation.parentHandle())) {
+                    desync("Invalid player vehicle relation");
+                    return;
+                }
                 controls.add(relation);
             } else if (message instanceof ObjectPackets.Removed remove) {
                 if (remove.epoch() != wireEpoch) return;
@@ -164,15 +179,20 @@ public final class ObjectClient {
                 poses.remove(remove.handle()); trainPoses.remove(remove.handle()); controls.add(remove);
             } else if (message instanceof TrainPackets.Added add) {
                 if (add.epoch() != wireEpoch) return;
-                if (!wireHandles.add(add.handle()) || wireHandles.size() > wireCapacity)
-                    throw new IllegalArgumentException("Object subscription exceeds negotiated capacity");
+                if (!wireHandles.add(add.handle()) || wireHandles.size() > wireCapacity) {
+                    desync("Object subscription exceeds negotiated capacity");
+                    return;
+                }
                 wireTrains.put(add.handle(), add.pose().key()); controls.add(add);
             } else if (message instanceof TrainPackets.Poses batch) {
                 if (batch.epoch() != wireEpoch) return;
                 for (var pose : batch.items()) {
                     var key = wireTrains.get(pose.handle());
                     if (key == null) continue;
-                    if (!key.equals(pose.pose().key())) throw new IllegalArgumentException("Train pose changed object identity");
+                    if (!key.equals(pose.pose().key())) {
+                        desync("Train pose changed object identity");
+                        return;
+                    }
                     var previous = trainPoses.get(pose.handle());
                     if (previous == null || pose.pose().tick() > previous.pose().tick()) trainPoses.put(pose.handle(), pose);
                 }
@@ -184,16 +204,24 @@ public final class ObjectClient {
                 if (unavailable.epoch() == wireEpoch) controls.add(unavailable);
             } else if (message instanceof SubLevelPackets.Added add) {
                 if (add.epoch() != wireEpoch) return;
-                if (!wireHandles.add(add.handle()) || wireHandles.size() > wireCapacity)
-                    throw new IllegalArgumentException("Object subscription exceeds negotiated capacity");
-                if (!add.pose().key().dimension().equals(wireDimension)) throw new IllegalArgumentException("Sublevel dimension differs from session");
+                if (!wireHandles.add(add.handle()) || wireHandles.size() > wireCapacity) {
+                    desync("Object subscription exceeds negotiated capacity");
+                    return;
+                }
+                if (!add.pose().key().dimension().equals(wireDimension)) {
+                    desync("Sublevel dimension differs from session");
+                    return;
+                }
                 wireSubLevels.put(add.handle(), add.pose().key()); controls.add(add);
             } else if (message instanceof SubLevelPackets.Poses batch) {
                 if (batch.epoch() != wireEpoch) return;
                 for (var item : batch.items()) {
                     var key = wireSubLevels.get(item.handle());
                     if (key == null) continue;
-                    if (!key.equals(item.pose().key())) throw new IllegalArgumentException("Sublevel pose changed object identity");
+                    if (!key.equals(item.pose().key())) {
+                        desync("Sublevel pose changed object identity");
+                        return;
+                    }
                     var previous = subLevelPoses.get(item.handle());
                     if (previous == null || item.pose().tick() >= previous.pose().tick()) subLevelPoses.put(item.handle(), item);
                 }
@@ -208,7 +236,10 @@ public final class ObjectClient {
                 Long previous = wireTracks.get(add.curve().key());
                 if (previous != null && previous >= add.curve().version()) return;
                 wireTracks.put(add.curve().key(), add.curve().version());
-                if (wireTracks.size() > 1024) throw new IllegalArgumentException("Track subscription exceeds capacity");
+                if (wireTracks.size() > 1024) {
+                    desync("Track subscription exceeds capacity");
+                    return;
+                }
                 trackControls.put(add.curve().key(), add);
             } else if (message instanceof TrackPackets.Removed remove) {
                 if (remove.epoch() != wireEpoch) return;
@@ -222,8 +253,10 @@ public final class ObjectClient {
                 int blocks = add.chunk().blocks().size();
                 wireTrackBlocks += blocks - (previous == null ? 0 : previous.blocks());
                 wireTrackChunks.put(add.chunk().key(), new TrackChunkWire(add.chunk().version(), blocks));
-                if (wireTrackChunks.size() > 128 || wireTrackBlocks > 32768)
-                    throw new IllegalArgumentException("Straight track inbox exceeds capacity");
+                if (wireTrackChunks.size() > 128 || wireTrackBlocks > 32768) {
+                    desync("Straight track inbox exceeds capacity");
+                    return;
+                }
                 trackControls.put(add.chunk().key(), add);
             } else if (message instanceof TrackPackets.StraightRemoved remove) {
                 if (remove.epoch() != wireEpoch) return;
@@ -235,29 +268,42 @@ public final class ObjectClient {
                 trackControls.put(remove.key(), remove);
             } else if (message instanceof ObjectPackets.Appearance appearance) {
                 if (appearance.epoch() != wireEpoch || !wireHandles.contains(appearance.handle())) return;
-                if (wireVehicles.containsKey(appearance.handle()) || wireTrains.containsKey(appearance.handle()) || wireSubLevels.containsKey(appearance.handle()))
-                    throw new IllegalArgumentException("Appearance requires a player");
+                if (wireVehicles.containsKey(appearance.handle()) || wireTrains.containsKey(appearance.handle()) || wireSubLevels.containsKey(appearance.handle())) {
+                    desync("Appearance requires a player");
+                    return;
+                }
                 controls.add(appearance);
             } else if (message instanceof ObjectPackets.Poses batch) {
                 if (batch.epoch() != wireEpoch) return;
                 for (var pose : batch.values()) if (wireHandles.contains(pose.handle())) {
                     if (wireTrains.containsKey(pose.handle()) || wireSubLevels.containsKey(pose.handle()) || wireVehicles.containsKey(pose.handle()) != (pose.relationVersion() == 0)
-                            || (wireVehicles.get(pose.handle()) == ObjectPackets.VehicleKind.MINECART) != (pose.visual() != null))
-                        throw new IllegalArgumentException("Pose kind differs from its declared object");
+                            || (wireVehicles.get(pose.handle()) == ObjectPackets.VehicleKind.MINECART) != (pose.visual() != null)) {
+                        desync("Pose kind differs from its declared object");
+                        return;
+                    }
                     var old = poses.get(pose.handle());
                     if (old == null || pose.sample().sequence() > old.sample().sequence()) poses.put(pose.handle(), pose);
                 }
             }
-            if (controls.size() > 1024) throw new IllegalArgumentException("Object control inbox overflow");
-            if (trackControls.size() > 2048) throw new IllegalArgumentException("Track control inbox overflow");
+            if (controls.size() > 1024) desync("Object control inbox overflow");
+            else if (trackControls.size() > 2048) desync("Track control inbox overflow");
         }
+    }
+
+    private static void desync(String reason) {
+        int failedEpoch = wireEpoch;
+        DebugLog.warnObject(LOG, "Discarded object epoch {}: {}", failedEpoch, reason);
+        clearWire();
+        wireEpoch = failedEpoch;
+        wireDesynced = true;
     }
 
     /** Called under LOCK when the connection or epoch changes. */
     private static void clearWire() {
         controls.clear(); trackControls.clear(); poses.clear(); trainPoses.clear(); wireHandles.clear();
         wireVehicles.clear(); wireTrains.clear(); wireTracks.clear(); wireTrackChunks.clear(); wireTrackBlocks = 0;
-        wireSubLevels.clear(); subLevelPoses.clear(); wireDimension = null;
+        wireSubLevels.clear(); subLevelPoses.clear(); wireDimension = null; wireCapacity = 0;
+        wireDesynced = false;
     }
 
     public static void tick() {
@@ -266,7 +312,7 @@ public final class ObjectClient {
         TrackClient.drainRetired();
         var mc = Minecraft.getInstance();
         Connection active = mc.getConnection() == null ? null : mc.getConnection().getConnection();
-        if (active != connection) { closeScene(); epoch = 0; subscription = null; connection = active; }
+        if (active != connection) { closeScene(); epoch = 0; subscription = null; stoppedWireEpoch = 0; connection = active; }
         if (mc.level != level) {
             if (mc.level == null || !mc.level.dimension().location().toString().equals(dimension)) {
                 closeScene(); epoch = 0; subscription = null;
@@ -275,6 +321,20 @@ public final class ObjectClient {
         }
         if (active == null) {
             synchronized (LOCK) { if (wireConnection != null && !wireConnection.isConnected()) { clearWire(); wireConnection = null; wireEpoch = 0; } }
+            return;
+        }
+        int failedEpoch;
+        synchronized (LOCK) { failedEpoch = wireConnection == active && wireDesynced ? wireEpoch : 0; }
+        if (failedEpoch != 0) {
+            if (stoppedWireEpoch != failedEpoch) {
+                closeScene(); epoch = 0; subscription = null;
+                if (active.isConnected()) {
+                    // The disabled packets still require legal radii and capacities on the wire.
+                    ObjectProtocol.sendToServer(new ObjectPackets.Subscription(failedEpoch, false, 64, 1, 0));
+                    ObjectProtocol.sendToServer(new TrackPackets.Subscription(failedEpoch, false, 64, 1, 1));
+                }
+                stoppedWireEpoch = failedEpoch;
+            }
             return;
         }
         if (mc.level == null) return;
@@ -292,7 +352,7 @@ public final class ObjectClient {
         var trainLatest = new ArrayList<TrainPackets.PoseItem>();
         var subLevelLatest = new ArrayList<SubLevelPackets.PoseItem>();
         synchronized (LOCK) {
-            if (wireConnection == active) {
+            if (wireConnection == active && !wireDesynced) {
                 boolean sceneReady = epoch == wireEpoch && mc.level.dimension().location().toString().equals(dimension);
                 for (int n = 0; n < 64 && !controls.isEmpty(); n++) {
                     if (controls.peekFirst() instanceof ObjectPackets.Reset reset
@@ -318,62 +378,7 @@ public final class ObjectClient {
                 }
             }
         }
-        for (Object message : ready) {
-            if (message instanceof ObjectPackets.Reset reset) {
-                closeScene(); epoch = reset.epoch(); dimension = reset.dimension(); capacity = reset.capacity();
-                TrainClient.reset(epoch);
-                SubLevelClient.reset(epoch);
-                TrackClient.reset(epoch);
-                clockReady = false; advanceClock(reset.tick()); subscription = null;
-            } else if (message instanceof ObjectPackets.PlayerAdded add) {
-                players.put(add.handle(), new Player(add)); advanceClock(add.pose().tick());
-            } else if (message instanceof ObjectPackets.VehicleAdded add) {
-                vehicles.put(add.handle(), new Vehicle(add)); advanceClock(add.pose().tick());
-            } else if (message instanceof ObjectPackets.Relation relation) {
-                var player = players.get(relation.handle());
-                if (player != null) {
-                    advanceClock(relation.boundaryPose().tick());
-                    player.timeline.sample(Math.min(newestServerTick + 2, localTick + clockOffset - 4));
-                    if (player.timeline.addRelation(relation.relationVersion(), relation.parentHandle(), relation.boundaryPose(), relation.reset()))
-                        player.lastArrivalTick = localTick;
-                }
-            } else if (message instanceof ObjectPackets.Removed remove) {
-                retirements.put(remove.handle(), remove.effectiveTick()); advanceClock(remove.effectiveTick());
-            } else if (message instanceof TrainPackets.Added add) {
-                TrainClient.add(add, localTick); advanceClock(add.pose().tick());
-            } else if (message instanceof TrainPackets.ShapeOffer offer) {
-                TrainClient.offer(offer);
-            } else if (message instanceof TrainPackets.ShapeChunk chunk) {
-                TrainClient.chunk(chunk);
-            } else if (message instanceof TrainPackets.ShapeUnavailable unavailable) {
-                TrainClient.unavailable(unavailable);
-            } else if (message instanceof SubLevelPackets.Added add) {
-                SubLevelClient.add(add, localTick); advanceClock(add.pose().tick());
-            } else if (message instanceof SubLevelPackets.ShapeOffer offer) {
-                SubLevelClient.offer(offer);
-            } else if (message instanceof SubLevelPackets.ShapeChunk chunk) {
-                SubLevelClient.chunk(chunk);
-            } else if (message instanceof SubLevelPackets.ShapeUnavailable unavailable) {
-                SubLevelClient.unavailable(unavailable);
-            } else if (message instanceof TrackPackets.Added add) {
-                if (!add.curve().key().dimension().toString().equals(dimension)) throw new IllegalArgumentException("Track dimension differs from session");
-                TrackClient.add(add);
-            } else if (message instanceof TrackPackets.Removed remove) {
-                TrackClient.remove(remove);
-            } else if (message instanceof TrackPackets.StraightAdded add) {
-                if (!add.chunk().key().dimension().toString().equals(dimension)) throw new IllegalArgumentException("Track chunk dimension differs from session");
-                TrackClient.add(add);
-            } else if (message instanceof TrackPackets.StraightRemoved remove) {
-                TrackClient.remove(remove);
-            }
-            else if (message instanceof ObjectPackets.Appearance appearance) {
-                Player player = players.get(appearance.handle());
-                if (player != null && appearance.appearanceVersion() > player.appearanceVersion) {
-                    player.armor = appearance.armor(); player.appearanceVersion = appearance.appearanceVersion();
-                    player.historyBase = reserveHistory();
-                }
-            }
-        }
+        applyControls(ready);
         for (var pose : latest) {
             Player player = players.get(pose.handle());
             if (player != null) {
@@ -399,9 +404,10 @@ public final class ObjectClient {
         for (var pose : trainLatest) { TrainClient.pose(pose, localTick); advanceClock(pose.pose().tick()); }
         for (var pose : subLevelLatest) if (SubLevelClient.pose(pose, localTick)) advanceClock(pose.pose().tick());
         if (!mc.isPaused() && clockReady) retireObjects(Math.min(newestServerTick + 2, localTick + clockOffset - 4));
-        if (epoch != 0 && mc.level.dimension().location().toString().equals(dimension)) {
-            boolean rendering = dev.voxydistant.compat.VoxyBridge.enabled();
-            boolean enabled = DistantConfig.OBJECTS.get() && rendering;
+        if (epoch != 0 && !wireDesynced && mc.level.dimension().location().toString().equals(dimension)) {
+            boolean objects = DistantConfig.OBJECTS.get();
+            boolean rendering = (objects || DistantConfig.TRACKS.get()) && dev.voxydistant.compat.VoxyBridge.enabled();
+            boolean enabled = objects && rendering;
             var next = new ObjectPackets.Subscription(epoch, enabled, DistantConfig.OBJECT_RADIUS.get(),
                     Math.min(capacity, DistantConfig.OBJECT_LIMIT.get()), 0);
             if (!next.equals(subscription)) { ObjectProtocol.sendToServer(next); subscription = next; }
@@ -413,6 +419,76 @@ public final class ObjectClient {
                 if (meshes != null) { meshes.close(); meshes = null; }
                 if (armorMeshes != null) { armorMeshes.close(); armorMeshes = null; }
                 if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
+            }
+        }
+    }
+
+    private static void applyControls(List<Object> ready) {
+        for (Object message : ready) {
+            if (message instanceof ObjectPackets.Reset reset) {
+                closeScene(); epoch = reset.epoch(); dimension = reset.dimension(); capacity = reset.capacity();
+                TrainClient.reset(epoch);
+                SubLevelClient.reset(epoch);
+                TrackClient.reset(epoch);
+                clockReady = false; advanceClock(reset.tick()); subscription = null;
+            } else if (message instanceof ObjectPackets.PlayerAdded add) {
+                players.put(add.handle(), new Player(add)); advanceClock(add.pose().tick());
+            } else if (message instanceof ObjectPackets.VehicleAdded add) {
+                vehicles.put(add.handle(), new Vehicle(add)); advanceClock(add.pose().tick());
+            } else if (message instanceof ObjectPackets.Relation relation) {
+                var player = players.get(relation.handle());
+                if (player != null) {
+                    advanceClock(relation.boundaryPose().tick());
+                    player.timeline.sample(Math.min(newestServerTick + 2, localTick + clockOffset - 4));
+                    try {
+                        if (player.timeline.addRelation(relation.relationVersion(), relation.parentHandle(), relation.boundaryPose(), relation.reset()))
+                            player.lastArrivalTick = localTick;
+                    } catch (IllegalArgumentException e) {
+                        DebugLog.warnObject(LOG, "Discarded player {} with invalid relation timeline in epoch {}", relation.handle(), epoch, e);
+                        players.remove(relation.handle());
+                    }
+                }
+            } else if (message instanceof ObjectPackets.Removed remove) {
+                retirements.put(remove.handle(), remove.effectiveTick()); advanceClock(remove.effectiveTick());
+            } else if (message instanceof TrainPackets.Added add) {
+                TrainClient.add(add, localTick); advanceClock(add.pose().tick());
+            } else if (message instanceof TrainPackets.ShapeOffer offer) {
+                TrainClient.offer(offer);
+            } else if (message instanceof TrainPackets.ShapeChunk chunk) {
+                TrainClient.chunk(chunk);
+            } else if (message instanceof TrainPackets.ShapeUnavailable unavailable) {
+                TrainClient.unavailable(unavailable);
+            } else if (message instanceof SubLevelPackets.Added add) {
+                SubLevelClient.add(add, localTick); advanceClock(add.pose().tick());
+            } else if (message instanceof SubLevelPackets.ShapeOffer offer) {
+                SubLevelClient.offer(offer);
+            } else if (message instanceof SubLevelPackets.ShapeChunk chunk) {
+                SubLevelClient.chunk(chunk);
+            } else if (message instanceof SubLevelPackets.ShapeUnavailable unavailable) {
+                SubLevelClient.unavailable(unavailable);
+            } else if (message instanceof TrackPackets.Added add) {
+                if (dimension == null || !add.curve().key().dimension().toString().equals(dimension)) {
+                    DebugLog.warnObject(LOG, "Discarded track from another dimension in epoch {}: {}", epoch, add.curve().key());
+                    continue;
+                }
+                TrackClient.add(add);
+            } else if (message instanceof TrackPackets.Removed remove) {
+                TrackClient.remove(remove);
+            } else if (message instanceof TrackPackets.StraightAdded add) {
+                if (dimension == null || !add.chunk().key().dimension().toString().equals(dimension)) {
+                    DebugLog.warnObject(LOG, "Discarded track chunk from another dimension in epoch {}: {}", epoch, add.chunk().key());
+                    continue;
+                }
+                TrackClient.add(add);
+            } else if (message instanceof TrackPackets.StraightRemoved remove) {
+                TrackClient.remove(remove);
+            }
+            else if (message instanceof ObjectPackets.Appearance appearance) {
+                Player player = players.get(appearance.handle());
+                if (player != null && appearance.appearanceVersion() > player.appearanceVersion) {
+                    player.armor = appearance.armor(); player.appearanceVersion = appearance.appearanceVersion();
+                    player.historyBase = reserveHistory();
+                }
             }
         }
     }
@@ -448,7 +524,7 @@ public final class ObjectClient {
         instances.clear(); visible = 0; vanilla = 0;
         visibleVehicles = vanillaVehicles = 0;
         textureUploads = 0;
-        if (view == null || mc.level == null || mc.player == null || epoch != wireEpoch || subscription == null
+        if (view == null || mc.level == null || mc.player == null || epoch != wireEpoch || subscription == null || wireDesynced
                 || !dev.voxydistant.compat.VoxyBridge.enabled() || !current.supportsObjects()
                 || !mc.level.dimension().location().toString().equals(dimension)) { clearDraws(); return; }
         boolean dynamic = subscription.enabled() && localTick - lastArrival <= 100;

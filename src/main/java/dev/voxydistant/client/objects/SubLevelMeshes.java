@@ -2,6 +2,7 @@ package dev.voxydistant.client.objects;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.logging.LogUtils;
+import dev.voxydistant.DebugLog;
 import dev.voxydistant.objects.SubLevelShapeCodec;
 import dev.voxydistant.objects.sable.SubLevelData;
 import dev.voxydistant.platform.ModelDataAccess;
@@ -46,6 +47,7 @@ import java.util.Set;
 
 /** Builds meshes privately in slices; captured block entities only live while a part is baking. */
 final class SubLevelMeshes implements AutoCloseable {
+    private static final org.slf4j.Logger LOG = LogUtils.getLogger();
     static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final int STRIDE = ObjectMesh.RICH_STRIDE, CHUNK_BYTES = 496 * 6 * STRIDE;
     private static final Direction[] FACES = {Direction.DOWN, Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST, null};
@@ -95,7 +97,8 @@ final class SubLevelMeshes implements AutoCloseable {
     private Phase phase = Phase.STATES;
     private int index, partIndex, seedPart, seedIndex, bytes, cachedQuads;
     private Quaternionf seedRotation;
-    private boolean complete, failed;
+    private boolean complete;
+    private String failure;
 
     private SubLevelData.Block block;
     private BakedModel model;
@@ -116,10 +119,20 @@ final class SubLevelMeshes implements AutoCloseable {
     }
 
     void step(VirtualShapeLevel level, AbstractRenderPipeline pipeline) {
+        if (complete || failure != null) return;
+        try { captureStep(level, pipeline); }
+        catch (RuntimeException e) {
+            DebugLog.warnObject(LOG, "Sublevel capture or mesh upload failed", e);
+            failure = "mesh-error";
+            close();
+        }
+    }
+
+    private void captureStep(VirtualShapeLevel level, AbstractRenderPipeline pipeline) {
         long deadline = System.nanoTime() + 500_000;
         level.attach(view, lighting);
         try {
-            while (!failed && !complete && staging.remaining() >= 6 * STRIDE && System.nanoTime() < deadline) {
+            while (failure == null && !complete && staging.remaining() >= 6 * STRIDE && System.nanoTime() < deadline) {
                 switch (phase) {
                     case STATES -> {
                         if (index == view.blocks.size()) { advance(Phase.EMITTERS); continue; }
@@ -173,7 +186,7 @@ final class SubLevelMeshes implements AutoCloseable {
                 }
             }
         } finally { level.detach(); }
-        if (failed) { close(); return; }
+        if (failure != null) { close(); return; }
         if (staging.position() != 0 && (staging.remaining() < 6 * STRIDE || complete)) upload();
         if (complete) clearCapture();
     }
@@ -261,11 +274,13 @@ final class SubLevelMeshes implements AutoCloseable {
             captureBer(view.entities.get(block.pos()));
         } else if (ber != null && berIndex < ber.size()) {
             if (!reserve(3)) return;
+            int first = berIndex, start = staging.position();
+            berIndex += 3;
             for (int i = 0; i < 3; i++) {
-                var v = ber.get(berIndex++);
+                var v = ber.get(first + i);
                 int light = view.rotation == null ? lighting.sample(pos, null, emission) : transformedLight(v.x(), v.y(), v.z());
-                put(v.x(), v.y(), v.z(), v.nx(), v.ny(), v.nz(), v.u(), v.v(), v.color(),
-                        Math.max(light & 15, v.blockLight()) | (light & 240));
+                if (!put(v.x(), v.y(), v.z(), v.nx(), v.ny(), v.nz(), v.u(), v.v(), v.color(),
+                        Math.max(light & 15, v.blockLight()) | (light & 240))) { staging.position(start); break; }
             }
         } else { block = null; ber = null; }
     }
@@ -281,7 +296,7 @@ final class SubLevelMeshes implements AutoCloseable {
 
     private void collectQuad() {
         if (quads != null && quads.hasNext()) {
-            if (building.size() == MAX_BYTES / (6 * STRIDE)) { failed = true; return; }
+            if (building.size() == MAX_BYTES / (6 * STRIDE)) { failure = "mesh-budget"; return; }
             building.add(new Quad(quads.next(), FACES[face - 1]));
         } else if (layer != null && face < FACES.length) {
             random.setSeed(block.state().getSeed(pos));
@@ -313,26 +328,32 @@ final class SubLevelMeshes implements AutoCloseable {
         int[] packed = quad.getVertices();
         int stride = packed.length / 4;
         int light = view.rotation == null ? lighting.sample(pos, side, emission) : 0;
-        for (int index : TRIANGLES) {
-            int p = index * stride, n = packed[p + 7], color = packed[p + 3];
-            vertex.set(Float.intBitsToFloat(packed[p]) + pos.getX(), Float.intBitsToFloat(packed[p + 1]) + pos.getY(),
-                    Float.intBitsToFloat(packed[p + 2]) + pos.getZ());
-            normal.set((byte) n / 127f, (byte) (n >> 8) / 127f, (byte) (n >> 16) / 127f);
-            if (n == 0) {
-                var dir = quad.getDirection();
-                normal.set(dir.getStepX(), dir.getStepY(), dir.getStepZ());
+        int start = staging.position();
+        try {
+            for (int index : TRIANGLES) {
+                int p = index * stride, n = packed[p + 7], color = packed[p + 3];
+                vertex.set(Float.intBitsToFloat(packed[p]) + pos.getX(), Float.intBitsToFloat(packed[p + 1]) + pos.getY(),
+                        Float.intBitsToFloat(packed[p + 2]) + pos.getZ());
+                normal.set((byte) n / 127f, (byte) (n >> 8) / 127f, (byte) (n >> 16) / 127f);
+                if (n == 0) {
+                    var dir = quad.getDirection();
+                    normal.set(dir.getStepX(), dir.getStepY(), dir.getStepZ());
+                }
+                if (view.rotation != null) {
+                    view.rotation.transform(vertex).add(view.translation);
+                    view.rotation.transform(normal).normalize();
+                    light = transformedLight(vertex.x, vertex.y, vertex.z);
+                }
+                int r = (color & 255) * (tint >> 16 & 255) / 255;
+                int g = (color >> 8 & 255) * (tint >> 8 & 255) / 255;
+                int b = (color >> 16 & 255) * (tint & 255) / 255;
+                if (!put(vertex.x, vertex.y, vertex.z, normal.x, normal.y, normal.z,
+                        Float.intBitsToFloat(packed[p + 4]), Float.intBitsToFloat(packed[p + 5]), r << 24 | g << 16 | b << 8 | color >>> 24, light)) {
+                    staging.position(start);
+                    return;
+                }
             }
-            if (view.rotation != null) {
-                view.rotation.transform(vertex).add(view.translation);
-                view.rotation.transform(normal).normalize();
-                light = transformedLight(vertex.x, vertex.y, vertex.z);
-            }
-            int r = (color & 255) * (tint >> 16 & 255) / 255;
-            int g = (color >> 8 & 255) * (tint >> 8 & 255) / 255;
-            int b = (color >> 16 & 255) * (tint & 255) / 255;
-            put(vertex.x, vertex.y, vertex.z, normal.x, normal.y, normal.z,
-                    Float.intBitsToFloat(packed[p + 4]), Float.intBitsToFloat(packed[p + 5]), r << 24 | g << 16 | b << 8 | color >>> 24, light);
-        }
+        } catch (RuntimeException e) { staging.position(start); throw e; }
     }
 
     private void captureBer(BlockEntity entity) {
@@ -362,14 +383,20 @@ final class SubLevelMeshes implements AutoCloseable {
     }
 
     private boolean reserve(int count) {
-        if (bytes + staging.position() + count * STRIDE > MAX_BYTES) { failed = true; return false; }
+        if (bytes + staging.position() + count * STRIDE > MAX_BYTES) { failure = "mesh-budget"; return false; }
         return true;
     }
 
-    private void put(float x, float y, float z, float nx, float ny, float nz, float u, float v, int color, int light) {
+    private boolean put(float x, float y, float z, float nx, float ny, float nz, float u, float v, int color, int light) {
+        if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z) || !Float.isFinite(nx) || !Float.isFinite(ny)
+                || !Float.isFinite(nz) || !Float.isFinite(u) || !Float.isFinite(v)) {
+            DebugLog.warnObject(LOG, "Discarded non-finite sublevel geometry for {}", block.state());
+            return false;
+        }
         staging.putFloat(x).putFloat(y).putFloat(z).putFloat(nx).putFloat(ny).putFloat(nz).putFloat(u).putFloat(v);
         staging.put((byte) (color >> 24)).put((byte) (color >> 16)).put((byte) (color >> 8)).put((byte) color);
         staging.put((byte) SubLevelLighting.unorm(light & 15)).put((byte) SubLevelLighting.unorm(light >> 4)).putShort((short) 0).putInt(material);
+        return true;
     }
 
     private void upload() {
@@ -384,7 +411,7 @@ final class SubLevelMeshes implements AutoCloseable {
     List<ObjectMesh> meshes() { return meshes; }
     int bytes() { return bytes; }
     boolean complete() { return complete; }
-    boolean failed() { return failed; }
+    String failure() { return failure; }
     static void reload() { WARNED_MODELS.clear(); WARNED_ENTITIES.clear(); FAILED_BERS.clear(); OVERSIZED_BERS.clear(); }
     private void clearCapture() {
         view = null; lighting = null; staging = null; geometry.clear(); block = null;
@@ -392,6 +419,6 @@ final class SubLevelMeshes implements AutoCloseable {
     }
     @Override public void close() {
         for (var mesh : meshes) mesh.free();
-        meshes.clear(); clearCapture(); bytes = 0;
+        meshes.clear(); clearCapture(); bytes = 0; complete = false;
     }
 }

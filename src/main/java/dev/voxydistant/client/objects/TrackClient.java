@@ -1,5 +1,6 @@
 package dev.voxydistant.client.objects;
 
+import dev.voxydistant.DebugLog;
 import dev.voxydistant.compat.create.CreateTrackModels;
 import dev.voxydistant.config.DistantConfig;
 import dev.voxydistant.objects.ObjectProtocol;
@@ -114,18 +115,45 @@ final class TrackClient {
         for (var iterator = retired.iterator(); iterator.hasNext();) {
             var entry = iterator.next();
             if (!entry.future.isDone()) continue;
-            iterator.remove(); cpuReserved -= entry.cpuReserved; gpuReserved -= entry.gpuReserved;
-            try { result(entry.future); }
-            catch (IllegalStateException e) { LOG.warn("Retired track build failed", e); }
+            result(entry);
+            clearBuild(entry);
+            iterator.remove();
         }
     }
-    private static CreateTrackModels.Built result(Future<CreateTrackModels.Built> job) {
-        try { return job.get(); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException("Track build interrupted", e); }
-        catch (ExecutionException e) { throw new IllegalStateException("Track build failed", e.getCause()); }
+    private static CreateTrackModels.Built result(Entry entry) {
+        try { return entry.future.get(); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            DebugLog.warnObject(LOG, "Track build interrupted at {}", entry.origin, e);
+        } catch (ExecutionException | RuntimeException e) {
+            DebugLog.warnObject(LOG, "Track build failed at {}", entry.origin, e instanceof ExecutionException ? e.getCause() : e);
+        }
+        entry.failure = "build";
+        return null;
+    }
+    private static void finishBuild(Entry entry) {
+        var built = result(entry);
+        if (built == null) { clearBuild(entry); return; }
+        if (built.bytes() > entry.gpuReserved) {
+            DebugLog.warnObject(LOG, "Track at {} exceeds GPU reservation: {} > {}", entry.origin, built.bytes(), entry.gpuReserved);
+            entry.failure = "gpu-budget";
+            clearBuild(entry);
+            return;
+        }
+        entry.future = null; entry.built = built;
+        buildNanos = built.nanos(); entry.failure = built.failure(); entry.radius = built.radius();
+        entry.detailChunks = built.detailChunks(); entry.coarseBytes = built.coarseBytes();
+        entry.knownGpuBytes = built.bytes();
+        cpuReserved -= entry.cpuReserved - built.bytes(); entry.cpuReserved = built.bytes();
+        gpuReserved -= entry.gpuReserved - built.bytes(); entry.gpuReserved = built.bytes();
     }
     static void tick(boolean rendering) {
         drainRetired();
+        int pending = retired.size();
+        for (var entry : entries.values()) {
+            if (entry.future != null && entry.future.isDone()) finishBuild(entry);
+            if (entry.future != null) pending++;
+        }
         if (epoch == 0) return;
         boolean enabled = CREATE && rendering && DistantConfig.TRACKS.get();
         var next = new TrackPackets.Subscription(epoch, enabled, DistantConfig.TRACK_RADIUS.get(), DistantConfig.TRACK_LIMIT.get(), DistantConfig.TRACK_CHUNK_LIMIT.get());
@@ -137,22 +165,8 @@ final class TrackClient {
             var used = new HashSet<Object>(); for (var entry : entries.values()) used.addAll(entry.templateKeys);
             templates.keySet().retainAll(used); templatesDirty = false;
         }
-        int pending = retired.size();
         residencyChecked = 0;
-        for (var entry : entries.values()) {
-            if (PRESSURE_RESIDENCY) entry.waitingBytes = 0;
-            if (entry.future != null && entry.future.isDone()) {
-                entry.built = result(entry.future);
-                if (entry.built.bytes() > entry.gpuReserved) throw new IllegalStateException("Track mesh exceeds GPU reservation: " + entry.built.bytes() + " > " + entry.gpuReserved);
-                entry.future = null;
-                buildNanos = entry.built.nanos(); entry.failure = entry.built.failure(); entry.radius = entry.built.radius();
-                entry.detailChunks = entry.built.detailChunks(); entry.coarseBytes = entry.built.coarseBytes();
-                entry.knownGpuBytes = entry.built.bytes();
-                cpuReserved -= entry.cpuReserved - entry.built.bytes(); entry.cpuReserved = entry.built.bytes();
-                gpuReserved -= entry.gpuReserved - entry.built.bytes(); entry.gpuReserved = entry.built.bytes();
-            }
-            if (entry.future != null) pending++;
-        }
+        if (PRESSURE_RESIDENCY) for (var entry : entries.values()) entry.waitingBytes = 0;
         for (var entry : entries.values()) {
             if (pending >= 2) break;
             if (entry.ready || entry.built != null || entry.future != null || entry.failure != null || entry.sleeping && !entry.demanded) continue;
@@ -237,7 +251,12 @@ final class TrackClient {
                     templates.put(key, template);
                 }
                 if (!template.ready() && template.failure() == null) {
-                    template.step(); captureNanos = template.lastNanos(); captured = true; break capture;
+                    try { template.step(); }
+                    catch (RuntimeException e) {
+                        DebugLog.warnObject(LOG, "Track template failed for {}", key, e);
+                        template.fail();
+                    }
+                    captureNanos = template.lastNanos(); captured = true; break capture;
                 }
             }
         }
@@ -245,12 +264,21 @@ final class TrackClient {
             if (entry.built == null || entry.ready || entry.failure != null) continue;
             if (entry.uploaded == entry.built.chunks().size()) { entry.ready = true; entry.built = null; continue; }
             var data = entry.built.chunks().get(entry.uploaded); long start = System.nanoTime();
-            var buffer = MemoryUtil.memAllocFloat(data.length);
-            try { buffer.put(data).flip(); entry.meshes.add(new ObjectMesh(buffer)); }
-            finally { MemoryUtil.memFree(buffer); }
+            captured = true;
+            try {
+                for (float value : data) if (!Float.isFinite(value)) throw new IllegalArgumentException("Non-finite track mesh vertex");
+                var buffer = MemoryUtil.memAllocFloat(data.length);
+                try { buffer.put(data).flip(); entry.meshes.add(new ObjectMesh(buffer)); }
+                finally { MemoryUtil.memFree(buffer); }
+            } catch (RuntimeException e) {
+                DebugLog.warnObject(LOG, "Track mesh upload failed at {}", entry.origin, e);
+                entry.failure = "mesh-upload";
+                clearBuild(entry);
+                break;
+            }
             int bytes = data.length * Float.BYTES;
             entry.gpuBytes += bytes; entry.cpuReserved -= bytes; cpuReserved -= bytes;
-            entry.built.chunks().set(entry.uploaded++, null); uploads = bytes; uploadNanos = System.nanoTime() - start; captured = true;
+            entry.built.chunks().set(entry.uploaded++, null); uploads = bytes; uploadNanos = System.nanoTime() - start;
             if (entry.uploaded == entry.built.chunks().size()) { entry.ready = true; entry.built = null; }
             break;
         }
@@ -323,9 +351,15 @@ final class TrackClient {
         return nearest - fraction;
     }
     private static void release(Entry entry) {
-        for (var mesh : entry.meshes) mesh.free(); entry.meshes.clear();
         if (entry.future != null) retired.add(entry);
-        else { cpuReserved -= entry.cpuReserved; gpuReserved -= entry.gpuReserved; }
+        else clearBuild(entry);
+    }
+    private static void clearBuild(Entry entry) {
+        for (var mesh : entry.meshes) mesh.free(); entry.meshes.clear();
+        cpuReserved -= entry.cpuReserved; gpuReserved -= entry.gpuReserved;
+        entry.cpuReserved = entry.gpuReserved = 0;
+        entry.gpuBytes = 0;
+        entry.future = null; entry.built = null;
     }
     private static void clear() { for (var entry : entries.values()) release(entry); entries.clear(); chunks.clear(); templates.clear(); templatesDirty = false; residencyCursor = null; }
     static void close() { clear(); subscription = null; epoch = visible = vanilla = visibleSections = vanillaSections = 0; }
