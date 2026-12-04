@@ -1,6 +1,8 @@
 package dev.voxydistant.server;
 
 import dev.voxydistant.data.LodDatabase;
+import dev.voxydistant.network.Protocol;
+import dev.voxydistant.server.objects.StraightTrackSources;
 import io.netty.channel.embedded.EmbeddedChannel;
 import net.minecraft.world.level.Level;
 import org.junit.jupiter.api.Test;
@@ -17,6 +19,7 @@ import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.ChunkPos;
 import dev.voxydistant.objects.create.TrackData;
@@ -62,22 +65,192 @@ class RemoteServerRegressionTest {
             net.minecraft.SharedConstants.tryDetectVersion();
             server=allocate(DedicatedServer.class);
             field(MinecraftServer.class,"levels").set(server,Map.of());
+            field(net.minecraft.util.thread.BlockableEventLoop.class,"pendingRunnables").set(server,new ConcurrentLinkedQueue<>());
             service=new RemoteServer(server,pool);
             field(RemoteServer.class,"instance").set(null,service);
         }
         ServerLevel withLevel(FakeChunkMap map) throws Exception {
+            return withLevel(map,1);
+        }
+        ServerLevel withLevel(FakeChunkMap map,int sections) throws Exception {
             var level=allocate(ServerLevel.class);
             var source=allocate(ServerChunkCache.class);
             field(ServerChunkCache.class,"chunkMap").set(source,map);
             field(ServerLevel.class,"chunkSource").set(level,source);
             field(Level.class,"dimension").set(level,Level.OVERWORLD);
             var dimension=new net.minecraft.world.level.dimension.DimensionType(OptionalLong.empty(),true,false,false,true,1,true,false,
-                    0,16,16,null,null,0,null);
+                    0,16*sections,16*sections,null,null,0,null);
             field(Level.class,"dimensionTypeRegistration").set(level,net.minecraft.core.Holder.direct(dimension));
+            field(Level.class,"worldBorder").set(level,new net.minecraft.world.level.border.WorldBorder());
             field(MinecraftServer.class,"levels").set(server,Map.of(Level.OVERWORLD,level));
             return level;
         }
         public void close(){try{RemoteServer.stop(server,true);}finally{pool.shutdownNow();}}
+    }
+    @Test void transientDiskFailureRetriesButMissingTrackIsUnavailable(@TempDir Path path) throws Exception {
+        loadConfig(true);
+        StraightTrackSources.reset();
+        try(var f=new Fixture()){
+            var map=allocate(FakeChunkMap.class);f.withLevel(map);
+            field(RemoteServer.class,"database").set(f.service,new LodDatabase(path,8L<<20));
+            ((AtomicBoolean)field(RemoteServer.class,"pumpQueued").get(f.service)).set(true);
+            var process=RemoteServer.class.getDeclaredMethod("processTrackQuery");process.setAccessible(true);
+            var demand=StraightTrackSources.class.getDeclaredMethod("demand",UUID.class,List.class);demand.setAccessible(true);
+            var tick=StraightTrackSources.class.getDeclaredMethod("tick");tick.setAccessible(true);
+            var key=new TrackData.ChunkKey(Level.OVERWORLD.location(),2,3);
+            demand.invoke(null,UUID.randomUUID(),List.of(key));
+            map.saved=CompletableFuture.failedFuture(new IllegalStateException("transient disk error"));
+            tick.invoke(null);process.invoke(f.service);
+            assertEquals(1,map.reads);
+            assertEquals(0,StraightTrackSources.diagnostics().get("unavailable"));
+            assertEquals(0L,RemoteServer.trackDiagnostics().get("readBytes"));
+
+            map.saved=CompletableFuture.completedFuture(Optional.empty());
+            tick.invoke(null);process.invoke(f.service);
+            pendingCompletion(f.service).remove().run();
+            assertEquals(2,map.reads);
+            assertEquals(1,StraightTrackSources.diagnostics().get("unavailable"));
+            assertEquals(0L,RemoteServer.trackDiagnostics().get("readBytes"));
+        }finally{StraightTrackSources.reset();loadConfig(false);}
+    }
+
+    @Test void snapshotMemoryUsesTallestDimensionAndRoundsUpWholeMiB() throws Exception {
+        try(var f=new Fixture()){
+            var validate=RemoteServer.class.getDeclaredMethod("validateSendMemory",MinecraftServer.class,int.class,int.class,int.class);validate.setAccessible(true);
+            var standard=f.withLevel(null,32);
+            validate.invoke(null,f.server,8,8,4);
+            var taller=f.withLevel(null,33);
+            field(Level.class,"dimension").set(taller,Level.END);
+            field(MinecraftServer.class,"levels").set(f.server,Map.of(Level.OVERWORLD,standard,Level.END,taller));
+            var failure=assertThrows(java.lang.reflect.InvocationTargetException.class,()->validate.invoke(null,f.server,8,8,4));
+            var invalid=assertInstanceOf(IllegalArgumentException.class,failure.getCause());
+            assertTrue(invalid.getMessage().contains("minecraft:the_end"));
+            assertTrue(invalid.getMessage().contains("5 MiB"));
+            validate.invoke(null,f.server,8,8,5);
+        }
+    }
+
+    @Test void failedDatabaseOpenAndSyncReleaseHandlesBeforeRecovery(@TempDir Path path) throws Exception {
+        try(var storage=net.minecraft.world.level.storage.LevelStorageSource.createDefault(path).createAccess("world");
+            var f=new Fixture()){
+            field(MinecraftServer.class,"storageSource").set(f.server,storage);
+            var dbPath=path.resolve("world/data/voxy-distant");
+            var dbField=field(RemoteServer.class,"database");
+            var reopen=RemoteServer.class.getDeclaredMethod("reopenDatabase",int.class);reopen.setAccessible(true);
+            java.nio.file.Files.createDirectories(dbPath.getParent());
+            java.nio.file.Files.createFile(dbPath);
+            assertThrows(java.lang.reflect.InvocationTargetException.class,()->reopen.invoke(f.service,8));
+            assertNull(dbField.get(f.service));
+            java.nio.file.Files.delete(dbPath);
+
+            var candidate=new LodDatabase(dbPath,8L<<20);
+            var id=candidate.worldId();
+            var nativeField=field(LodDatabase.class,"db");
+            var nativeHandle=(org.rocksdb.RocksDB)nativeField.get(candidate);
+            nativeField.set(candidate,new org.rocksdb.RocksDB(nativeHandle.getNativeHandle()){
+                @Override public void flushWal(boolean sync) throws org.rocksdb.RocksDBException {
+                    throw new org.rocksdb.RocksDBException("test WAL failure");
+                }
+                @Override public void close(){nativeHandle.close();}
+            });
+            var initialize=RemoteServer.class.getDeclaredMethod("initializeDatabase",LodDatabase.class,long.class);initialize.setAccessible(true);
+            var failure=assertThrows(java.lang.reflect.InvocationTargetException.class,()->initialize.invoke(f.service,candidate,0L)).getCause();
+            assertEquals("LOD WAL flush failed",failure.getMessage());
+            assertEquals("LOD WAL flush failed",failure.getSuppressed()[0].getMessage());
+            assertNull(dbField.get(f.service));
+
+            reopen.invoke(f.service,8);
+            assertEquals(id,((LodDatabase)dbField.get(f.service)).worldId());
+            long reserved=field(RemoteServer.class,"versionLimit").getLong(f.service);
+            reopen.invoke(f.service,8);
+            assertTrue(field(RemoteServer.class,"versionLimit").getLong(f.service)>reserved);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test void singleCacheSlotAlternatesAcceptedReadsAndFallsBackWhenPreferredIsBlocked(@TempDir Path path) throws Exception {
+        loadConfig(true);
+        try(var f=new Fixture()){
+            var level=f.withLevel(null);
+            field(RemoteServer.class,"database").set(f.service,new LodDatabase(path,8L<<20));
+            ((AtomicBoolean)field(RemoteServer.class,"pumpQueued").get(f.service)).set(true);
+            field(RemoteServer.class,"cacheTokens").setDouble(f.service,10);
+            field(RemoteServer.class,"generationActive").setInt(f.service,1);
+            var player=allocate(ServerPlayer.class);
+            var entity=net.minecraft.world.entity.Entity.class;
+            var id=UUID.randomUUID();
+            field(entity,"level").set(player,level);
+            field(entity,"chunkPosition").set(player,new ChunkPos(0,0));
+            field(entity,"uuid").set(player,id);
+            var sessionType=Class.forName(RemoteServer.class.getName()+"$Session");
+            var constructor=sessionType.getDeclaredConstructor(ServerPlayer.class,int.class);constructor.setAccessible(true);
+            var session=constructor.newInstance(player,0);
+            field(sessionType,"radius").setInt(session,64);
+            field(sessionType,"capacity").setInt(session,1<<20);
+            ((Map<UUID,Object>)field(RemoteServer.class,"players").get(f.service)).put(id,session);
+            var pending=(PendingRequests)field(sessionType,"pending").get(session);
+            var reading=field(sessionType,"directoryReading");
+            var reserved=field(sessionType,"reserved");
+            var cacheActive=field(RemoteServer.class,"cacheActive");
+            var cacheTokens=field(RemoteServer.class,"cacheTokens");
+            var schedule=RemoteServer.class.getDeclaredMethod("schedule",DistantConfig.Limits.class);schedule.setAccessible(true);
+            var limits=new DistantConfig.Limits(1,1,20,1,1);
+
+            pending.put(ChunkPos.asLong(1,0),new Protocol.Want(1,0,0,0,1));
+            RemoteServer.regionQuery(player,new Protocol.RegionQuery(0,1,0,0));
+            schedule.invoke(f.service,limits);
+            assertFalse(reading.getBoolean(session));
+            assertTrue(pending.isEmpty());
+            pendingCompletion(f.service).remove().run();
+            pendingCompletion(f.service).remove().run();
+
+            pending.put(ChunkPos.asLong(2,0),new Protocol.Want(2,0,0,0,2));
+            var entered=new CountDownLatch(1);var blocker=new CountDownLatch(1);
+            Future<?> queued=null;
+            try{
+                f.pool.submit(()->{entered.countDown();blocker.await();return null;});
+                assertTrue(entered.await(5,TimeUnit.SECONDS));
+                queued=f.pool.submit(()->{});
+                reserved.setLong(session,1<<20);
+                double tokens=cacheTokens.getDouble(f.service);
+                schedule.invoke(f.service,limits);
+                assertFalse(reading.getBoolean(session));
+                assertEquals(0,cacheActive.getInt(f.service));
+                assertEquals(tokens,cacheTokens.getDouble(f.service));
+            }finally{blocker.countDown();}
+            queued.get(5,TimeUnit.SECONDS);
+            reserved.setLong(session,0);
+            schedule.invoke(f.service,limits);
+            assertTrue(reading.getBoolean(session),"rejection did not spend the directory turn");
+            assertFalse(pending.isEmpty());
+            pendingCompletion(f.service).remove().run();
+
+            RemoteServer.regionQuery(player,new Protocol.RegionQuery(0,2,0,0));
+            reserved.setLong(session,1<<20);
+            schedule.invoke(f.service,limits);
+            assertTrue(reading.getBoolean(session),"foreground credit block allows a directory read");
+            assertFalse(pending.isEmpty());
+            pendingCompletion(f.service).remove().run();
+
+            RemoteServer.regionQuery(player,new Protocol.RegionQuery(0,3,0,0));
+            reserved.setLong(session,0);
+            schedule.invoke(f.service,limits);
+            assertFalse(reading.getBoolean(session),"the next accepted turn still belongs to foreground");
+            assertTrue(pending.isEmpty());
+            pendingCompletion(f.service).remove().run();
+            pendingCompletion(f.service).remove().run();
+
+            schedule.invoke(f.service,limits);
+            assertTrue(reading.getBoolean(session));
+            pendingCompletion(f.service).remove().run();
+
+            pending.put(ChunkPos.asLong(1,0),new Protocol.Want(1,0,0,0,3));
+            RemoteServer.regionQuery(player,new Protocol.RegionQuery(0,4,0,0));
+            schedule.invoke(f.service,limits);
+            assertTrue(pending.isEmpty(),"request was attached to the existing foreground work");
+            assertTrue(reading.getBoolean(session),"attaching existing work did not consume the slot");
+            pendingCompletion(f.service).remove().run();
+        }finally{loadConfig(false);}
     }
     private static final class FakeChunkMap extends ChunkMap implements RemoteServer.ChunkSaveAccess {
         boolean owns;
@@ -160,9 +333,11 @@ class RemoteServerRegressionTest {
                     (java.util.function.Consumer<Throwable>)failed::add,(Runnable)()->fail("first submission should fit")));
             pendingCompletion(f.service);
             assertTrue(failed.isEmpty());assertEquals(1,completions.size());
-            var latch=new CountDownLatch(1);
-            f.pool.submit(()->{latch.await();return null;});f.pool.submit(()->{});
+            var entered=new CountDownLatch(1);var latch=new CountDownLatch(1);
             try{
+                f.pool.submit(()->{entered.countDown();latch.await();return null;});
+                assertTrue(entered.await(5,TimeUnit.SECONDS));
+                f.pool.submit(()->{});
                 assertEquals(false,submit.invoke(f.service,(Runnable)()->fail("full queue should reject"),
                         (java.util.function.Consumer<Throwable>)failed::add,(Runnable)()->rejected.set(true)));
                 assertTrue(rejected.get());
@@ -216,9 +391,11 @@ class RemoteServerRegressionTest {
 
     @Test void fullQueueRollsBackDirtyAndMissingChecks() throws Exception {
         try(var f=new Fixture()){
-            var blocker=new CountDownLatch(1);
-            f.pool.submit(()->{blocker.await();return null;});f.pool.submit(()->{});
+            var entered=new CountDownLatch(1);var blocker=new CountDownLatch(1);
             try {
+                f.pool.submit(()->{entered.countDown();blocker.await();return null;});
+                assertTrue(entered.await(5,TimeUnit.SECONDS));
+                f.pool.submit(()->{});
                 loadConfig(true);
                 var dirty=field(RemoteServer.class,"dirty");var checks=field(RemoteServer.class,"missingChecks");
                 var key=new RemoteServer.Key(Level.OVERWORLD,2,3);

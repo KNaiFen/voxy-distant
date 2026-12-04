@@ -1,10 +1,51 @@
 package dev.voxydistant.client;
 
 import dev.voxydistant.movement.*;
+import dev.voxydistant.network.Protocol;
+import io.netty.buffer.Unpooled;
+import net.minecraft.network.FriendlyByteBuf;
 import org.junit.jupiter.api.Test;
+import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MovementPredictionTest {
+    @Test void extrapolatedCentersReachBothWireEndpointsWithoutMovingTheActualChunk(){
+        for(int sign:new int[]{-1,1}){
+            var tracker=new MovementPrediction();var world=new Object();var config=new MovementPrediction.Settings(true,2.15,22,.5);
+            double x=0,z=0;
+            for(int i=0;i<=15;i++){
+                x=sign*(29_999_980+i*1.1);z=-x;
+                tracker.sample(world,x,z,false,config);
+            }
+            var shape=tracker.snapshot().shape(32,32);
+            assertEquals(sign*1_875_000.0,shape.centerX());
+            assertEquals(-sign*1_875_000.0,shape.centerZ());
+            assertEquals((int)Math.floor(x/16),shape.playerX());
+            assertEquals((int)Math.floor(z/16),shape.playerZ());
+            assertEquals(sign/Math.sqrt(2),shape.directionX(),1e-9);
+            assertEquals(-sign/Math.sqrt(2),shape.directionZ(),1e-9);
+            assertEquals(1,shape.amount(),1e-9);
+            var packet=new Protocol.Requests(1,32,10,8,12,List.of(new Protocol.Want(shape.playerX(),shape.playerZ(),0,0)),List.of(),shape);
+            var wire=new FriendlyByteBuf(Unpooled.buffer());
+            try {
+                packet.write(wire);
+                var received=Protocol.Requests.read(wire);
+                assertEquals(packet.wants(),received.wants());
+                assertEquals(new RequestShape(0,0,shape.centerX(),shape.centerZ(),shape.directionX(),shape.directionZ(),shape.amount(),32,32),received.shape());
+                assertFalse(wire.isReadable());
+            } finally {wire.release();}
+        }
+    }
+    @Test void nonFiniteProjectionStillPublishesFiniteCenters(){
+        var tracker=new MovementPrediction();var world=new Object();
+        var config=new MovementPrediction.Settings(true,2.15,22,Double.POSITIVE_INFINITY);
+        tracker.sample(world,64,-32,false,config);
+        assertEquals(4,tracker.snapshot().centerX());
+        assertEquals(-2,tracker.snapshot().centerZ());
+        tracker.sample(world,65,-33,false,config);
+        assertEquals(1_875_000.0,tracker.snapshot().centerX());
+        assertEquals(-1_875_000.0,tracker.snapshot().centerZ());
+    }
     @Test void activationStopAndActualVelocity(){
         var tracker=new MovementPrediction();var world=new Object();var config=new MovementPrediction.Settings(true,2.15,22,.5);
         tracker.sample(world,0,0,false,config);

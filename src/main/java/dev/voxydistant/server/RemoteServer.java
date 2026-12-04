@@ -104,6 +104,7 @@ public final class RemoteServer {
     private String configRestoreError;
     private long memory, cacheReadMemory, batchMemory, sentBytes, completed, hits, misses, transferSequence, last = System.nanoTime();
     private int cacheActive, generationActive;
+    private boolean preferDirectory;
     private double cacheTokens;
     private double backgroundTokens;
     private int backgroundActive, backgroundScanTick;
@@ -352,25 +353,32 @@ public final class RemoteServer {
         submit(() -> {
             try {
                 var digestFactory=java.security.MessageDigest.getInstance("SHA-256");
-                var db=new LodDatabase(path,DistantConfig.SERVER_CACHE_MIB.get()*1048576L);
-                boolean ready=false;
-                try {
-                    UUID saveId=db.worldId();
-                    String configured=uuid.isEmpty()?saveId.toString():uuid;
-                    byte[] digest=digestFactory.digest((configured+":"+saveId).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    String suffix=Base64.getUrlEncoder().withoutPadding().encodeToString(digest).substring(19,24);
-                    initializeVersions(db,System.currentTimeMillis()<<16);
-                    database=db;ready=true;
-                    complete(() -> {
-                        world=configured+"-"+suffix;
-                        try{if(uuid.isEmpty()){DistantConfig.SERVER_UUID.set(configured);DistantConfig.SPEC.save();}}
-                        finally{for(Session s:players.values())hello(s.player);}
-                    });
-                } finally { if(!ready)db.close(); }
+                UUID saveId=initializeDatabase(new LodDatabase(path,DistantConfig.SERVER_CACHE_MIB.get()*1048576L),System.currentTimeMillis()<<16);
+                String configured=uuid.isEmpty()?saveId.toString():uuid;
+                byte[] digest=digestFactory.digest((configured+":"+saveId).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                String suffix=Base64.getUrlEncoder().withoutPadding().encodeToString(digest).substring(19,24);
+                complete(() -> {
+                    world=configured+"-"+suffix;
+                    try{if(uuid.isEmpty()){DistantConfig.SERVER_UUID.set(configured);DistantConfig.SPEC.save();}}
+                    finally{for(Session s:players.values())hello(s.player);}
+                });
             }
             catch (java.security.NoSuchAlgorithmException e) { complete(()->fail(e)); }
             catch(RuntimeException | LinkageError e) { complete(() -> fail(e)); }
         },()->{workers.shutdown();throw new RejectedExecutionException("LOD initialization rejected");});
+    }
+    private UUID initializeDatabase(LodDatabase candidate,long floor){
+        try {
+            candidate.sync();
+            UUID saveId=candidate.worldId();
+            initializeVersions(candidate,floor);
+            database=candidate;
+            return saveId;
+        } catch(RuntimeException | LinkageError failure) {
+            try { candidate.close(); }
+            catch(RuntimeException | LinkageError cleanup) { if(failure!=cleanup)failure.addSuppressed(cleanup); }
+            throw failure;
+        }
     }
     private void initializeVersions(LodDatabase db,long floor){
         var range=db.reserveVersions(floor,VERSION_RANGE);
@@ -392,7 +400,7 @@ public final class RemoteServer {
     private boolean canAssignVersion(){return world!=null&&!reopening&&sequence.get()<versionLimit;}
     public static void start(MinecraftServer server) {
         DistantConfig.validate();
-        validateSendMemory(server,DistantConfig.PLAYER_SEND_MIB.get(),DistantConfig.TOTAL_SEND_MIB.get());
+        validateSendMemory(server,DistantConfig.PLAYER_SEND_MIB.get(),DistantConfig.TOTAL_SEND_MIB.get(),DistantConfig.SERVER_MEMORY.get());
         int threads=DistantConfig.serverLimits().threads();
         var pool=new ThreadPoolExecutor(threads,threads,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(4096),r -> {
             var t=new Thread(r,"Voxy Distant server"); t.setDaemon(true); t.setPriority(Thread.MIN_PRIORITY); return t;
@@ -401,12 +409,18 @@ public final class RemoteServer {
         service.initialize();
         instance=service;
     }
-    private static void validateSendMemory(MinecraftServer server,int playerMiB,int totalMiB) {
+    private static void validateSendMemory(MinecraftServer server,int playerMiB,int totalMiB,int snapshotMiB) {
+        ServerLevel tallest=null;
         for(ServerLevel level:server.getAllLevels()) {
-            long required=(level.getSectionsCount()*ChunkSnapshot.RESERVED_BYTES+1048575)/1048576;
-            if(playerMiB<required||totalMiB<required)
-                throw new IllegalArgumentException("维度 "+level.dimension().location()+" 的缓存读取至少需要每人和全服发送内存各 "+required+" MiB");
+            if(tallest==null||level.getSectionsCount()>tallest.getSectionsCount())tallest=level;
         }
+        if(tallest==null)return;
+        long required=(tallest.getSectionsCount()*ChunkSnapshot.RESERVED_BYTES+1048575)/1048576;
+        var dimension=tallest.dimension().location();
+        if(snapshotMiB<required)
+            throw new IllegalArgumentException("维度 "+dimension+" 的区块快照至少需要 "+required+" MiB 服务端工作内存");
+        if(playerMiB<required||totalMiB<required)
+            throw new IllegalArgumentException("维度 "+dimension+" 的缓存读取至少需要每人和全服发送内存各 "+required+" MiB");
     }
     public static void serverTick() { if (instance!=null) instance.tick(); }
     public static void playerJoined(ServerPlayer player) { if (instance!=null) instance.addPlayer(player); }
@@ -1139,8 +1153,20 @@ public final class RemoteServer {
         if(exclusiveImport()||importStorageFailed)return;
         if(configChange!=null || database==null || !DistantConfig.SERVER_ENABLED.get())return;
         if(workers.getQueue().size()>DistantConfig.SERVER_QUEUE.get())return;
-        scheduleDirectories(limits);
-        var sessions=new ArrayList<>(players.values()); if(sessions.isEmpty())return;
+        if(limits.concurrency()==1){
+            if(preferDirectory){
+                if(scheduleDirectories(limits))preferDirectory=false;
+                else scheduleColumns(limits);
+            }else if(scheduleColumns(limits))preferDirectory=true;
+            else scheduleDirectories(limits);
+        }else{
+            scheduleDirectories(limits);
+            scheduleColumns(limits);
+        }
+    }
+    private boolean scheduleColumns(DistantConfig.Limits limits) {
+        var sessions=new ArrayList<>(players.values()); if(sessions.isEmpty())return false;
+        boolean accepted=false;
         int attempts=0,idle=0;
         while(attempts++<sessions.size()*limits.concurrency() && cacheTokens>=1 && cacheActive<limits.concurrency() && work.size()<DistantConfig.SERVER_QUEUE.get()) {
             if(idle++>=sessions.size())break;
@@ -1195,8 +1221,10 @@ public final class RemoteServer {
                         readCachedColumn(w,limits,cacheMask,meta);
                     });
                 }catch(RuntimeException | LinkageError e){complete(()->{failedWork(w,e);});}
-            },()->finish(w,1)))break;
+            },()->{cacheTokens++;finish(w,1);}))break;
+            accepted=true;
         }
+        return accepted;
     }
     public static void regionQuery(ServerPlayer player,Protocol.RegionQuery query){
         var self=instance;if(self==null||self.stopping)return;var s=self.players.get(player.getUUID());
@@ -1215,9 +1243,9 @@ public final class RemoteServer {
             for(var it=s.directoryReplies.iterator();it.hasNext();){directory=it.next();if(directory.query.id()==id){it.remove();self.unindexDirectory(directory);s.bytes-=16384;}}
         }
     }
-    private void scheduleDirectories(DistantConfig.Limits limits){
+    private boolean scheduleDirectories(DistantConfig.Limits limits){
         var sessions=new ArrayList<>(players.values());
-        if(cacheActive>=Math.max(1,limits.concurrency()/2))return;
+        if(cacheActive>=Math.max(1,limits.concurrency()/2))return false;
         for(int n=0;n<sessions.size();n++){
             var s=sessions.get(Math.floorMod(directoryCursor++,sessions.size()));
             if(s.directoryReading||s.directories.isEmpty()||cacheTokens<1||cacheActive>=limits.concurrency()
@@ -1230,7 +1258,7 @@ public final class RemoteServer {
             Runnable releaseRead=()->{
                 cacheActive--;s.cacheActive--;cacheReadMemory-=65536;s.cacheReadBytes-=65536;s.directoryReading=false;
             };
-            submit(()->{
+            return submit(()->{
                 try{
                     long preparation=DebugLog.start();
                     boolean ready=db.prepareRegion(dimension.location().toString(),query.x(),query.z());
@@ -1260,9 +1288,9 @@ public final class RemoteServer {
                     if(s.directories.remove(query.id(),directory))unindexDirectory(directory);
                     fail(e);
                 });}
-            },releaseRead);
-            break;
+            },()->{cacheTokens++;releaseRead.run();});
         }
+        return false;
     }
     private void readCachedColumn(Work w,DistantConfig.Limits limits,int cacheMask,LodDatabase.Metadata meta){
         Key key=w.key;
@@ -2021,7 +2049,7 @@ public final class RemoteServer {
         if(configChange!=null){done.accept("另一项配置正在应用，请稍后重新读取");return;}
         try{
             next.validate();
-            validateSendMemory(server,(int)next.number(DistantConfig.PLAYER_SEND_MIB),(int)next.number(DistantConfig.TOTAL_SEND_MIB));
+            validateSendMemory(server,(int)next.number(DistantConfig.PLAYER_SEND_MIB),(int)next.number(DistantConfig.TOTAL_SEND_MIB),(int)next.number(DistantConfig.SERVER_MEMORY));
         }catch(IllegalArgumentException ex){done.accept(ex.getMessage());return;}
         var before=ServerSettings.current();
         configChange=new ConfigChange(before,next,allowed,done);
@@ -2042,11 +2070,11 @@ public final class RemoteServer {
             try{reopenDatabase((int)change.after.number(DistantConfig.SERVER_CACHE_MIB));}
             catch(RuntimeException | LinkageError ex){error="缓存重开失败："+ex;
                 try{reopenDatabase((int)change.before.number(DistantConfig.SERVER_CACHE_MIB));}
-                catch(RuntimeException | LinkageError restore){error+="；恢复失败，远景服务已停止："+restore;}
+                catch(RuntimeException | LinkageError restore){ex.addSuppressed(restore);error+="；恢复失败，远景服务已停止："+restore;}
+                LOG.error("Reopening LOD storage failed",ex);
             }
             String result=error;complete(()->{
-                try{finishConfigChange(result);}
-                finally{if(result!=null)LOG.error("{}",result);}
+                finishConfigChange(result);
             });
         },()->{});
     }
@@ -2056,12 +2084,8 @@ public final class RemoteServer {
             catch(RuntimeException | LinkageError ex){if(!importStorageFailed)throw ex;LOG.error("Closing failed LOD storage before recovery",ex);}
             finally{database=null;}
         }
-        var db=new LodDatabase(server.getWorldPath(LevelResource.ROOT).resolve("data/voxy-distant"),mib*1048576L);
-        boolean ready=false;
-        try{
-            initializeVersions(db,Math.max(sequence.get(),versionLimit));
-            database=db;ready=true;
-        }finally{if(!ready)db.close();}
+        initializeDatabase(new LodDatabase(server.getWorldPath(LevelResource.ROOT).resolve("data/voxy-distant"),mib*1048576L),
+                Math.max(sequence.get(),versionLimit));
     }
     private void finishConfigChange(String error) {
         var change=configChange;

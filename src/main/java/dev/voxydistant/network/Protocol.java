@@ -35,6 +35,28 @@ public final class Protocol {
     public record Requests(int epoch, int radius, int view, int bandwidth, int capacity, List<Want> wants,List<Cancel> cancels,RequestShape shape) {
         public Requests(int epoch,int radius,int view,int bandwidth,int capacity,List<Want> wants,List<Cancel> cancels){this(epoch,radius,view,bandwidth,capacity,wants,cancels,null);}
         public Requests(int epoch,int radius,int view,int bandwidth,int capacity,List<Want> wants){this(epoch,radius,view,bandwidth,capacity,wants,List.of());}
+        public void write(FriendlyByteBuf b) {
+            b.writeInt(epoch); b.writeVarInt(radius); b.writeVarInt(view); b.writeVarInt(bandwidth); b.writeVarInt(capacity);
+            b.writeVarInt(wants.size()); for (var w : wants) { b.writeInt(w.x); b.writeInt(w.z); b.writeLong(w.version); b.writeByte(w.level); b.writeLong(w.requestId);b.writeByte(w.desired); }
+            b.writeVarInt(cancels.size()); for(var cancel:cancels){b.writeInt(cancel.x);b.writeInt(cancel.z);b.writeLong(cancel.requestId);}
+            b.writeBoolean(shape!=null);if(shape!=null){b.writeDouble(shape.centerX());b.writeDouble(shape.centerZ());b.writeDouble(shape.directionX());b.writeDouble(shape.directionZ());b.writeDouble(shape.amount());}
+        }
+        public static Requests read(FriendlyByteBuf b) {
+            int epoch = b.readInt(), radius = b.readVarInt(), view = b.readVarInt(), bandwidth = b.readVarInt(), capacity = b.readVarInt();
+            int count = ColumnCodec.bounded(b.readVarInt(), 0, 64); var wants = new ArrayList<Want>(count);
+            for (int i = 0; i < count; i++) wants.add(new Want(b.readInt(), b.readInt(), b.readLong(), b.readUnsignedByte(),b.readLong(),ColumnCodec.bounded(b.readUnsignedByte(),0,4)));
+            int cancelled=ColumnCodec.bounded(b.readVarInt(),0,16);var cancels=new ArrayList<Cancel>(cancelled);
+            for(int i=0;i<cancelled;i++)cancels.add(new Cancel(b.readInt(),b.readInt(),b.readLong()));
+            RequestShape shape=null;
+            if(b.readBoolean()){
+                double x=b.readDouble(),z=b.readDouble(),dx=b.readDouble(),dz=b.readDouble(),amount=b.readDouble();
+                if(!Double.isFinite(x)||!Double.isFinite(z)||Math.abs(x)>RequestShape.MAX_CENTER||Math.abs(z)>RequestShape.MAX_CENTER
+                        ||!Double.isFinite(dx)||!Double.isFinite(dz)||Math.abs(dx*dx+dz*dz-1)>1e-6||!Double.isFinite(amount)||amount<0||amount>1)
+                    throw new IllegalArgumentException("Invalid request shape");
+                shape=new RequestShape(0,0,x,z,dx,dz,amount,radius,radius);
+            }
+            return new Requests(epoch, radius, view, bandwidth, capacity, List.copyOf(wants),List.copyOf(cancels),shape);
+        }
     }
     public record Fragment(int epoch, long transfer, int x, int z, long version, int level, long requestId, boolean compressed,
                            int rawLength, int totalLength, int offset, byte[] bytes,int payloadOffset,int payloadLength) {
@@ -81,20 +103,8 @@ public final class Protocol {
             int count = ColumnCodec.bounded(b.readVarInt(), 1, 32); var bands = new ArrayList<String>();
             for (int i = 0; i < count; i++) bands.add(b.readUtf(32)); return new Hello(id,dimension, radius, min, max, bands);
         }, (m,c) -> c.enqueueWork(() -> RemoteClient.hello(m)), true);
-        TRANSPORT.register(1, Requests.class, (m,b) -> {
-            b.writeInt(m.epoch); b.writeVarInt(m.radius); b.writeVarInt(m.view); b.writeVarInt(m.bandwidth); b.writeVarInt(m.capacity);
-            b.writeVarInt(m.wants.size()); for (var w : m.wants) { b.writeInt(w.x); b.writeInt(w.z); b.writeLong(w.version); b.writeByte(w.level); b.writeLong(w.requestId);b.writeByte(w.desired); }
-            b.writeVarInt(m.cancels.size()); for(var cancel:m.cancels){b.writeInt(cancel.x);b.writeInt(cancel.z);b.writeLong(cancel.requestId);}
-            b.writeBoolean(m.shape!=null);if(m.shape!=null){b.writeDouble(m.shape.centerX());b.writeDouble(m.shape.centerZ());b.writeDouble(m.shape.directionX());b.writeDouble(m.shape.directionZ());b.writeDouble(m.shape.amount());}
-        }, b -> {
-            int epoch = b.readInt(), radius = b.readVarInt(), view = b.readVarInt(), bandwidth = b.readVarInt(), capacity = b.readVarInt();
-            int count = ColumnCodec.bounded(b.readVarInt(), 0, 64); var wants = new ArrayList<Want>(count);
-            for (int i = 0; i < count; i++) wants.add(new Want(b.readInt(), b.readInt(), b.readLong(), b.readUnsignedByte(),b.readLong(),ColumnCodec.bounded(b.readUnsignedByte(),0,4)));
-            int cancelled=ColumnCodec.bounded(b.readVarInt(),0,16);var cancels=new ArrayList<Cancel>(cancelled);
-            for(int i=0;i<cancelled;i++)cancels.add(new Cancel(b.readInt(),b.readInt(),b.readLong()));
-            RequestShape shape=null;if(b.readBoolean()){double x=b.readDouble(),z=b.readDouble(),dx=b.readDouble(),dz=b.readDouble(),amount=b.readDouble();if(!Double.isFinite(x)||!Double.isFinite(z)||Math.abs(x)>1875000||Math.abs(z)>1875000||!Double.isFinite(dx)||!Double.isFinite(dz)||Math.abs(dx*dx+dz*dz-1)>1e-6||!Double.isFinite(amount)||amount<0||amount>1)throw new IllegalArgumentException("Invalid request shape");shape=new RequestShape(0,0,x,z,dx,dz,amount,radius,radius);}
-            return new Requests(epoch, radius, view, bandwidth, capacity, List.copyOf(wants),List.copyOf(cancels),shape);
-        }, (m,c) -> { long queued=DebugLog.start();c.enqueueWork(() -> {DebugLog.end(DebugLog.Metric.SERVER_REQUEST_CONTROL,queued);RemoteServer.requests(c.sender(),m);}); }, false);
+        TRANSPORT.register(1, Requests.class, Requests::write, Requests::read,
+                (m,c) -> { long queued=DebugLog.start();c.enqueueWork(() -> {DebugLog.end(DebugLog.Metric.SERVER_REQUEST_CONTROL,queued);RemoteServer.requests(c.sender(),m);}); }, false);
         TRANSPORT.register(2, Fragment.class, Protocol::writeFragment, b -> new Fragment(b.readInt(),b.readLong(),b.readInt(),b.readInt(),b.readLong(),b.readUnsignedByte(),b.readLong(),b.readBoolean(),
                 b.readInt(),b.readInt(),b.readInt(),b.readByteArray(FRAGMENT_BYTES)), (m,c) -> {
             // Queue only; decoding and applying happen in the bounded client worker.

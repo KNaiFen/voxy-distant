@@ -41,13 +41,16 @@ public final class MovementPrediction {
         moving=speed>nextSettings.start?moving+elapsed:0;
         for(int i=0;i<Math.min(elapsed,history.length);i++)history[slot++%6]=moving>=6?Math.min(1,(speed-nextSettings.start)/(nextSettings.maximum-nextSettings.start)):0;
         double amount=0;for(double value:history)amount+=value/6;
-        double centerX=nextSettings.enabled?x/16+dx*perSecond*nextSettings.seconds/16:cx;
-        double centerZ=nextSettings.enabled?z/16+dz*perSecond*nextSettings.seconds/16:cz;
+        double centerX=boundedCenter(nextSettings.enabled?x/16+dx*perSecond*nextSettings.seconds/16:cx,cx);
+        double centerZ=boundedCenter(nextSettings.enabled?z/16+dz*perSecond*nextSettings.seconds/16:cz,cz);
         if(reset||changed||ticks/5!=previousTick/5){
             if(reset||changed)revision++;
             if(published==null||published.x!=cx||published.z!=cz||published.centerX!=centerX||published.centerZ!=centerZ||published.directionX!=directionX||published.directionZ!=directionZ||published.amount!=amount)revision++;
             published=new Snapshot(cx,cz,centerX,centerZ,directionX,directionZ,amount,speed,revision,reset||changed,nextWorld);
         }
         snapshot=new Snapshot(cx,cz,centerX,centerZ,directionX,directionZ,amount,speed,revision,reset||changed,nextWorld);
+    }
+    private static double boundedCenter(double center,int actual){
+        return Math.clamp(Double.isNaN(center)?actual:center,-RequestShape.MAX_CENTER,RequestShape.MAX_CENTER);
     }
 }

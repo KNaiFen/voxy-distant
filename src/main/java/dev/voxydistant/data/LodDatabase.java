@@ -20,7 +20,7 @@ public final class LodDatabase implements AutoCloseable {
     private final Options options;
     private final RocksDB db;
     private final Cache cache;
-    private final WriteOptions writes = new WriteOptions();
+    private final WriteOptions writes;
     private final Path path;
     private final long[] calls=new long[4], nanos=new long[4], maximum=new long[4], bytes=new long[4], errors=new long[4];
     private long reportAt, missing;
@@ -47,32 +47,42 @@ public final class LodDatabase implements AutoCloseable {
     public LodDatabase(Path path, long cacheBytes) {
         this.path=path;
         long started=DebugLog.start();
-        RocksDB.loadLibrary();
-        cache = new LRUCache(cacheBytes);
-        options = new Options().setCreateIfMissing(true).setCompressionType(CompressionType.LZ4_COMPRESSION)
-                .setTableFormatConfig(new BlockBasedTableConfig().setBlockCache(cache))
-                .setMaxOpenFiles(64).setWriteBufferSize(Math.min(cacheBytes / 2, 16L << 20))
-                .setMaxWriteBufferNumber(2).setMaxBackgroundJobs(2);
+        Cache openedCache=null;
+        Options openedOptions=null;
+        WriteOptions openedWrites=null;
         RocksDB opened=null;
-        boolean ready=false;
         try {
-            java.nio.file.Files.createDirectories(path);
-            db = opened = RocksDB.open(options, path.toString());
-            byte[] high=db.get(VERSION_HIGH);
-            versionHigh=high==null?migrateVersionHigh():ByteBuffer.wrap(high).getLong();
-            byte[] count=db.get(COUNT),progress=db.get(COUNT_PROGRESS);
-            byte[] index=db.get(INDEX_PROGRESS);indexComplete=index!=null&&index[0]!=0;
-            if(count!=null)cachedColumns=ByteBuffer.wrap(count).getLong();
-            else if(progress!=null){var b=ByteBuffer.wrap(progress);counted=b.getLong();countedThrough=new byte[b.remaining()];b.get(countedThrough);}
-            else try(var iterator=db.newIterator()){
-                iterator.seek(new byte[]{1});
-                if(!iterator.isValid()||iterator.key()[0]!=1){cachedColumns=0;db.put(writes,COUNT,ByteBuffer.allocate(8).putLong(0).array());}
-                iterator.status();
-            }
+            cache = openedCache = new LRUCache(cacheBytes);
+            options = openedOptions = new Options();
+            options.setCreateIfMissing(true).setCompressionType(CompressionType.LZ4_COMPRESSION)
+                    .setTableFormatConfig(new BlockBasedTableConfig().setBlockCache(cache))
+                    .setMaxOpenFiles(64).setWriteBufferSize(Math.min(cacheBytes / 2, 16L << 20))
+                    .setMaxWriteBufferNumber(2).setMaxBackgroundJobs(2);
+            writes = openedWrites = new WriteOptions();
+            try {
+                Files.createDirectories(path);
+                db = opened = RocksDB.open(options, path.toString());
+                byte[] high=db.get(VERSION_HIGH);
+                versionHigh=high==null?migrateVersionHigh():ByteBuffer.wrap(high).getLong();
+                byte[] count=db.get(COUNT),progress=db.get(COUNT_PROGRESS);
+                byte[] index=db.get(INDEX_PROGRESS);indexComplete=index!=null&&index[0]!=0;
+                if(count!=null)cachedColumns=ByteBuffer.wrap(count).getLong();
+                else if(progress!=null){var b=ByteBuffer.wrap(progress);counted=b.getLong();countedThrough=new byte[b.remaining()];b.get(countedThrough);}
+                else try(var iterator=db.newIterator()){
+                    iterator.seek(new byte[]{1});
+                    if(!iterator.isValid()||iterator.key()[0]!=1){cachedColumns=0;db.put(writes,COUNT,ByteBuffer.allocate(8).putLong(0).array());}
+                    iterator.status();
+                }
+            } catch (RocksDBException | IOException e) { throw new IllegalStateException("Cannot open LOD database " + path, e); }
             if(started!=0)DebugLog.log("DATABASE open path={} cache_bytes={} elapsed_ms={}",path,cacheBytes,DebugLog.millis(System.nanoTime()-started));
-            ready=true;
-        } catch (RocksDBException | java.io.IOException e) { throw new IllegalStateException("Cannot open LOD database " + path, e); }
-        finally { if(!ready){if(opened!=null)opened.close();writes.close();options.close();cache.close();} }
+        } catch (RuntimeException | Error failure) {
+            for(var handle:new RocksObject[]{opened,openedWrites,openedOptions,openedCache}) {
+                if(handle==null)continue;
+                try { handle.close(); }
+                catch(RuntimeException | Error cleanup) { failure.addSuppressed(cleanup); }
+            }
+            throw failure;
+        }
     }
 
     private long migrateVersionHigh() throws RocksDBException {
@@ -482,5 +492,10 @@ public final class LodDatabase implements AutoCloseable {
         var b = ByteBuffer.wrap(value); boolean compressed = b.get() != 0; int size = b.getInt();
         byte[] bytes = new byte[b.remaining()]; b.get(bytes); return new ColumnCodec.Encoded(compressed, size, bytes);
     }
-    @Override public void close() { try { sync();if(DebugLog.enabled())synchronized(calls){report(System.nanoTime());} } finally { db.close(); writes.close(); options.close(); cache.close(); } }
+    @Override public void close() {
+        try(cache; options; writes; db) {
+            sync();
+            if(DebugLog.enabled())synchronized(calls){report(System.nanoTime());}
+        }
+    }
 }

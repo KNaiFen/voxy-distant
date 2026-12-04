@@ -5,6 +5,7 @@ import dev.voxydistant.config.DistanceBands;
 /** Horizontal request footprint, in chunk coordinates. Rendering never uses this shape. */
 public record RequestShape(int playerX,int playerZ,double centerX,double centerZ,double directionX,double directionZ,
                            double amount,int radius,int limit,double precisionScale) {
+    public static final double MAX_CENTER = 1_875_000.0;
     public RequestShape(int playerX,int playerZ,double centerX,double centerZ,double directionX,double directionZ,double amount,int radius,int limit){this(playerX,playerZ,centerX,centerZ,directionX,directionZ,amount,radius,limit,1);}
     public double score(double x,double z){
         if(amount==0){double dx=x-centerX,dz=z-centerZ;return dx*dx+dz*dz;}

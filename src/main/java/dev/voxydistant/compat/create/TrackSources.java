@@ -80,6 +80,27 @@ public final class TrackSources {
             }
         }
     }
+    public static void connectionsRemoved(TrackBlockEntity block, Collection<BezierConnection> connections) {
+        var level = block.getLevel();
+        if (level == null || level.isClientSide || server == null) return;
+        var dimension = level.dimension().location();
+        for (var connection : connections) {
+            long a = connection.bePositions.getFirst().asLong(), b = connection.bePositions.getSecond().asLong();
+            connectionRemoved(dimension, a, b);
+        }
+    }
+    static void connectionRemoved(ResourceLocation dimension, long a, long b) {
+        var key = new TrackData.CurveKey(dimension, Math.min(a, b), Math.max(a, b));
+        pendingOverrides.remove(key);
+        overrides.remove(key);
+        overrideBounds.remove(key);
+        var owner = owners.get(key);
+        if (owner != null) {
+            var graph = Create.RAILWAYS.trackNetworks.get(owner);
+            if (graph != null) changed(graph);
+        }
+        for (var scan : scans.values()) if (scan.values.containsKey(key)) changed(scan.graph);
+    }
     public static void afterRailTick(MinecraftServer active) {
         if (active != server) return;
         long started = System.nanoTime(); work = 0;
@@ -154,7 +175,8 @@ public final class TrackSources {
     private static void publish(UUID graph, Map<TrackData.CurveKey, TrackData.Curve> values, Map<TrackData.CurveKey, AABB> boxes) {
         var old = graphs.getOrDefault(graph, Map.of());
         for (var key : old.keySet()) if (!values.containsKey(key) && graph.equals(owners.get(key))) {
-            owners.remove(key); directory.remove(key); bounds.remove(key); overrides.remove(key); overrideBounds.remove(key); generation++;
+            // A graph can lose a curve before its new owner finishes scanning.
+            owners.remove(key); directory.remove(key); bounds.remove(key); generation++;
         }
         var accepted = new LinkedHashMap<TrackData.CurveKey, TrackData.Curve>();
         for (var value : values.values()) {
