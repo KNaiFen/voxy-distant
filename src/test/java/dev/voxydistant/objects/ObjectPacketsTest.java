@@ -2,7 +2,9 @@ package dev.voxydistant.objects;
 
 import io.netty.buffer.Unpooled;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.BiConsumer;
@@ -12,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ObjectPacketsTest {
     private static final PoseTimeline.Sample SAMPLE = new PoseTimeline.Sample(7, 123, 1.25, -32.5, 30000000, 90, -180, 45, 127,-1.425f);
-    private static final PlayerArmor.Piece EMPTY = new PlayerArmor.Piece(PlayerArmor.Material.NONE, 0xFFFFFF);
+    private static final PlayerArmor.Piece EMPTY = PlayerArmor.Piece.EMPTY;
     private static final PlayerArmor EMPTY_ARMOR = new PlayerArmor(EMPTY, EMPTY, EMPTY, EMPTY);
 
     private static <T> T roundtrip(T value, BiConsumer<T, FriendlyByteBuf> write, Function<FriendlyByteBuf, T> read, int size) {
@@ -41,21 +43,65 @@ class ObjectPacketsTest {
         assertEquals(pose, roundtrip(pose, ObjectPackets::writePose, ObjectPackets::readPose, 60));
     }
 
-    @Test void armorAppearancesRoundtripAllMaterialsAndLeatherRgb() {
-        for (PlayerArmor.Material material : PlayerArmor.Material.values()) {
-            var piece = new PlayerArmor.Piece(material, material == PlayerArmor.Material.LEATHER ? 0x0123FE : 0xFFFFFF);
-            var armor = new PlayerArmor(piece, piece, piece, piece);
-            int armorBytes = material == PlayerArmor.Material.LEATHER ? 16 : 4;
-            var appearance = new ObjectPackets.Appearance(2, 42, 17, armor);
-            assertEquals(appearance, roundtrip(appearance, ObjectPackets::writeAppearance, ObjectPackets::readAppearance, 12 + armorBytes));
-            var added = new ObjectPackets.PlayerAdded(2, 42, UUID.randomUUID(), 1, 17, armor, SAMPLE);
-            assertEquals(added, roundtrip(added, ObjectPackets::writePlayerAdded, ObjectPackets::readPlayerAdded, 91 + armorBytes));
-        }
-        var mixed = new PlayerArmor(new PlayerArmor.Piece(PlayerArmor.Material.LEATHER, 0),
-                new PlayerArmor.Piece(PlayerArmor.Material.DIAMOND, 0xFFFFFF), EMPTY,
-                new PlayerArmor.Piece(PlayerArmor.Material.LEATHER, 0xFFFFFF));
+    @Test void armorV8RoundtripsFourSlotsAndAccountsForExactBytes() {
+        var id = ResourceLocation.tryParse("mod:piece");
+        var mixed = new PlayerArmor(new PlayerArmor.Piece(id, true, 0xFF000000),
+                new PlayerArmor.Piece(id, false, 0), new PlayerArmor.Piece(null, true, 0),
+                new PlayerArmor.Piece(id, true, 0xFFFFFFFF));
+        assertEquals(0, mixed.head().rgb24());
+        assertEquals(0xFFFFFF, mixed.chest().rgb24());
+        assertEquals(EMPTY, mixed.legs());
+        assertEquals(0xFFFFFF, mixed.feet().rgb24());
+        int armorBytes = ObjectPackets.armorBytes(mixed);
+        assertEquals(40, armorBytes);
         var appearance = new ObjectPackets.Appearance(1, 1, Integer.MAX_VALUE, mixed);
-        assertEquals(appearance, roundtrip(appearance, ObjectPackets::writeAppearance, ObjectPackets::readAppearance, 22));
+        assertEquals(appearance, roundtrip(appearance, ObjectPackets::writeAppearance, ObjectPackets::readAppearance, 12 + armorBytes));
+        var added = new ObjectPackets.PlayerAdded(2, 42, UUID.randomUUID(), 1, 17, mixed, SAMPLE);
+        assertEquals(added, roundtrip(added, ObjectPackets::writePlayerAdded, ObjectPackets::readPlayerAdded, 91 + armorBytes));
+        var b = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            ObjectPackets.writeAppearance(appearance, b);
+            b.skipBytes(12);
+            int[] flags = {2, 1, 0, 2};
+            for (int slot = 0; slot < flags.length; slot++) {
+                int flag = flags[slot];
+                assertEquals(flag, b.readUnsignedByte());
+                if (flag == 0) continue;
+                assertEquals(9, b.readVarInt());
+                assertEquals("mod:piece", b.readCharSequence(9, StandardCharsets.UTF_8));
+                if (flag == 2) assertEquals(slot == 0 ? 0 : 0xFFFFFF, b.readUnsignedMedium());
+            }
+            assertFalse(b.isReadable());
+        } finally { b.release(); }
+    }
+
+    @Test void armorV8ChecksUtf8ByteLengthAndCompletePayload() {
+        for (int length : new int[]{127, 128}) {
+            var id = ResourceLocation.tryParse("m:" + "a".repeat(length - 2));
+            var armor = new PlayerArmor(new PlayerArmor.Piece(id, false, 0), EMPTY, EMPTY, EMPTY);
+            var appearance = new ObjectPackets.Appearance(1, 1, 1, armor);
+            int expected = 4 + (length == 127 ? 1 : 2) + length;
+            assertEquals(expected, ObjectPackets.armorBytes(armor));
+            assertEquals(appearance, roundtrip(appearance, ObjectPackets::writeAppearance, ObjectPackets::readAppearance, 12 + expected));
+        }
+        for (String id : List.of("m:" + "a".repeat(127), "mod:", "m:" + "é".repeat(63), "m:" + "é".repeat(64))) {
+            byte[] bytes = id.getBytes(StandardCharsets.UTF_8);
+            rejects(b -> {
+                b.writeInt(1); b.writeInt(1); b.writeInt(1);
+                b.writeByte(1); b.writeVarInt(bytes.length); b.writeBytes(bytes); b.writeZero(3);
+            }, ObjectPackets::readAppearance);
+        }
+        for (int length : new int[]{0, -1, 128}) {
+            rejects(b -> {
+                b.writeInt(1); b.writeInt(1); b.writeInt(1);
+                b.writeByte(1); b.writeVarInt(length);
+            }, ObjectPackets::readAppearance);
+        }
+        rejects(b -> {
+            b.writeInt(1); b.writeInt(1); b.writeInt(1);
+            byte[] id = "mod:piece".getBytes(StandardCharsets.UTF_8);
+            b.writeByte(2); b.writeVarInt(id.length); b.writeBytes(id); b.writeShort(0);
+        }, ObjectPackets::readAppearance);
     }
 
     @Test void vehicleAndRelationRoundtripWithExactPayloadBounds() {
@@ -94,17 +140,17 @@ class ObjectPacketsTest {
         rejects(b -> { b.writeInt(1); b.writeInt(2); b.writeUUID(UUID.randomUUID()); b.writeInt(3); b.writeByte(3); }, ObjectPackets::readVehicleAdded);
     }
 
-    @Test void rejectsInvalidAppearanceBoundsAndMaterialIds() {
+    @Test void rejectsInvalidAppearanceBoundsAndArmorFlags() {
         for (int[] fields : new int[][]{{0, 1, 1}, {1, 0, 1}, {1, 1, 0}, {1, 1, -1}}) {
             rejects(b -> ObjectPackets.writeAppearance(new ObjectPackets.Appearance(fields[0], fields[1], fields[2], EMPTY_ARMOR), b),
                     ObjectPackets::readAppearance);
         }
-        for (int material : new int[]{7, 255}) {
+        for (int flag : new int[]{3, 255}) {
             for (int slot = 0; slot < 4; slot++) {
                 int invalidSlot = slot;
                 rejects(b -> {
                     b.writeInt(1); b.writeInt(1); b.writeInt(1);
-                    for (int i = 0; i < 4; i++) b.writeByte(i == invalidSlot ? material : 0);
+                    for (int i = 0; i < 4; i++) b.writeByte(i == invalidSlot ? flag : 0);
                 }, ObjectPackets::readAppearance);
             }
         }

@@ -421,7 +421,8 @@ public final class ObjectServer {
             if (known.vehicle) continue;
             AppearanceState appearance = this.appearances.get(known.uuid);
             if (known.lastAppearanceVersion == appearance.version()) continue;
-            if (!this.control(observer, new ObjectPackets.Appearance(observer.epoch, known.handle, appearance.version(), appearance.armor()), 64)) return;
+            if (!this.control(observer, new ObjectPackets.Appearance(observer.epoch, known.handle, appearance.version(), appearance.armor()),
+                    64 + ObjectPackets.armorBytes(appearance.armor()))) return;
             known.lastAppearanceVersion = appearance.version();
         }
         for (UUID uuid : desiredPlayers) {
@@ -435,7 +436,7 @@ public final class ObjectServer {
             int handle = observer.nextHandle = Math.incrementExact(observer.nextHandle);
             AppearanceState appearance = this.appearances.get(uuid);
             if (!this.control(observer, new ObjectPackets.PlayerAdded(observer.epoch, handle, uuid, target.getId(), appearance.version(), appearance.armor(),
-                    source.pose, source.version, parent), 128)) return;
+                    source.pose, source.version, parent), 128 + ObjectPackets.armorBytes(appearance.armor()))) return;
             Known known = new Known(uuid, handle, target.getId(), source.pose, appearance.version(), false);
             known.parent = source.parent; known.relationVersion = source.version; observer.known.put(uuid, known);
         }

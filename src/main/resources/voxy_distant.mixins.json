@@ -36,6 +36,7 @@
     "sable.SableSingleRenderMixin",
     "ObjectRenderMixin",
     "CompositeRenderTypeAccessor",
+    "ModelPartAccessor",
     "RenderTypeStateAccessor",
     "TextureStateAccessor",
     "GameModeAccessor",

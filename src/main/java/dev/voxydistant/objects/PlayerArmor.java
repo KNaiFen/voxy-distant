@@ -1,49 +1,45 @@
 package dev.voxydistant.objects;
 
+import com.mojang.logging.LogUtils;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.ArmorItem;
+import net.minecraft.world.item.ItemStack;
 //? if >=1.21.1 {
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.item.component.DyedItemColor;
 //?} else {
 /*import net.minecraft.world.item.DyeableLeatherItem;
 *///?}
-import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 
-/** Immutable vanilla armor appearance; excludes trims, glint and custom armor hooks. */
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+
+/** Immutable armor appearance; retains no ItemStack or NBT. */
 public record PlayerArmor(PlayerArmor.Piece head, PlayerArmor.Piece chest,
                           PlayerArmor.Piece legs, PlayerArmor.Piece feet) {
-    public enum Material {
-        NONE(0), LEATHER(1), CHAINMAIL(2), IRON(3), GOLD(4), DIAMOND(5), NETHERITE(6);
-
-        public final int id;
-        Material(int id) { this.id = id; }
-    }
+    static final int MAX_ID_BYTES = 128;
+    private static final org.slf4j.Logger LOG = LogUtils.getLogger();
+    private static final long[] lastWarning = new long[4];
 
     public enum Slot {
-        HEAD(EquipmentSlot.HEAD, Items.LEATHER_HELMET, Items.CHAINMAIL_HELMET, Items.IRON_HELMET,
-                Items.GOLDEN_HELMET, Items.DIAMOND_HELMET, Items.NETHERITE_HELMET),
-        CHEST(EquipmentSlot.CHEST, Items.LEATHER_CHESTPLATE, Items.CHAINMAIL_CHESTPLATE, Items.IRON_CHESTPLATE,
-                Items.GOLDEN_CHESTPLATE, Items.DIAMOND_CHESTPLATE, Items.NETHERITE_CHESTPLATE),
-        LEGS(EquipmentSlot.LEGS, Items.LEATHER_LEGGINGS, Items.CHAINMAIL_LEGGINGS, Items.IRON_LEGGINGS,
-                Items.GOLDEN_LEGGINGS, Items.DIAMOND_LEGGINGS, Items.NETHERITE_LEGGINGS),
-        FEET(EquipmentSlot.FEET, Items.LEATHER_BOOTS, Items.CHAINMAIL_BOOTS, Items.IRON_BOOTS,
-                Items.GOLDEN_BOOTS, Items.DIAMOND_BOOTS, Items.NETHERITE_BOOTS);
+        HEAD(EquipmentSlot.HEAD), CHEST(EquipmentSlot.CHEST), LEGS(EquipmentSlot.LEGS), FEET(EquipmentSlot.FEET);
 
-        private final EquipmentSlot equipmentSlot;
-        private final Item[] items;
-        Slot(EquipmentSlot equipmentSlot, Item... items) {
-            this.equipmentSlot = equipmentSlot;
-            this.items = items;
-        }
+        public final EquipmentSlot equipmentSlot;
+        Slot(EquipmentSlot equipmentSlot) { this.equipmentSlot = equipmentSlot; }
     }
 
-    /** RGB is meaningful only for leather; other materials use white. */
-    public record Piece(Material material, int rgb24) {}
+    public record Piece(ResourceLocation itemId, boolean dyed, int rgb24) {
+        public static final Piece EMPTY = new Piece(null, false, 0xFFFFFF);
 
-    private static final Material[] MATERIALS = Material.values();
-    private static final Piece EMPTY_PIECE = new Piece(Material.NONE, 0xFFFFFF);
+        public Piece {
+            dyed &= itemId != null;
+            rgb24 = dyed ? rgb24 & 0xFFFFFF : 0xFFFFFF;
+        }
+    }
 
     public Piece piece(Slot slot) {
         return switch (slot) {
@@ -54,26 +50,39 @@ public record PlayerArmor(PlayerArmor.Piece head, PlayerArmor.Piece chest,
         };
     }
 
-    /** Read on the player's server owner thread; retains no ItemStack or NBT. */
+    /** Read on the player's server owner thread. */
     public static PlayerArmor capture(ServerPlayer player) {
-        return new PlayerArmor(capture(player, Slot.HEAD), capture(player, Slot.CHEST),
-                capture(player, Slot.LEGS), capture(player, Slot.FEET));
+        return capture(player::getItemBySlot);
     }
 
-    private static Piece capture(ServerPlayer player, Slot slot) {
-        ItemStack stack = player.getItemBySlot(slot.equipmentSlot);
-        for (int i = 0; i < slot.items.length; i++) {
-            if (stack.is(slot.items[i])) {
-                Material material = MATERIALS[i + 1];
-                int rgb = material == Material.LEATHER
+    static PlayerArmor capture(Function<EquipmentSlot, ItemStack> equipment) {
+        return new PlayerArmor(capture(equipment, Slot.HEAD), capture(equipment, Slot.CHEST),
+                capture(equipment, Slot.LEGS), capture(equipment, Slot.FEET));
+    }
+
+    private static Piece capture(Function<EquipmentSlot, ItemStack> equipment, Slot slot) {
+        try {
+            ItemStack stack = equipment.apply(slot.equipmentSlot);
+            if (!(stack.getItem() instanceof ArmorItem armor) || armor.getEquipmentSlot() != slot.equipmentSlot)
+                return Piece.EMPTY;
+            ResourceLocation id = BuiltInRegistries.ITEM.getKey(armor);
+            if (id == null || id.getPath().isEmpty() || id.toString().getBytes(StandardCharsets.UTF_8).length > MAX_ID_BYTES)
+                return Piece.EMPTY;
 //? if >=1.21.1 {
-                        ? DyedItemColor.getOrDefault(stack, 0xA06540) & 0xFFFFFF : 0xFFFFFF;
+            if (stack.has(DataComponents.DYED_COLOR)) return new Piece(id, true, DyedItemColor.getOrDefault(stack, 0xFFFFFF));
 //?} else {
-/*                        ? ((DyeableLeatherItem) stack.getItem()).getColor(stack) & 0xFFFFFF : 0xFFFFFF;
+/*            if (armor instanceof DyeableLeatherItem dyeable && dyeable.hasCustomColor(stack))
+                return new Piece(id, true, dyeable.getColor(stack));
 *///?}
-                return new Piece(material, rgb);
+            return new Piece(id, false, 0xFFFFFF);
+        } catch (RuntimeException | LinkageError e) {
+            long now = System.nanoTime();
+            int i = slot.ordinal();
+            if (lastWarning[i] == 0 || now - lastWarning[i] >= TimeUnit.MINUTES.toNanos(1)) {
+                lastWarning[i] = now;
+                LOG.warn("Could not capture distant player armor in slot {}", slot, e);
             }
+            return Piece.EMPTY;
         }
-        return EMPTY_PIECE;
     }
 }

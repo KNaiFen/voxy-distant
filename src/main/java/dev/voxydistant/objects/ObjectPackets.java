@@ -2,6 +2,7 @@ package dev.voxydistant.objects;
 
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -103,22 +104,48 @@ public final class ObjectPackets {
                 bounded(b.readInt(), 1, Integer.MAX_VALUE), readArmor(b));
     }
 
-    private static final PlayerArmor.Material[] ARMOR_MATERIALS = PlayerArmor.Material.values();
-    /** Four material bytes, with an RGB24 following each leather slot: 4 to 16 bytes. */
+    private static final PlayerArmor.Slot[] ARMOR_SLOTS = PlayerArmor.Slot.values();
+
+    /** Four flags, each optionally followed by a length-prefixed item ID and RGB24. */
     private static void writeArmor(PlayerArmor armor, FriendlyByteBuf b) {
-        writeArmorPiece(armor.head(), b); writeArmorPiece(armor.chest(), b);
-        writeArmorPiece(armor.legs(), b); writeArmorPiece(armor.feet(), b);
+        for (var slot : ARMOR_SLOTS) {
+            var piece = armor.piece(slot);
+            if (piece.itemId() == null) {
+                b.writeByte(0);
+                continue;
+            }
+            byte[] id = piece.itemId().toString().getBytes(StandardCharsets.UTF_8);
+            bounded(id.length, 1, PlayerArmor.MAX_ID_BYTES);
+            if (piece.itemId().getPath().isEmpty()) throw new IllegalArgumentException("Invalid armor item ID");
+            b.writeByte(piece.dyed() ? 2 : 1);
+            b.writeVarInt(id.length);
+            b.writeBytes(id);
+            if (piece.dyed()) b.writeMedium(piece.rgb24());
+        }
     }
-    private static void writeArmorPiece(PlayerArmor.Piece piece, FriendlyByteBuf b) {
-        b.writeByte(piece.material().id);
-        if (piece.material() == PlayerArmor.Material.LEATHER) b.writeMedium(piece.rgb24());
+
+    public static int armorBytes(PlayerArmor armor) {
+        int size = ARMOR_SLOTS.length;
+        for (var slot : ARMOR_SLOTS) {
+            var piece = armor.piece(slot);
+            if (piece.itemId() == null) continue;
+            // ResourceLocation only admits ASCII, and the length prefix is at most two bytes.
+            int length = piece.itemId().getNamespace().length() + 1 + piece.itemId().getPath().length();
+            size += (length < 128 ? 1 : 2) + length + (piece.dyed() ? 3 : 0);
+        }
+        return size;
     }
     private static PlayerArmor readArmor(FriendlyByteBuf b) {
         return new PlayerArmor(readArmorPiece(b), readArmorPiece(b), readArmorPiece(b), readArmorPiece(b));
     }
     private static PlayerArmor.Piece readArmorPiece(FriendlyByteBuf b) {
-        var material = ARMOR_MATERIALS[bounded(b.readUnsignedByte(), 0, 6)];
-        return new PlayerArmor.Piece(material, material == PlayerArmor.Material.LEATHER ? b.readUnsignedMedium() : 0xFFFFFF);
+        int flags = bounded(b.readUnsignedByte(), 0, 2);
+        if (flags == 0) return PlayerArmor.Piece.EMPTY;
+        byte[] bytes = new byte[bounded(b.readVarInt(), 1, PlayerArmor.MAX_ID_BYTES)];
+        b.readBytes(bytes);
+        var id = ResourceLocation.tryParse(new String(bytes, StandardCharsets.UTF_8));
+        if (id == null || id.getPath().isEmpty()) throw new IllegalArgumentException("Invalid armor item ID");
+        return new PlayerArmor.Piece(id, flags == 2, flags == 2 ? b.readUnsignedMedium() : 0xFFFFFF);
     }
 
     public static void writeRemoved(Removed m, FriendlyByteBuf b) { b.writeInt(m.epoch); b.writeInt(m.handle); b.writeLong(m.effectiveTick); }

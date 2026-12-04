@@ -116,6 +116,23 @@ class ClientIsolationTest {
         set(ModList.class, "INSTANCE", null, previousModList);
     }
 
+    @Test void armorProbeFailureIsScopedToTheVariantAndClearedOnReload() throws Exception {
+        var models = (ArmorModels) read(ObjectClient.class, "armorModels", null);
+        var mcWithoutLevel = allocate(Minecraft.class);
+        var slot = PlayerArmor.Slot.HEAD;
+        var id = ResourceLocation.tryParse("minecraft:leather_helmet");
+        var dyed = new PlayerArmor.Piece(id, true, 0);
+        var undyed = new PlayerArmor.Piece(id, false, 0);
+
+        var unavailable = models.probe(mcWithoutLevel, slot, dyed);
+        assertNotNull(unavailable);
+        assertTrue(unavailable.layers().isEmpty());
+        assertSame(unavailable, models.lookup(slot, dyed));
+        assertNull(models.lookup(slot, undyed));
+        ObjectClient.reloadModels();
+        assertNull(models.lookup(slot, dyed));
+    }
+
     @Test void captureQueuesSurviveIngestAndSavingBackpressureAndResume() throws Exception {
         assertFalse(VoxyBridge.backedUp(null));
         var engine = allocate(WorldEngine.class);
@@ -244,7 +261,7 @@ class ClientIsolationTest {
         assertRecovery(peer);
 
         var sample = new PoseTimeline.Sample(1, 1, 0, 0, 0, 0, 0, 0, 0);
-        var empty = new PlayerArmor.Piece(PlayerArmor.Material.NONE, 0xffffff);
+        var empty = PlayerArmor.Piece.EMPTY;
         var player = new ObjectPackets.PlayerAdded(EPOCH + 1, 1, UUID.randomUUID(), 7, 1, new PlayerArmor(empty, empty, empty, empty), sample, 1, 2);
         assertDoesNotThrow(() -> ObjectClient.receive(peer, player));
         assertWireCleared(EPOCH + 1);
@@ -294,7 +311,7 @@ class ClientIsolationTest {
             ObjectClient.receive(peer, new TrackPackets.Added(EPOCH, curve(OVERWORLD, 4)));
             ObjectClient.receive(peer, new TrackPackets.StraightAdded(EPOCH, straight(OVERWORLD)));
             var sample = new PoseTimeline.Sample(3, 3, 0, 0, 0, 0, 0, 0, 0);
-            var empty = new PlayerArmor.Piece(PlayerArmor.Material.NONE, 0xffffff);
+            var empty = PlayerArmor.Piece.EMPTY;
             var armor = new PlayerArmor(empty, empty, empty, empty);
             ObjectClient.receive(peer, new ObjectPackets.PlayerAdded(EPOCH, 1, UUID.randomUUID(), 6, 1, armor, sample));
             ObjectClient.receive(peer, new ObjectPackets.PlayerAdded(EPOCH, 2, UUID.randomUUID(), 7, 1, armor, sample));

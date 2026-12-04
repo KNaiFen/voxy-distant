@@ -348,7 +348,7 @@ public final class ObjectPerformanceProbe {
         speed = request.has("speed") ? request.get("speed").getAsDouble() : 0;
         yaw = request.has("yaw") ? request.get("yaw").getAsFloat() : 180;
         source = mc.getConnection().getConnection(); epoch = Math.max(epoch + 1, 1000000); tick = 0;
-        var empty = new PlayerArmor.Piece(PlayerArmor.Material.NONE, 0xFFFFFF);
+        var empty = PlayerArmor.Piece.EMPTY;
         var armor = new PlayerArmor(empty, empty, empty, empty);
         ObjectClient.receive(source, new ObjectPackets.Reset(epoch, mc.level.dimension().location().toString(), tick, 100));
         if (scene.equals("vehicles")) for (int i = 0; i < count; i++) {

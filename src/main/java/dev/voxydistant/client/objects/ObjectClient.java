@@ -24,7 +24,7 @@ import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import java.util.*;
 
-/** One bounded wire inbox and one render-thread scene; no proxy entities or world reads on workers. */
+/** One bounded wire inbox and one render-thread scene; no world reads on workers. */
 public final class ObjectClient {
     private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
     private static final Object LOCK = new Object();
@@ -58,10 +58,7 @@ public final class ObjectClient {
     private static final Vector4f WHITE = new Vector4f(1);
     private static final PlayerMeshes.Part[] PARTS = PlayerMeshes.Part.values();
     private static final PlayerArmor.Slot[] ARMOR_SLOTS = PlayerArmor.Slot.values();
-    private static final net.minecraft.resources.ResourceLocation[][] ARMOR_TEXTURES = armorTextures();
-    private static final net.minecraft.resources.ResourceLocation[] LEATHER_OVERLAYS = {
-            net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("minecraft", "textures/models/armor/leather_layer_1_overlay.png"),
-            net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("minecraft", "textures/models/armor/leather_layer_2_overlay.png")};
+    private static final ArmorModels armorModels = new ArmorModels();
     private static AbstractRenderPipeline pipeline;
     private static PlayerMeshes meshes;
     private static ArmorMeshes armorMeshes;
@@ -316,7 +313,11 @@ public final class ObjectClient {
         if (mc.level != level) {
             if (mc.level == null || !mc.level.dimension().location().toString().equals(dimension)) {
                 closeScene(); epoch = 0; subscription = null;
-            } else clearDraws(); // Same-dimension respawn can precede the new Reset; keep its ordered scene.
+            } else {
+                // Same-dimension respawn can precede Reset; retain the ordered scene, but drop the old armor context.
+                clearDraws();
+                armorModels.close();
+            }
             level = mc.level;
         }
         if (active == null) {
@@ -418,6 +419,7 @@ public final class ObjectClient {
                 clearDraws();
                 if (meshes != null) { meshes.close(); meshes = null; }
                 if (armorMeshes != null) { armorMeshes.close(); armorMeshes = null; }
+                armorModels.close();
                 if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
             }
         }
@@ -544,6 +546,7 @@ public final class ObjectClient {
         captureLane = (captureLane + 1) % 3;
         if (!instances.isEmpty() || submitted) current.getObjectRenderer().setInstances(instances);
         submitted = !instances.isEmpty();
+        armorModels.submitted();
         SubLevelClient.submitted(localTick);
     }
 
@@ -571,6 +574,7 @@ public final class ObjectClient {
         if (vehicleMeshes != null) vehicleMeshes.beginFrame();
         for (var vehicle : vehicles.values()) renderVehicle(vehicle, displayTick, view);
         boolean captured = TrainClient.render(view, displayTick, localTick, instances, allowCapture);
+        var armor = new ArmorModels.Appearance[ARMOR_SLOTS.length];
         for (Player player : players.values()) {
             if (displayTick < player.activeTick || localTick - player.lastArrivalTick > 100) continue;
             if (player.vanillaReady) { player.ownedByVanilla = true; vanilla++; continue; }
@@ -599,11 +603,26 @@ public final class ObjectClient {
                 }
             }
             float x = (float)(pose.x() - view.cameraX), y = (float)(pose.y() + .9 - view.cameraY), z = (float)(pose.z() - view.cameraZ);
-            if (!view.frustum.testSphere(x, y, z, 1.2f)) continue;
             double distance = Math.sqrt(x*x + y*y + z*z);
             double pixelHeight = view.height * .9 * Math.abs(view.projection.m11()) / Math.max(1, distance);
             if (distance > subscription.radius() + 64 || pixelHeight < 1) continue;
             player.armorDetail = pixelHeight >= (player.armorDetail ? 6.4 : 8);
+            boolean bodyVisible = view.frustum.testSphere(x, y, z, 1.2f);
+            if (!bodyVisible && (!player.armorDetail || !view.frustum.testSphere(x, y, z, ArmorModelExtractor.MAX_ENVELOPE))) continue;
+            if (player.armorDetail) {
+                float radius = 1.2f;
+                for (var slot : ARMOR_SLOTS) {
+                    var piece = player.armor.piece(slot);
+                    var appearance = piece.itemId() == null ? null : armorModels.lookup(slot, piece);
+                    if (piece.itemId() != null && appearance == null && allowCapture && !captured) {
+                        captured = true;
+                        appearance = armorModels.probe(mc, slot, piece);
+                    }
+                    armor[slot.ordinal()] = appearance;
+                    if (appearance != null) radius = Math.max(radius, appearance.radius());
+                }
+                if (!bodyVisible && !view.frustum.testSphere(x, y, z, radius)) continue;
+            }
             var info = mc.getConnection().getPlayerInfo(player.uuid);
 //? if >=1.21.1 {
             var playerSkin = info == null ? DefaultPlayerSkin.get(player.uuid) : info.getSkin();
@@ -646,23 +665,22 @@ public final class ObjectClient {
                 }
             }
             instances.add(new DistantObjectRenderer.Instance(meshes.mesh(slim), pose.x(), pose.y(), pose.z(), root, WHITE, texture, 0, 1, 10000, player.historyBase, parts));
-            // One draw per equipped slot, sharing the body's part palette.
+            // Armor layers share the player's animated part palette.
             if (player.armorDetail) {
                 for (var slot : ARMOR_SLOTS) {
-                    var piece = player.armor.piece(slot);
-                    if (piece.material() == PlayerArmor.Material.NONE) continue;
-                    if (armorMeshes == null) armorMeshes = new ArmorMeshes();
-                    int layer = slot == PlayerArmor.Slot.LEGS ? 1 : 0;
-                    var tint = piece.material() == PlayerArmor.Material.LEATHER
-                            ? new Vector4f((piece.rgb24() >> 16 & 255)/255f, (piece.rgb24() >> 8 & 255)/255f, (piece.rgb24() & 255)/255f, 1) : WHITE;
-                    var mesh = armorMeshes.mesh(slot);
-                    int armourTexture = boundedTexture(ARMOR_TEXTURES[piece.material().id - 1][layer]);
-                    if (armourTexture == 0) continue;
-                    long armorHistory = player.historyBase + 1 + slot.ordinal() * 2L;
-                    instances.add(new DistantObjectRenderer.Instance(mesh, pose.x(), pose.y(), pose.z(), root, tint, armourTexture, 0, 1, 10000, armorHistory, parts));
-                    if (piece.material() == PlayerArmor.Material.LEATHER) {
-                        int overlay = boundedTexture(LEATHER_OVERLAYS[layer]);
-                        if (overlay != 0) instances.add(new DistantObjectRenderer.Instance(mesh, pose.x(), pose.y(), pose.z(), root, WHITE, overlay, 0, 1, 10000, armorHistory + 1, parts));
+                    var appearance = armor[slot.ordinal()];
+                    if (appearance == null || appearance.layers().isEmpty()) continue;
+                    var mesh = appearance.mesh();
+                    if (mesh == null) {
+                        if (armorMeshes == null) armorMeshes = new ArmorMeshes();
+                        mesh = armorMeshes.mesh(slot);
+                    }
+                    for (var layer : appearance.layers()) {
+                        int armorTexture = boundedTexture(layer.texture());
+                        if (armorTexture == 0) continue;
+                        long armorHistory = player.historyBase + 1 + slot.ordinal() * 8L + layer.layerIndex();
+                        instances.add(new DistantObjectRenderer.Instance(mesh, pose.x(), pose.y(), pose.z(), root, layer.tint(),
+                                armorTexture, 0, 1, 10000, armorHistory, parts));
                     }
                 }
             }
@@ -760,7 +778,9 @@ public final class ObjectClient {
         TrainClient.reload();
         SubLevelClient.reload();
         TrackClient.reload();
+        armorModels.close();
         if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
+        for (var player : players.values()) player.historyBase = reserveHistory();
         for (var vehicle : vehicles.values()) vehicle.historyBase = reserveHistory();
     }
 
@@ -775,6 +795,7 @@ public final class ObjectClient {
         TrainClient.close();
         SubLevelClient.close();
         TrackClient.close();
+        armorModels.close();
         if (armorMeshes != null) { armorMeshes.close(); armorMeshes = null; }
         if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
         pipeline = null; clockReady = false; newestServerTick = 0; lastDisplayTick = Double.NaN; visible = 0; vanilla = 0;
@@ -845,13 +866,6 @@ public final class ObjectClient {
             texture = manager.getTexture(location);
         }
         return texture.getId();
-    }
-    private static net.minecraft.resources.ResourceLocation[][] armorTextures() {
-        var result = new net.minecraft.resources.ResourceLocation[6][2];
-        String[] names = {"leather", "chainmail", "iron", "gold", "diamond", "netherite"};
-        for (int material = 0; material < names.length; material++) for (int layer = 0; layer < 2; layer++)
-            result[material][layer] = net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("minecraft", "textures/models/armor/" + names[material] + "_layer_" + (layer + 1) + ".png");
-        return result;
     }
     private ObjectClient() {}
 }
