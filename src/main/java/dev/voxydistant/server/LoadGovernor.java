@@ -52,6 +52,7 @@ public final class LoadGovernor {
         return factor;
     }
     public State state() { return state; }
+    public double factor() { return factor; }
     public double tps() { return tps; }
     public double tickTps() { return tickTps; }
     public int slowTicks() { return slowTicks; }

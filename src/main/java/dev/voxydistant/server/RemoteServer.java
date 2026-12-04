@@ -1725,9 +1725,87 @@ public final class RemoteServer {
     static boolean terrainWritable(io.netty.channel.Channel channel){return channel==null||channel.isWritable();}
     private void fail(RuntimeException e){failure=e.toString();LOG.error("Voxy Distant server task failed: world={} work={} queued_bytes={} main_tasks={}",world,work.size(),totalQueuedBytes(),server.getPendingTasksCount(),e);}
     public static String status(){var s=instance;return s==null?"服务端未启动":String.format(Locale.ROOT,"TPS %.1f / MSPT %.1f · 原版 %d · 读缓存 %d · 生成 %d · 完成 %d · 缓存 %d/%d · 内存 %.1f MiB · 发送 %.1f MiB · 生成调度：%s%s",s.governor.tps(),s.server.getAverageTickTimeNanos() / 1_000_000.0,PriorityState.foregroundPending(),s.cacheActive,s.generationActive,s.completed,s.hits,s.hits+s.misses,s.memory/1048576.0,s.sentBytes/1048576.0,s.reason,s.failure.isEmpty()?"":" · "+s.failure);}
-    private static String details(){var s=instance;if(s==null)return status();var out=new StringBuilder(status());out.append(String.format(Locale.ROOT,"\n平均生成 %.2f 列/秒",s.completed/Math.max(1,(System.nanoTime()-s.started)/1e9)));out.append("\n单列各层发送字节（合批不拆分归属） ").append(Arrays.toString(s.sentLevels)).append(" · 排队及压缩预留 ").append(s.totalQueuedBytes()).append(" B · 待保存 ").append(s.dirtyWrites.get());out.append("\n合批触发 满批/预算/尾批/tick ").append(Arrays.toString(s.batchFlushes));
-        var task=s.maintenance!=null?s.maintenance:s.lastMaintenance;if(task!=null){long processed=task.completed+task.skipped+task.failed-task.scanFailures;out.append("\n维护任务 ").append(task.type==MaintenanceType.PREGEN?"pregen":"import").append(" · 扫描槽位 ").append(task.scanned).append(" · 候选入队 ").append(task.queued).append(" · 完成 ").append(task.completed).append(" · 跳过 ").append(task.skipped).append(" · 失败 ").append(task.failed).append(" · 已处理 ").append(processed).append('/').append(task.total).append(task.scanning?" · 扫描中":"").append(s.maintenance==null?" · 已结束":s.maintenancePaused?" · 暂停":"").append(" · 活动 ").append(task.active);if(task.type==MaintenanceType.IMPORT){double seconds=((task.ended==0?System.nanoTime():task.ended)-task.started)/1e9;out.append(String.format(Locale.ROOT," · %s · 线程 %d · 导入内存 %.1f/%.1f MiB · %.1f 秒 · %.1f 列/秒",task.phase,task.importThreads,task.importMemory/1048576.0,task.importBudget/1048576.0,seconds,task.completed/Math.max(0.001,seconds))).append(" · 读取异常 ").append(task.unreadable);}}
-        for(var p:s.players.values())out.append("\n").append(p.player.getGameProfile().getName()).append(": 生成 ").append(p.active).append("，待请求 ").append(p.pending.size()).append("，排队 ").append(p.bytes+p.encodingBytes).append(" B，接收预留 ").append(p.reserved).append(" B，累计发送 ").append(p.sent).append(" B");return out.toString();}
+    private static Component statsComponent(){
+        var s=instance;
+        if(s==null)return ServerStatsFormatter.notStarted();
+        var task=s.maintenance!=null?s.maintenance:s.lastMaintenance;
+        ServerStatsFormatter.MaintenanceSnapshot maintenanceSnapshot=null;
+        if(task!=null){
+            long processed=task.completed+task.skipped+task.failed-task.scanFailures;
+            double elapsedSeconds=((task.ended==0?System.nanoTime():task.ended)-task.started)/1e9;
+            maintenanceSnapshot=new ServerStatsFormatter.MaintenanceSnapshot(
+                    task.type==MaintenanceType.PREGEN?"pregen":"import",
+                    task.phase,
+                    s.maintenance!=null,
+                    s.maintenancePaused,
+                    task.scanning,
+                    task.scanned,
+                    task.queued,
+                    task.completed,
+                    task.skipped,
+                    task.failed,
+                    processed,
+                    task.total,
+                    task.active,
+                    task.importThreads,
+                    task.importMemory,
+                    task.importBudget,
+                    elapsedSeconds,
+                    task.completed/Math.max(0.001,elapsedSeconds),
+                    task.unreadable);
+        }
+        var playerSnapshots=new ArrayList<ServerStatsFormatter.PlayerSnapshot>(s.players.size());
+        for(var p:s.players.values()){
+            playerSnapshots.add(new ServerStatsFormatter.PlayerSnapshot(
+                    p.player.getGameProfile().getName(),
+                    p.active,
+                    p.cacheActive,
+                    p.generating,
+                    p.pending.size(),
+                    p.send.size(),
+                    p.inflight.size(),
+                    p.bytes+p.encodingBytes,
+                    p.reserved,
+                    p.capacity,
+                    p.sent));
+        }
+        return ServerStatsFormatter.format(new ServerStatsFormatter.Snapshot(
+                s.governor.tps(),
+                s.server.getAverageTickTimeNanos() / 1_000_000.0,
+                s.governor.state(),
+                s.governor.factor(),
+                DistantConfig.throttleSettings(),
+                s.reason,
+                s.failure,
+                PriorityState.foregroundPending(),
+                s.cacheActive,
+                s.generationActive,
+                s.waitingGeneration,
+                s.backgroundActive,
+                s.refreshPending.size(),
+                s.missingPending.size(),
+                s.dirtyWrites.get(),
+                s.dirty.size(),
+                s.missingChecks.size(),
+                s.workers.getActiveCount(),
+                s.workers.getCorePoolSize(),
+                s.workers.getQueue().size(),
+                s.work.size(),
+                DistantConfig.SERVER_QUEUE.get(),
+                s.completed,
+                s.completed/Math.max(1.0,(System.nanoTime()-s.started)/1e9),
+                s.hits,
+                s.misses,
+                s.memory,
+                DistantConfig.SERVER_MEMORY.get()*1048576L,
+                s.totalQueuedBytes(),
+                DistantConfig.TOTAL_SEND_MIB.get()*1048576L,
+                s.sentBytes,
+                s.sentLevels.clone(),
+                s.batchFlushes.clone(),
+                maintenanceSnapshot,
+                playerSnapshots));
+    }
     public static void configuration(ServerPlayer player, Protocol.ConfigRequest request) {
         var self=instance;
         if(self==null || self.stopping)return;
@@ -2000,7 +2078,7 @@ public final class RemoteServer {
         }
     }
     public static void commands(com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack> dispatcher){dispatcher.register(Commands.literal("voxydistant").requires(s -> s.hasPermission(2))
-            .then(Commands.literal("stats").executes(c -> {c.getSource().sendSuccess(() -> Component.literal(details()),false);return 1;}))
+            .then(Commands.literal("stats").executes(c -> {c.getSource().sendSuccess(RemoteServer::statsComponent,false);return 1;}))
             .then(Commands.literal("import").executes(c -> { if(instance==null){c.getSource().sendFailure(Component.literal("服务端未启动"));return 0;} instance.startImport(c.getSource());return 1;}))
             .then(Commands.literal("pregen").then(Commands.argument("radius", IntegerArgumentType.integer(1,2048)).then(Commands.argument("x", IntegerArgumentType.integer()).then(Commands.argument("z", IntegerArgumentType.integer()).executes(c -> { if(instance==null){c.getSource().sendFailure(Component.literal("服务端未启动"));return 0;} instance.startPregen(c.getSource(), IntegerArgumentType.getInteger(c,"radius"), IntegerArgumentType.getInteger(c,"x"), IntegerArgumentType.getInteger(c,"z"));return 1;})))))
             .then(Commands.literal("reload").executes(c -> {
