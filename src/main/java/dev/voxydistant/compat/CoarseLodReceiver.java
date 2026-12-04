@@ -15,9 +15,8 @@ import net.minecraft.resources.ResourceLocation;
 public final class CoarseLodReceiver {
     private static final ThreadLocal<VoxelizedSection> BUFFER=ThreadLocal.withInitial(VoxelizedSection::createEmpty);
     public static final class Batch {
-        private final me.cortex.voxy.common.world.remote.RemoteLodWorld.Batch nativeBatch;
-        public Batch(WorldEngine world){nativeBatch=new me.cortex.voxy.common.world.remote.RemoteLodWorld.Batch(world);}
-        public void publish(){nativeBatch.publish();nativeBatch.flushIfFull();}
+        private final RemoteLodWorld.Batch nativeBatch;
+        public Batch(WorldEngine world){nativeBatch=new RemoteLodWorld.Batch(world);}
         public void finish(){nativeBatch.finish();}
     }
     public static void receive(WorldEngine world,LodColumn column,RegistryAccess registries) {
@@ -35,37 +34,40 @@ public final class CoarseLodReceiver {
         var coverage=VoxyBridge.coverage(world);
         DebugLog.end(CLIENT_MAP,mapping);
         synchronized(coverage) {
-            long voxels=DebugLog.start();
-            coverage.restrict(column.x(),column.z(),column.minY(),column.minY()+column.sections().length,column.version(),authoritative);
-            coverage.meshBegin(column.x(),column.z(),column.minY(),column.minY()+column.sections().length);
-            try {
             var nativeBatch=batch==null?new RemoteLodWorld.Batch(world):batch.nativeBatch;
-            // insertLevel reads only the level just written below; other levels may retain old data.
-            var vs=BUFFER.get();
-            for(int s=0;s<column.sections().length;s++) {
-                int y=column.minY()+s;
-                if(!coverage.accepts(column.x(),y,column.z(),column.version(),min))continue;
-                var section=column.sections()[s];
-                for(int l=min+1;l<=4;l++)if(section[l]==null)section[l]=LodColumn.reduce(section[l-1]);
-                vs.setPosition(column.x(),y,column.z());vs.lvl0NonAirCount=0;
-                boolean air=true;
-                for(int l=min;l<=4;l++) {
-                    int offset=VoxelizedSection.getBaseIndexForLevel(l);
-                    for(int i=0;i<section[l].length;i++) {
-                        long v=section[l][i];int block=states[LodColumn.state(v)];
-                        vs.section[offset+i]=me.cortex.voxy.common.world.other.FlatWaterSummary.withCode(block==0?Mapper.airWithLight(LodColumn.light(v)):Mapper.composeMappingId((byte)LodColumn.light(v),block,biomes[LodColumn.biome(v)]),dev.voxydistant.data.FlatWaterSummary.code(v));
-                        if(l==min&&block!=0)air=false;
-                        if(l==0&&block!=0)vs.lvl0NonAirCount++;
+            int maxY=column.minY()+column.sections().length;
+            try {
+                long voxels=DebugLog.start(), publish;
+                coverage.restrict(column.x(),column.z(),column.minY(),maxY,column.version(),authoritative);
+                coverage.meshBegin(column.x(),column.z(),column.minY(),maxY);
+                try {
+                    // insertLevel reads only the level just written below; other levels may retain old data.
+                    var vs=BUFFER.get();
+                    for(int s=0;s<column.sections().length;s++) {
+                        int y=column.minY()+s;
+                        if(!coverage.accepts(column.x(),y,column.z(),column.version(),min))continue;
+                        var section=column.sections()[s];
+                        for(int l=min+1;l<=4;l++)if(section[l]==null)section[l]=LodColumn.reduce(section[l-1]);
+                        vs.setPosition(column.x(),y,column.z());vs.lvl0NonAirCount=0;
+                        boolean air=true;
+                        for(int l=min;l<=4;l++) {
+                            int offset=VoxelizedSection.getBaseIndexForLevel(l);
+                            for(int i=0;i<section[l].length;i++) {
+                                long v=section[l][i];int block=states[LodColumn.state(v)];
+                                vs.section[offset+i]=me.cortex.voxy.common.world.other.FlatWaterSummary.withCode(block==0?Mapper.airWithLight(LodColumn.light(v)):Mapper.composeMappingId((byte)LodColumn.light(v),block,biomes[LodColumn.biome(v)]),dev.voxydistant.data.FlatWaterSummary.code(v));
+                                if(l==min&&block!=0)air=false;
+                                if(l==0&&block!=0)vs.lvl0NonAirCount++;
+                            }
+                        }
+                        RemoteLodWorld.insertSparse(world,vs,min,column.version(),air,nativeBatch);
                     }
-                }
-                RemoteLodWorld.insertSparse(world,vs,min,column.version(),air,nativeBatch);
-
-            }
-            // Publish the now-complete child masks after coverage counters were updated.
-            DebugLog.end(CLIENT_VOXELS,voxels);long publish=DebugLog.start();
-            if(batch==null)nativeBatch.finish();else nativeBatch.flushIfFull();
-            DebugLog.end(CLIENT_PUBLISH_SAVE,publish);
-            }finally{coverage.meshEnd(world,column.x(),column.z(),column.minY(),column.minY()+column.sections().length);}
+                    DebugLog.end(CLIENT_VOXELS,voxels);publish=DebugLog.start();
+                    nativeBatch.publish();
+                }finally{coverage.meshEnd(world,column.x(),column.z(),column.minY(),maxY);}
+                // Native abort clears all pending nodes, including published ones.
+                // Enqueue this column's saves before borrowing the batch for another column.
+                nativeBatch.finish();DebugLog.end(CLIENT_PUBLISH_SAVE,publish);
+            }finally{nativeBatch.abort();}
         }
     }
     private CoarseLodReceiver(){}

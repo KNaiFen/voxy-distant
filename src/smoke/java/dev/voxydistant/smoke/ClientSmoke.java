@@ -89,8 +89,8 @@ public final class ClientSmoke {
         var fine=engine.acquire(0,-1,0,-1);try{check(Arrays.stream(fine._unsafeGetRawDataArray()).anyMatch(v->!Mapper.isAir(v)),"stale L0 remains stored");}finally{fine.release();}
         published.clear();var batch=new CoarseLodReceiver.Batch(engine);
         for(int x=0;x<16;x++){var c=column(20,2,1);CoarseLodReceiver.receive(engine,new LodColumn(x,0,0,20,c.states(),c.biomes(),c.sections()),registries,true,batch);}
-        check(published.isEmpty(),"coarse batch defers shared parent publication");batch.finish();
-        check(published.size()==new HashSet<>(published).size(),"shared coarse nodes publish once within the bounded batch");
+        check(!published.isEmpty(),"completed columns publish before the next column");int beforeFinish=published.size();batch.finish();
+        check(published.size()==beforeFinish,"finishing an idle receive batch does not republish nodes");
         for(int x=0;x<16;x++)check(index.column(x,0,0,1).equals(new CoverageStore.Stamp(20,2)),"batched coverage retained");
         var remoteStone=column(40,2,1);
         CoarseLodReceiver.receive(engine,new LodColumn(64,64,0,40,remoteStone.states(),remoteStone.biomes(),remoteStone.sections()),registries);

@@ -23,8 +23,6 @@ public final class VoxyBridge {
         var instance = (VoxyClientInstance) world.instanceIn;
         var coverage=new CoverageStore(instance.getStorageBasePath().resolve("distant-coverage").resolve(id.getWorldId()+".bin"));
         world.setCoverage(coverage);
-        var hello=dev.voxydistant.client.RemoteClient.greeting();
-        if(hello!=null)coverage.remote(hello.minY(),hello.maxY(),dev.voxydistant.config.DistantConfig.INDEX_MIB.get());
     }
     public static void resetRenderer(){var renderer=(me.cortex.voxy.client.core.IGetVoxyRenderSystem)net.minecraft.client.Minecraft.getInstance().levelRenderer;renderer.voxy$shutdownRenderer();renderer.voxy$createRenderer();}
 

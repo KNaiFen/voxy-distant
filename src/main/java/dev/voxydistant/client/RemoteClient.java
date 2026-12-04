@@ -68,7 +68,9 @@ public final class RemoteClient {
         Session s=session;
         if(s!=null&&s.engine==world)s.receive(()->{if(!s.closed){s.checked.clear();s.x=Integer.MIN_VALUE;s.discovery.reset();s.regionQueries.clear();}});
     }
-    private static final Map<Long,Long> initialVersions=new ConcurrentHashMap<>();
+    private static final int INITIAL_VERSION_LIMIT=4096;
+    // Network Dirty packets can arrive before the main thread starts a session.
+    private static final LinkedHashMap<Long,Long> initialVersions=new LinkedHashMap<>(16,.75f,true);
     private static final class Assembly {
         final Protocol.Fragment header;final byte[] bytes;final long reservation;final DebugLog.ReceiveTrace trace;int offset;
         Assembly(Protocol.Fragment f,long reservation){header=f;bytes=new byte[f.totalLength()];this.reservation=reservation;trace=new DebugLog.ReceiveTrace(f.epoch(),f.transfer());}
@@ -159,7 +161,13 @@ public final class RemoteClient {
                 pending.clear();pendingRemoteDirty.clear();
                 for(var a:assemblies.values())memory.addAndGet(-a.reservation);assemblies.clear();
                 for(var a:batchAssemblies.values())memory.addAndGet(-a.reservation);batchAssemblies.clear();discardedBatches.clear();
-                try{engine.releaseRef();}finally{workerStopped.countDown();}
+                try{
+                    var coverage=VoxyBridge.coverage(engine);
+                    synchronized(coverage){
+                        Session owner=session;
+                        if(owner==null||owner.engine!=engine)coverage.local();
+                    }
+                }finally{try{engine.releaseRef();}finally{workerStopped.countDown();}}
             }
         }
         boolean offer(Runnable task){try{worker.execute(task);return true;}catch(RejectedExecutionException e){return false;}}
@@ -188,8 +196,12 @@ public final class RemoteClient {
         ColumnCodec.bounded(hello.radius(),1,2048);ColumnCodec.bounded(hello.minY(),-256,255);ColumnCodec.bounded(hello.maxY(),hello.minY()+1,256);
         if(greeting!=null&&greeting.equals(hello)&&session!=null)return;
         boolean changed=!hello.world().equals(me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId);
-        if(greeting!=null&&(changed||!greeting.dimension().equals(hello.dimension())))initialVersions.clear();
-        close();greeting=hello;me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=hello.world();
+        close();
+        synchronized(initialVersions){
+            if(greeting==null||changed||!greeting.dimension().equals(hello.dimension()))initialVersions.clear();
+            greeting=hello;
+        }
+        me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=hello.world();
         if(DebugLog.enabled())DebugLog.log("CLIENT hello world={} dimension={} radius={} bands={}",hello.world(),hello.dimension(),hello.radius(),hello.bands());
         if(changed&&Minecraft.getInstance().level!=null){
             var renderer=(me.cortex.voxy.client.core.IGetVoxyRenderSystem)Minecraft.getInstance().levelRenderer;
@@ -209,12 +221,21 @@ public final class RemoteClient {
         var connection=mc.getConnection()==null?null:mc.getConnection().getConnection();
         if(connection!=cacheConnection){cacheConnection=connection;cacheBytes=-1;cacheColumns=-1;lastCacheRequest=0;}
         if(lightLevel!=mc.level){lightLevel=mc.level;lightReady.clear();}
-        if(mc.level==null||mc.player==null){close();greeting=null;me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=null;initialVersions.clear();maintenancePaused=false;return;}
+        if(mc.level==null||mc.player==null){
+            close();
+            synchronized(initialVersions){greeting=null;initialVersions.clear();}
+            me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=null;maintenancePaused=false;return;
+        }
+        boolean receiving=DistantConfig.RECEIVE.get();
+        if(!receiving)synchronized(initialVersions){initialVersions.clear();}
         if(session!=null&&session.level!=mc.level)close();
         if(greeting==null)return;
         if(maintenancePaused&&mc.player.tickCount%20==0)mc.gui.setOverlayMessage(net.minecraft.network.chat.Component.literal("服务端正在导入远景"),false);
         if(!mc.level.dimension().location().toString().equals(greeting.dimension()))return;
-        if(!DistantConfig.RECEIVE.get()||!VoxyBridge.enabled()){if(session!=null){var old=session;sendToServer(old,new Protocol.Requests(old.epoch,0,old.view,DistantConfig.DOWNLOAD_KBPS.get(),old.networkCapacity,List.of()));close();}return;}
+        if(!receiving||!VoxyBridge.enabled()){
+            if(session!=null){var old=session;try{sendToServer(old,new Protocol.Requests(old.epoch,0,old.view,DistantConfig.DOWNLOAD_KBPS.get(),old.networkCapacity,List.of()));}finally{close();}}
+            return;
+        }
         if(session==null){
             try{DistantConfig.validateReceiveMemory(mc.level.getSectionsCount(),DistantConfig.RECEIVE_MIB.get());}
             catch(IllegalArgumentException ex){failure=ex.getMessage();if(mc.player.tickCount%100==0)mc.gui.setOverlayMessage(net.minecraft.network.chat.Component.literal(failure),false);return;}
@@ -224,9 +245,16 @@ public final class RemoteClient {
             catch(IllegalArgumentException ex){failure=ex.getMessage();return;}
             WorldEngine engine=VoxyBridge.acquire(mc.level);if(engine==null)return;
             var created=createSession(engine,mc.level,hello,bands);
-            initialVersions.keySet().removeIf(p->created.plotFilter.test(ChunkPos.getX(p),ChunkPos.getZ(p)));
-            session=created;created.versions.putAll(initialVersions);created.fullRetry.addAll(initialVersions.keySet());created.fullRetry.addAll(lightReady);created.loadedFull.addAll(lightReady);initialVersions.clear();
-            created.offer(()->{try{VoxyBridge.coverage(engine).remote(created.hello.minY(),created.hello.maxY(),created.indexMiB);}catch(RuntimeException e){failed(created,e);}});
+            var coverage=VoxyBridge.coverage(engine);
+            synchronized(coverage){
+                synchronized(initialVersions){
+                    initialVersions.keySet().removeIf(p->created.plotFilter.test(ChunkPos.getX(p),ChunkPos.getZ(p)));
+                    created.versions.putAll(initialVersions);created.fullRetry.addAll(initialVersions.keySet());created.fullRetry.addAll(lightReady);created.loadedFull.addAll(lightReady);initialVersions.clear();
+                    // Queue initialization before publishing the session to network handlers.
+                    created.worker.execute(()->{try{configureCoverage(created,created.indexMiB);}catch(RuntimeException e){failed(created,e);}});
+                    session=created;
+                }
+            }
         }
         Session s=session;
         if(!s.budgetInsufficient.isEmpty()&&mc.player.tickCount%100==0)mc.gui.setOverlayMessage(net.minecraft.network.chat.Component.literal("远景列超出接收信用；请增大接收缓冲后重连，或提高服务端单人发送内存"),false);
@@ -247,8 +275,22 @@ public final class RemoteClient {
         try{return new Session(engine,level,hello,bands);}
         catch(Throwable t){engine.releaseRef();throw t;}
     }
+    private static boolean ownsCoverage(Session s){
+        return session==s&&!s.closed&&DistantConfig.RECEIVE.get();
+    }
+    private static boolean configureCoverage(Session s,int indexMiB){
+        var coverage=VoxyBridge.coverage(s.engine);
+        synchronized(coverage){
+            if(!ownsCoverage(s))return false;
+            coverage.remote(s.hello.minY(),s.hello.maxY(),indexMiB);
+            // Close detaches the hooks without waiting for a worker holding coverage.
+            if(!ownsCoverage(s)){coverage.local();return false;}
+            s.indexMiB=indexMiB;
+            return true;
+        }
+    }
     private static void tick(Session s,Frame input){
-        s.saves.finish();
+        if(!ownsCoverage(s))return;
         s.input=input;s.ticks++;
         drainRemoteDirty(s);
         for(long p:s.vanillaDirty)if(s.vanillaDirty.remove(p))dirty(s,new Protocol.Dirty(s.hello.dimension(),ChunkPos.getX(p),ChunkPos.getZ(p),s.versions.getOrDefault(p,0L),true),p,0);
@@ -287,7 +329,7 @@ public final class RemoteClient {
         }
         int indexMiB=DistantConfig.INDEX_MIB.get();
         boolean indexChanged=s.indexMiB!=indexMiB;
-        if(indexChanged){VoxyBridge.coverage(s.engine).remote(s.hello.minY(),s.hello.maxY(),indexMiB);s.indexMiB=indexMiB;}
+        if(indexChanged&&!configureCoverage(s,indexMiB))return;
         var coverage=VoxyBridge.coverage(s.engine);
         var motion=dev.voxydistant.movement.MovementPrediction.CLIENT.snapshot();
         if(motion.world()!=s.level)return;
@@ -317,7 +359,7 @@ public final class RemoteClient {
             s.budgetInsufficient.keySet().removeIf(p->!inRange(s,ChunkPos.getX(p),ChunkPos.getZ(p)));
             s.retries.moved(p->inRange(s,ChunkPos.getX(p),ChunkPos.getZ(p)),p->desired(s,p),p->urgent(s,p),System.nanoTime());
             send(s,List.of());
-            coverage.active(x,z,radius);
+            synchronized(coverage){if(ownsCoverage(s))coverage.active(x,z,radius);}
         }
         var expired=expireRequests(s,System.nanoTime());
         for(int i=0;i<expired.size();i+=16)send(s,List.of(),expired.subList(i,Math.min(i+16,expired.size())));
@@ -618,7 +660,7 @@ public final class RemoteClient {
                     long lock=System.nanoTime();boolean applied=false;
                     synchronized(coverage){
                         lockWait=System.nanoTime()-lock;DebugLog.end(CLIENT_COVERAGE_LOCK,DebugLog.enabled()?lock:0);
-                        if(session==s&&s.epoch==f.epoch()&&currentRequest(s,position,f.requestId())&&!s.loadedFull.contains(position)&&column.version()>=latest){long apply=DebugLog.start();int conflicts=coverage.conflicts(column.x(),column.z(),s.hello.minY(),s.hello.maxY(),column.version());if(conflicts>0){DebugLog.count(CLIENT_OLD_VERSION_REPLACED);if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);}try{CoarseLodReceiver.receive(s.engine,column,s.registries,true,s.saves);}finally{s.saves.publish();}complete.trace.apply+=DebugLog.end(CLIENT_APPLY,apply);s.applied++;complete.trace.applied++;applied=true;}
+                        if(ownsCoverage(s)&&s.epoch==f.epoch()&&currentRequest(s,position,f.requestId())&&!s.loadedFull.contains(position)&&column.version()>=latest){long apply=DebugLog.start();int conflicts=coverage.conflicts(column.x(),column.z(),s.hello.minY(),s.hello.maxY(),column.version());if(conflicts>0){DebugLog.count(CLIENT_OLD_VERSION_REPLACED);if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);}CoarseLodReceiver.receive(s.engine,column,s.registries,true,s.saves);complete.trace.apply+=DebugLog.end(CLIENT_APPLY,apply);s.applied++;complete.trace.applied++;applied=true;}
                     }
                     result="ok";
                     if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} payload_bytes={} raw_bytes={} reservation={} applied={}",s.epoch,f.transfer(),f.x(),f.z(),f.requestId(),f.level(),f.version(),latest,complete.bytes.length,f.rawLength(),complete.reservation,applied);
@@ -703,14 +745,11 @@ public final class RemoteClient {
                     for(var m:members){if(buffer.remaining()<4||buffer.getInt()!=m.rawLength()||buffer.remaining()<m.rawLength())throw new IllegalArgumentException("Invalid batch column length");buffer.position(buffer.position()+m.rawLength());}
                     if(buffer.hasRemaining())throw new IllegalArgumentException("Trailing batch bytes");
                     buffer.position(4);complete.trace.decode+=DebugLog.end(CLIENT_DECODE,decode);
-                    var batch=s.saves;
                     var coverage=VoxyBridge.coverage(s.engine);
                     long lock=System.nanoTime();
-                    // Save workers snapshot the completed batch, so shared parent
-                    // nodes are not serialized again after each member changes them.
                     synchronized(coverage){
                         lockWait=System.nanoTime()-lock;DebugLog.end(CLIENT_COVERAGE_LOCK,DebugLog.enabled()?lock:0);
-                        try{for(var m:members){
+                        for(var m:members){
                             if(s.closed||s.epoch!=f.epoch())return;
                             int length=buffer.getInt();long p=ChunkPos.asLong(m.x(),m.z());
                             if(s.plotFilter.test(m.x(),m.z())){
@@ -722,10 +761,10 @@ public final class RemoteClient {
                             decode=DebugLog.start();var column=ColumnCodec.decodeRaw(bytes,31);complete.trace.decode+=DebugLog.end(CLIENT_DECODE,decode);
                             validateColumn(s,column,m.x(),m.z(),m.version(),m.level(),f.transfer(),m.requestId());
                             long latest=s.versions.getOrDefault(p,0L);boolean applied=false;
-                            if(session==s&&s.epoch==f.epoch()&&currentRequest(s,p,m.requestId())&&!s.loadedFull.contains(p)&&column.version()>=latest){long apply=DebugLog.start();int conflicts=coverage.conflicts(column.x(),column.z(),s.hello.minY(),s.hello.maxY(),column.version());if(conflicts>0){DebugLog.count(CLIENT_OLD_VERSION_REPLACED);if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);}CoarseLodReceiver.receive(s.engine,column,s.registries,true,batch);complete.trace.apply+=DebugLog.end(CLIENT_APPLY,apply);s.applied++;complete.trace.applied++;applied=true;}
+                            if(ownsCoverage(s)&&s.epoch==f.epoch()&&currentRequest(s,p,m.requestId())&&!s.loadedFull.contains(p)&&column.version()>=latest){long apply=DebugLog.start();int conflicts=coverage.conflicts(column.x(),column.z(),s.hello.minY(),s.hello.maxY(),column.version());if(conflicts>0){DebugLog.count(CLIENT_OLD_VERSION_REPLACED);if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);}CoarseLodReceiver.receive(s.engine,column,s.registries,true,s.saves);complete.trace.apply+=DebugLog.end(CLIENT_APPLY,apply);s.applied++;complete.trace.applied++;applied=true;}
                             if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} raw_bytes={} applied={}",f.epoch(),f.transfer(),m.x(),m.z(),m.requestId(),m.level(),m.version(),latest,m.rawLength(),applied);
                             completed(s,f.epoch(),p,m.requestId(),m.version(),"batch");
-                        }}finally{batch.publish();}
+                        }
                     }
                     result="ok";
                 }catch(RuntimeException e){
@@ -740,15 +779,28 @@ public final class RemoteClient {
     public static void abort(Protocol.Abort a){Session s=session;if(s!=null)s.receive(()->{try{abort(s,a);}catch(RuntimeException e){failed(s,e);}});}
     private static void abort(Session s,Protocol.Abort a){if(s.closed||s.epoch!=a.epoch())return;synchronized(s.assemblies){s.discardedBatches.remove(a.transfer());Assembly removed=s.assemblies.remove(a.transfer());if(removed!=null){s.memory.addAndGet(-removed.reservation);long p=ChunkPos.asLong(removed.header.x(),removed.header.z());if(currentRequest(s,p,removed.header.requestId())){s.pending.remove(p);s.invalid.add(p);}}BatchAssembly batch=s.batchAssemblies.remove(a.transfer());if(batch!=null){s.memory.addAndGet(-batch.reservation);for(var m:batch.header.members()){long p=ChunkPos.asLong(m.x(),m.z());if(currentRequest(s,p,m.requestId())){s.pending.remove(p);s.invalid.add(p);}}}}sendToServer(s,new Protocol.Receipt(a.epoch(),a.transfer()));}
     public static void dirty(Protocol.Dirty d) {
+        if(!DistantConfig.RECEIVE.get()){synchronized(initialVersions){initialVersions.clear();}return;}
         var hello=greeting;if(hello==null||!hello.dimension().equals(d.dimension())){
             if(DebugLog.verbose())DebugLog.log("CLIENT revision_discard dimension={} x={} z={} version={} reason=inactive_dimension",d.dimension(),d.x(),d.z(),d.version());
             return;
         }
         Session s=session;if(s!=null&&s.closed)return;
-        var level=s==null?Minecraft.getInstance().level:s.level;
+        var mc=Minecraft.getInstance();
+        var level=s!=null?s.level:mc==null?null:mc.level;
         if(level!=null&&(s!=null||level.dimension().location().toString().equals(d.dimension()))&&SableBridge.isPlotChunk(level,d.x(),d.z()))return;
         if(DebugLog.verbose())DebugLog.log("CLIENT revision dimension={} x={} z={} version={} vanilla={}",d.dimension(),d.x(),d.z(),d.version(),d.vanilla());
-        long pos=ChunkPos.asLong(d.x(),d.z());if(s==null){initialVersions.merge(pos,d.version(),Math::max);return;}
+        long pos=ChunkPos.asLong(d.x(),d.z());
+        if(s==null)synchronized(initialVersions){
+            if(!DistantConfig.RECEIVE.get()){initialVersions.clear();return;}
+            if(greeting!=hello)return;
+            s=session;
+            if(s==null){
+                initialVersions.merge(pos,d.version(),Math::max);
+                if(initialVersions.size()>INITIAL_VERSION_LIMIT)initialVersions.pollFirstEntry();
+                return;
+            }
+        }
+        if(!ownsCoverage(s)||s.hello!=hello||s.plotFilter.test(d.x(),d.z()))return;
         long previous=s.versions.getOrDefault(pos,0L);s.versions.merge(pos,d.version(),Math::max);
         invalidateSnapshots(s,d.x(),d.z());
         if(d.vanilla())s.vanillaDirty.add(pos);
@@ -803,12 +855,15 @@ public final class RemoteClient {
         s.fullRetry.add(pos);
         // Keep the existing render hierarchy while requiring a fresh revision for cache hits.
         var coverage=VoxyBridge.coverage(s.engine);
-        coverage.restrict(d.x(),d.z(),s.hello.minY(),s.hello.maxY(),d.version());
-        // A delayed directory reply must compare against the restricted column, not its old cached stamp.
-        s.discovery.updated(pos,coverage.directoryColumn(d.x(),d.z()));
+        synchronized(coverage){
+            if(!ownsCoverage(s))return;
+            coverage.restrict(d.x(),d.z(),s.hello.minY(),s.hello.maxY(),d.version());
+            // A delayed directory reply must compare against the restricted column, not its old cached stamp.
+            s.discovery.updated(pos,coverage.directoryColumn(d.x(),d.z()));
+        }
     }
-    public static boolean handles(WorldEngine world){Session s=session;return s!=null&&!s.closed&&s.engine==world;}
-    public static float renderRadiusSquared(){Session s=session;if(s==null||s.closed)return -1;float blocks=Math.min(s.radius,VoxyBridge.radiusChunks())*16f;return blocks*blocks;}
+    public static boolean handles(WorldEngine world){Session s=session;return s!=null&&s.engine==world&&ownsCoverage(s);}
+    public static float renderRadiusSquared(){Session s=session;if(s==null||!ownsCoverage(s))return -1;float blocks=Math.min(s.radius,VoxyBridge.radiusChunks())*16f;return blocks*blocks;}
     public static void lightPending(net.minecraft.client.multiplayer.ClientLevel level,int x,int z){
         if(SableBridge.isPlotChunk(level,x,z))return;
         if(lightLevel!=level){lightLevel=level;lightReady.clear();}
@@ -825,20 +880,28 @@ public final class RemoteClient {
     public static void unload(LevelChunk chunk){
         if(SableBridge.isPlotChunk(chunk))return;
         long p=chunk.getPos().toLong();lightReady.remove(p);
-        Session s=session;if(s==null||s.closed||chunk.getLevel()!=s.level)return;
+        Session s=session;
+        if(s==null){
+            var mc=Minecraft.getInstance();
+            if(mc!=null&&chunk.getLevel()==mc.level)synchronized(initialVersions){
+                if(greeting!=null&&greeting.dimension().equals(chunk.getLevel().dimension().location().toString()))initialVersions.remove(p);
+            }
+            return;
+        }
+        if(s.closed||chunk.getLevel()!=s.level)return;
         s.loadedFull.remove(p);s.fullRetry.remove(p);s.captures.remove(p);s.captureRequested.remove(p);s.unloaded.add(p);
         invalidateSnapshots(s,chunk.getPos().x,chunk.getPos().z);
     }
     public static boolean full(WorldEngine world,LevelChunk chunk) {
         if(SableBridge.isPlotChunk(chunk))return true;
-        Session s=session;if(s==null||s.engine!=world||s.closed)return false;
+        Session s=session;if(s==null||s.engine!=world||!ownsCoverage(s))return false;
         if(maintenancePaused)return true;
         long p=chunk.getPos().toLong();s.loadedFull.add(p);
         if(s.captures.putIfAbsent(p,0)==null)invalidateSnapshots(s,chunk.getPos().x,chunk.getPos().z);return true;
     }
     public static void snapshot(WorldEngine world,LevelChunkSection section,int x,int y,int z,DataLayer block,DataLayer sky) {
         if(maintenancePaused)return;
-        Session s=session;if(s==null||s.engine!=world||s.closed||SableBridge.isPlotChunk(s.level,x,z))return;
+        Session s=session;if(s==null||s.engine!=world||!ownsCoverage(s)||SableBridge.isPlotChunk(s.level,x,z))return;
         long key=SectionPos.asLong(x,y,z);
         s.latestSnapshots.remove(key);s.sectionCaptures.add(key);
     }
@@ -932,14 +995,17 @@ public final class RemoteClient {
     }
     public static void close(){
         Session s=session;if(s==null)return;
-        s.closed=true;LockSupport.unpark(s.workerThread);session=null;me.cortex.voxy.common.world.remote.RemoteLodHooks.radiusSquared=-1;
-        if(DebugLog.enabled()){
-            DebugLog.log("CLIENT close world={} dimension={} epoch={} applied={} payload_bytes={} pending={} reserved_bytes={} worker_queue={} blocked_attempts={} retry_reasons={} request_state_ticks={}",s.hello.world(),s.hello.dimension(),s.epoch,s.applied,s.received,s.pending.size(),s.memory.get(),s.worker.getQueue().size(),s.requestBlocks,s.retryReasons,s.requestStates);
-            DebugLog.timings("CLIENT");me.cortex.voxy.common.world.remote.RemoteLodDiagnostics.timings();
-        }
+        s.closed=true;session=null;me.cortex.voxy.common.world.remote.RemoteLodHooks.radiusSquared=-1;
+        retired.add(s);
         // Start a worker even if the session closed before processing its first task.
         s.worker.getQueue().clear();s.worker.prestartCoreThread();
-        s.worker.shutdown();LockSupport.unpark(s.workerThread);retired.add(s);
+        s.worker.shutdown();LockSupport.unpark(s.workerThread);
+        try{
+            if(DebugLog.enabled()){
+                DebugLog.log("CLIENT close world={} dimension={} epoch={} applied={} payload_bytes={} pending={} reserved_bytes={} worker_queue={}",s.hello.world(),s.hello.dimension(),s.epoch,s.applied,s.received,s.pending.size(),s.memory.get(),s.worker.getQueue().size());
+                DebugLog.timings("CLIENT");me.cortex.voxy.common.world.remote.RemoteLodDiagnostics.timings();
+            }
+        }catch(RuntimeException e){LOG.warn("Voxy Distant close diagnostics failed",e);}
     }
     public static void shutdown(){shutdown(10_000,1_000);}
     static void shutdown(long gracefulMillis,long forcedMillis){

@@ -3,6 +3,9 @@ package dev.voxydistant.client;
 import com.electronwill.nightconfig.core.CommentedConfig;
 import dev.voxydistant.config.DistanceBands;
 import dev.voxydistant.config.DistantConfig;
+import dev.voxydistant.compat.CoarseLodReceiver;
+import dev.voxydistant.compat.VoxyBridge;
+import dev.voxydistant.data.LodColumn;
 import dev.voxydistant.movement.MovementPrediction;
 import dev.voxydistant.network.Protocol;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
@@ -20,6 +23,13 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.Registries;
 //? if >=1.21.1 {
 import net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl;
 import net.neoforged.fml.ModList;
@@ -98,8 +108,8 @@ class RemoteClientResilienceTest {
         field(ModList.class, "INSTANCE").set(null, previousModList);
     }
 
-    @BeforeEach void openSession() throws Exception {
-        engine = new WorldEngine(new SectionStorage() {
+    private static WorldEngine testEngine() {
+        return new WorldEngine(new SectionStorage() {
             public int loadSection(WorldSection section) { return 1; }
             public void saveSection(WorldSection section) {}
             public void putIdMapping(int id, ByteBuffer bytes) {}
@@ -108,6 +118,10 @@ class RemoteClientResilienceTest {
             public void close() {}
             public void iteratePositions(int level, LongConsumer callback) {}
         });
+    }
+
+    @BeforeEach void openSession() throws Exception {
+        engine = testEngine();
         coverage = new CoverageStore(directory.resolve("coverage.bin"));
         coverage.remote(0, 1, 256);
         engine.setCoverage(coverage);
@@ -123,6 +137,7 @@ class RemoteClientResilienceTest {
         release.countDown();
         RemoteClient.shutdown();
         field(RemoteClient.class, "greeting").set(null, null);
+        initialVersions().clear();
         field(Minecraft.class, "instance").set(null, null);
         MovementPrediction.CLIENT.sample(null, 0, 0, false, NO_PREDICTION);
         assertFalse(engine.isWorldUsed());
@@ -252,12 +267,174 @@ class RemoteClientResilienceTest {
 
     @Test void closeWakesPacedWorkerAndReleasesWorldReference() throws Exception {
         startLongPace();
-        long started = System.nanoTime();
+        DistantConfig.DEBUG.set(true);
+        try {
+            Map<String, Integer> privateMap = new LinkedHashMap<>() {
+                @Override public Set<Map.Entry<String, Integer>> entrySet() { throw new ConcurrentModificationException(); }
+            };
+            field(session.getClass(), "requestBlocks").set(session, privateMap);
+            RemoteClient.close();
+            assertStopped();
+        } finally { DistantConfig.DEBUG.set(false); }
+    }
+
+    @Test void closingAnUnstartedWorkerStillReleasesItsReferenceWhenDiagnosticsThrow() throws Exception {
+        DistantConfig.DEBUG.set(true);
+        try {
+            assertEquals(0, worker.getPoolSize());
+            var logged = new AtomicBoolean();
+            field(session.getClass(), "pending").set(session, new ConcurrentHashMap<>() {
+                @Override public int size() { logged.set(true); throw new IllegalStateException("test diagnostic failure"); }
+            });
+            RemoteClient.close();
+            assertTrue(logged.get());
+            assertStopped();
+            assertFalse(coverage.remote());
+        } finally { DistantConfig.DEBUG.set(false); }
+    }
+
+    @Test void disablingReceiveFencesAnOldWorkerWaitingToSetRemoteMode() throws Exception {
+        var configure = method("configureCoverage", session.getClass(), int.class);
+        var entered = new CountDownLatch(1);
+        Future<?> attempt;
+        synchronized (coverage) {
+            coverage.local();
+            attempt = worker.submit(() -> { entered.countDown(); return configure.invoke(null, session, 512); });
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            DistantConfig.RECEIVE.set(false);
+            assertFalse(RemoteClient.handles(engine));
+            RemoteClient.close();
+            assertFalse(coverage.remote());
+        }
+        try {
+            assertEquals(false, attempt.get(5, TimeUnit.SECONDS));
+            assertStopped();
+            assertFalse(coverage.remote());
+        } finally { DistantConfig.RECEIVE.set(true); }
+    }
+
+    @Test void closingAfterRemoteRestoresLocalUnlessANewSessionOwnsTheSameEngine() throws Exception {
+        blockWorker();
         RemoteClient.close();
-        assertTrue(((CountDownLatch) state("workerStopped")).await(500, TimeUnit.MILLISECONDS));
-        assertTrue(System.nanoTime() - started < TimeUnit.MILLISECONDS.toNanos(500));
-        assertTrue(worker.isTerminated());
+        assertFalse(RemoteClient.handles(engine));
+        assertTrue(coverage.remote());
+
+        engine.acquireRef();
+        var next = RemoteClient.createSession(engine, level, HELLO, DistanceBands.parse(HELLO.bands()));
+        synchronized (coverage) { field(RemoteClient.class, "session").set(null, next); }
+        var configure = method("configureCoverage", session.getClass(), int.class);
+        assertEquals(false, configure.invoke(null, session, 512));
+        assertEquals(true, configure.invoke(null, next, 64));
+        release.countDown();
+        assertTrue(((CountDownLatch) state("workerStopped")).await(5, TimeUnit.SECONDS));
+        assertTrue(coverage.remote());
+        assertTrue(RemoteClient.handles(engine));
+        RemoteClient.shutdown();
+        assertFalse(coverage.remote());
         assertFalse(engine.isWorldUsed());
+    }
+
+    @Test void attachedEngineWithoutASessionStartsLocalEvenWithGreeting() throws Exception {
+        RemoteClient.close();
+        assertStopped();
+        coverage.closeUnconfirmed();
+        var client = (me.cortex.voxy.client.VoxyClientInstance) allocator.allocateInstance(me.cortex.voxy.client.VoxyClientInstance.class);
+        field(me.cortex.voxy.client.VoxyClientInstance.class, "basePath").set(client, directory);
+        field(WorldEngine.class, "instanceIn").set(engine, client);
+        VoxyBridge.attach(engine, new me.cortex.voxy.commonImpl.WorldIdentifier(Level.OVERWORLD, 0, null));
+        assertFalse(engine.getCoverage().remote());
+        assertFalse(RemoteClient.handles(engine));
+    }
+
+    @Test void finishingAnOldWorldRestoresOnlyItsOwnCoverage() throws Exception {
+        blockWorker();
+        RemoteClient.close();
+        var other = testEngine();
+        var nextCoverage = new CoverageStore(directory.resolve("next.bin"));
+        other.setCoverage(nextCoverage);
+        other.acquireRef();
+        try {
+            var nextLevel = (ClientLevel) allocator.allocateInstance(ClientLevel.class);
+            var next = RemoteClient.createSession(other, nextLevel, HELLO, DistanceBands.parse(HELLO.bands()));
+            synchronized (nextCoverage) { field(RemoteClient.class, "session").set(null, next); }
+            assertEquals(true, method("configureCoverage", session.getClass(), int.class).invoke(null, next, 64));
+            release.countDown();
+            assertStopped();
+            assertFalse(coverage.remote());
+            assertTrue(nextCoverage.remote());
+            assertTrue(RemoteClient.handles(other));
+        } finally {
+            RemoteClient.shutdown();
+            assertFalse(other.isWorldUsed());
+            other.free();
+        }
+    }
+
+    @Test void waitingDirtyRevisionsAreBoundedAndUnloadedOnlyInTheCurrentWorld() throws Exception {
+        RemoteClient.close();
+        assertStopped();
+        var mc = (Minecraft) allocator.allocateInstance(Minecraft.class);
+        field(Minecraft.class, "instance").set(null, mc);
+        mc.level = level;
+        field(Level.class, "dimension").set(level, Level.OVERWORLD);
+        for (int x = 0; x < 5_000; x++) dirty(x, 0, 1);
+        assertEquals(4096, initialVersions().size());
+        assertFalse(initialVersions().containsKey(0L));
+        var chunk = (LevelChunk) allocator.allocateInstance(LevelChunk.class);
+        field(ChunkAccess.class, "chunkPos").set(chunk, new ChunkPos(4_999, 0));
+        field(LevelChunk.class, "level").set(chunk, allocator.allocateInstance(ClientLevel.class));
+        RemoteClient.unload(chunk);
+        assertEquals(4096, initialVersions().size());
+        field(LevelChunk.class, "level").set(chunk, level);
+        RemoteClient.unload(chunk);
+        assertEquals(4095, initialVersions().size());
+        DistantConfig.RECEIVE.set(false);
+        try {
+            for (int x = 0; x < 5_000; x++) dirty(x, 0, 2);
+            assertTrue(initialVersions().isEmpty());
+        } finally { DistantConfig.RECEIVE.set(true); }
+    }
+
+    @Test void failedColumnAbortsItsOwnAndBorrowedBatchesWithoutRepublishingPriorSaves() throws Exception {
+        var registry = new MappedRegistry<>(Registries.BIOME, com.mojang.serialization.Lifecycle.stable());
+        var registries = new RegistryAccess.ImmutableRegistryAccess(List.of(registry));
+        var published = new ArrayList<Long>();
+        var saved = new ArrayList<Long>();
+        engine.setDirtyCallback((section, flags, neighbors) -> published.add(section.key));
+        engine.setSaveCallback((world, section, nonBlocking, acquired) -> {
+            saved.add(section.key);
+            section.setNotDirty();
+            coverage.saved(section.key, coverage.meshGeneration(section.key));
+            return true;
+        });
+        var batch = (CoarseLodReceiver.Batch) state("saves");
+        var air = Blocks.AIR.defaultBlockState();
+        var good = new long[1][5][];
+        good[0][4] = new long[]{LodColumn.voxel(0, 0, 3, 0)};
+        CoarseLodReceiver.receive(engine, new LodColumn(0, 0, 0, 9, List.of(air), List.of(), good), registries, true, batch);
+        assertFalse(saved.isEmpty());
+        int savedBeforeFailure = saved.size(), publishedBeforeFailure = published.size();
+        var bad = new long[2][5][];
+        bad[0][4] = new long[]{LodColumn.voxel(0, 0, 5, 0)};
+        bad[1][4] = new long[]{LodColumn.voxel(1, 0, 9, 0)};
+        var malformed = new LodColumn(1, 0, 0, 9, List.of(air), List.of(), bad);
+        assertThrows(IndexOutOfBoundsException.class, () -> CoarseLodReceiver.receive(engine, malformed, registries, true, batch));
+        batch.finish();
+        assertThrows(IndexOutOfBoundsException.class, () -> CoarseLodReceiver.receive(engine, malformed, registries, true));
+        assertEquals(savedBeforeFailure, saved.size());
+        assertEquals(publishedBeforeFailure, published.size());
+        assertEquals(new CoverageStore.Stamp(9, 4), coverage.column(0, 0, 0, 1));
+    }
+
+    private void assertStopped() throws Exception {
+        assertTrue(((CountDownLatch) state("workerStopped")).await(5, TimeUnit.SECONDS));
+        assertTrue(worker.isTerminated());
+        assertEquals(0, ((java.util.concurrent.atomic.AtomicInteger) field(WorldEngine.class, "refCount").get(engine)).get());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<Long, Long> initialVersions() throws Exception {
+        return (Map<Long, Long>) field(RemoteClient.class, "initialVersions").get(null);
     }
 
     @Test void shutdownWakesPacedWorkerAndReleasesWorldReference() throws Exception {

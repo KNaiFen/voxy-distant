@@ -527,6 +527,8 @@ class ClientIsolationTest {
         attachBuild(entries.get(bad.key()), CompletableFuture.failedFuture(new IllegalStateException("damaged test track")));
         attachBuild(entries.get(overBudget.key()), CompletableFuture.completedFuture(new CreateTrackModels.Built(List.of(), 196, 1, 0, null, 0, 0)));
         attachBuild(entries.get(good.key()), CompletableFuture.completedFuture(new CreateTrackModels.Built(List.of(), 96, 1, 0, null, 0, 0)));
+        for (var entry : entries.values()) set(entry.getClass(), "buildTemplates", entry, List.of());
+        set(TrackClient.class, "pending", null, 3);
         set(TrackClient.class, "cpuReserved", null, 3 * 256L);
         set(TrackClient.class, "gpuReserved", null, 3 * 128L);
         assertDoesNotThrow(() -> TrackClient.tick(false));
@@ -544,6 +546,115 @@ class ClientIsolationTest {
         TrackClient.close();
         assertEquals(0L, TrackClient.diagnostics().get("trackCpuReserved"));
         assertEquals(0L, TrackClient.diagnostics().get("trackGpuReserved"));
+    }
+
+    @Test void trackResidencyReclaimsAcrossFramesIncludingVanillaOwnedMeshes() throws Exception {
+        var entries = map(TrackClient.class, "entries");
+        var candidates = new ArrayList<Object>();
+        long now = 6_000_000_000L, limit = 64L << 20;
+        for (int i = 0; i < 12; i++) {
+            var track = curve(OVERWORLD, i * 2);
+            TrackClient.add(new TrackPackets.Added(EPOCH, track));
+            var entry = entries.get(track.key());
+            var type = entry.getClass();
+            set(type, "ready", entry, true);
+            set(type, "gpuReserved", entry, i == 0 ? limit - 11 : 1L);
+            if (i == 0) set(type, "demanded", entry, true);
+            if (i == 1) set(type, "lastDraw", entry, now - 1);
+            if (i == 2) set(type, "near", entry, true);
+            candidates.add(entry);
+        }
+        set(TrackClient.class, "gpuReserved", null, limit);
+        var reclaim = method(TrackClient.class, "reclaim", long.class, long.class);
+        set(TrackClient.class, "residencyChecked", null, 0);
+        reclaim.invoke(null, 9L, now);
+        assertEquals(limit - 6, TrackClient.diagnostics().get("trackGpuReserved"));
+        set(TrackClient.class, "residencyChecked", null, 0);
+        reclaim.invoke(null, 9L, now);
+        assertEquals(limit - 9, TrackClient.diagnostics().get("trackGpuReserved"));
+        var type = candidates.getFirst().getClass();
+        assertEquals(false, read(type, "sleeping", candidates.get(0)));
+        assertEquals(false, read(type, "sleeping", candidates.get(1)));
+        assertEquals(true, read(type, "sleeping", candidates.get(2)));
+        assertEquals(false, read(type, "sleeping", candidates.getLast()));
+    }
+
+    @Test void fullTemplateTablesEvictUnreferencedKeysAndRetainOldGenerationUntilTheWorkerDrains() throws Exception {
+        var states = BuiltInRegistries.BLOCK.stream().limit(66).map(Block::defaultBlockState).toList();
+        var section = new TrackData.StraightChunk(new TrackData.ChunkKey(OVERWORLD, 7, 7), 1,
+                List.of(new TrackData.Block(2048 << 8, states.get(0))), 0);
+        TrackClient.add(new TrackPackets.StraightAdded(EPOCH, section));
+        var entries = map(TrackClient.class, "entries");
+        var target = entries.values().iterator().next();
+        var type = target.getClass();
+        var templateType = Class.forName(TrackClient.class.getName() + "$Template");
+        var constructor = templateType.getDeclaredConstructor(CreateTrackModels.Capture.class);
+        constructor.setAccessible(true);
+        var templates = map(TrackClient.class, "templates");
+        for (int i = 0; i < 16; i++)
+            templates.put(ResourceLocation.tryParse("test:curve_" + i), constructor.newInstance(allocate(CreateTrackModels.Capture.class)));
+        for (int i = 0; i < 64; i++)
+            templates.put(states.get(i), constructor.newInstance(allocate(CreateTrackModels.Capture.class)));
+        set(TrackClient.class, "curveTemplates", null, 16);
+        set(TrackClient.class, "straightTemplates", null, 64);
+        var pinnedStraight = templates.get(states.get(1));
+        var curveKey = ResourceLocation.tryParse("test:curve_0");
+        var pinnedCurve = templates.get(curveKey);
+        set(templateType, "users", pinnedStraight, 1);
+        set(templateType, "users", pinnedCurve, 1);
+        var evict = method(TrackClient.class, "evictTemplate", boolean.class, type);
+        assertEquals(true, evict.invoke(null, false, target));
+        assertTrue(templates.containsKey(states.get(0)));
+        assertTrue(templates.containsKey(states.get(1)));
+        assertFalse(templates.containsKey(states.get(2)));
+        assertEquals(true, evict.invoke(null, true, target));
+        assertTrue(templates.containsKey(curveKey));
+        assertEquals(78, TrackClient.diagnostics().get("trackTemplates"));
+
+        var track = curve(OVERWORLD, 0);
+        TrackClient.add(new TrackPackets.Added(EPOCH, track));
+        var curveEntry = entries.get(track.key());
+        var future = new CompletableFuture<CreateTrackModels.Built>();
+        var curveFuture = new CompletableFuture<CreateTrackModels.Built>();
+        set(type, "future", target, future);
+        set(type, "future", curveEntry, curveFuture);
+        set(type, "buildTemplates", target, List.of(pinnedStraight));
+        set(type, "buildTemplates", curveEntry, List.of(pinnedCurve));
+        set(TrackClient.class, "pending", null, 2);
+        TrackClient.reload();
+        assertTrue(templates.isEmpty());
+        assertEquals(2, TrackClient.diagnostics().get("trackTemplates"));
+        TrackClient.drainRetired();
+        assertEquals(2, TrackClient.diagnostics().get("trackTemplates"));
+        future.cancel(false);
+        curveFuture.cancel(false);
+        TrackClient.drainRetired();
+        assertEquals(0, TrackClient.diagnostics().get("trackTemplates"));
+    }
+
+    @Test void oversizedStraightDoesNotHoldCaptureAndCompletedUploadGetsTheNextFrame() throws Exception {
+        var states = BuiltInRegistries.BLOCK.stream().limit(65).map(Block::defaultBlockState).toList();
+        var blocks = new ArrayList<TrackData.Block>();
+        for (int i = 0; i < states.size(); i++) blocks.add(new TrackData.Block((2048 << 8) + i, states.get(i)));
+        TrackClient.add(new TrackPackets.StraightAdded(EPOCH,
+                new TrackData.StraightChunk(new TrackData.ChunkKey(OVERWORLD, 8, 8), 1, blocks, 0)));
+        var entries = map(TrackClient.class, "entries");
+        var oversized = entries.values().iterator().next();
+        var type = oversized.getClass();
+        assertEquals("track-template-capacity", read(type, "failure", oversized));
+        var capture = curve(OVERWORLD, 0);
+        var built = curve(OVERWORLD, 2);
+        TrackClient.add(new TrackPackets.Added(EPOCH, capture));
+        TrackClient.add(new TrackPackets.Added(EPOCH, built));
+        var capturing = entries.get(capture.key());
+        var upload = entries.get(built.key());
+        set(type, "demanded", capturing, true);
+        set(type, "demanded", upload, true);
+        set(type, "built", upload, new CreateTrackModels.Built(List.of(new float[]{Float.NaN}), 4, 1, 0, null, 1, 0));
+        set(TrackClient.class, "uploadFirst", null, true);
+        assertEquals(true, method(TrackClient.class, "renderWork", boolean.class, long.class).invoke(null, true, 1L));
+        assertEquals("mesh-upload", read(type, "failure", upload)); // Reached upload without a GL context.
+        assertNull(read(type, "failure", capturing));
     }
 
     @Test void sublevelRejectsOverflowingFragmentAndReturnsCreditOnce() throws Exception {
