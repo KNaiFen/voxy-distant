@@ -126,6 +126,7 @@ public final class GenerationController {
         private final Set<ChunkPos> discoveryRetries=new HashSet<>();
         private dev.voxydistant.movement.RequestShape shape;
         private boolean discoveryChanged,discoveryReset,discoveryBusy=true;
+        private long discoveryRetryAt;
         private long discoveryChecks,discoveryBoundaryChecks;
         private final ConcurrentLinkedQueue<Conversion> finished = new ConcurrentLinkedQueue<>();
         private final AtomicLong memory = new AtomicLong();
@@ -228,7 +229,15 @@ public final class GenerationController {
             var plotFilter=SableBridge.plotFilter(level);
             if(discoveryTask!=null){
                 if(!discoveryTask.isDone())return;
-                var result=discoveryTask.join();discoveryTask=null;
+                var task=discoveryTask;discoveryTask=null;
+                DiscoveryResult result;
+                try { result=task.join(); }
+                catch (CompletionException | CancellationException e) {
+                    discoveryFailed(e);
+                    discoveryReset=true;discoveryBusy=true;
+                    discoveryRetryAt=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+                    return;
+                }
                 discoveryBusy=result.busy;discoveryChecks=result.checks;discoveryBoundaryChecks=result.boundaryChecks;
                 if(!discoveryReset)for(var pos:result.candidates){
                     if(plotFilter.test(pos.x,pos.z))continue;
@@ -236,6 +245,7 @@ public final class GenerationController {
                     else discoveryRetries.add(pos);
                 }
             }
+            if(discoveryRetryAt!=0&&System.nanoTime()-discoveryRetryAt<0)return;
             if(!candidates.isEmpty()||!discoveryBusy&&!discoveryChanged&&discoveryRetries.isEmpty()&&!discoveryReset)return;
             int remaining=Math.max(0,cap-generating.size()-converting.size());if(remaining==0)return;
             // The planner owns discovery and coverage reads. The server only handles
@@ -325,18 +335,29 @@ public final class GenerationController {
 
         boolean releaseIfFinished() {
             if (!workers.isTerminated()) return false;
-            if(discoveryTask!=null){discoveryTask.join();discoveryTask=null;}
-            drainFinished();
-            if (!released) { engine.releaseRef(); released = true; }
+            if (released) return true;
+            try {
+                try {
+                    var task=discoveryTask;discoveryTask=null;
+                    if(task!=null)try { task.join(); }
+                    catch (CompletionException | CancellationException e) { discoveryFailed(e); }
+                } finally { drainFinished(); }
+            } finally { released=true;engine.releaseRef(); }
             return true;
         }
 
+        private void discoveryFailed(RuntimeException e) {
+            failure="区块发现失败："+e;
+            LOG.error("Distant discovery failed",e);
+        }
+
         void awaitClosed() {
+            boolean interrupted=false;
             try {
-                // Only cancellation cleanup: conversion checks cancellation between sections.
-                while (!workers.awaitTermination(1, TimeUnit.SECONDS)) LOG.debug("Waiting for distant conversion cleanup");
-            } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException("Interrupted during Voxy Distant shutdown", e); }
-            releaseIfFinished();
+                while(!workers.isTerminated())try{workers.awaitTermination(1,TimeUnit.SECONDS);}
+                catch(InterruptedException e){interrupted=true;}
+                releaseIfFinished();
+            }finally{if(interrupted)Thread.currentThread().interrupt();}
         }
 
         private static final class Pending {

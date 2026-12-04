@@ -10,6 +10,7 @@
     "ChunkPriorityMixin",
     "SorterAccessor",
     "ServerChunkMapMixin",
+    "RegionStorageMixin",
     "ServerBlockMixin",
     "ServerChunkCacheBlockChangeMixin",
     "ServerLightMixin",

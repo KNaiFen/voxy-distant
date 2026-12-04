@@ -92,13 +92,13 @@ public final class SableSources {
         catch (RuntimeException | LinkageError e) { warn("discover", e); }
     }
 
-    public static void stop() {
+    public static void stop(MinecraftServer server, boolean worldsClosed) {
         var current = instance;
-        if (current == null) return;
+        if (current == null || current.server != server) return;
         instance = null; // The container may notify removal again as its level closes.
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2000);
         try {
-            levels: for (var level : current.server.getAllLevels()) {
+            levels: for (var level : worldsClosed ? java.util.List.<ServerLevel>of() : current.server.getAllLevels()) {
                 if (SableBridge.serverFailed()) break;
                 var container = current.bridge.container(level);
                 if (container == null) continue;

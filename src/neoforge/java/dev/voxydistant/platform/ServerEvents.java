@@ -1,6 +1,5 @@
 package dev.voxydistant.platform;
 
-import com.mojang.logging.LogUtils;
 import dev.voxydistant.compat.create.CreateSources;
 import dev.voxydistant.compat.sable.SableSources;
 import dev.voxydistant.server.RemoteServer;
@@ -20,11 +19,8 @@ public final class ServerEvents {
     public static void register() {
         var bus = NeoForge.EVENT_BUS;
         bus.addListener((ServerStartedEvent e) -> { RemoteServer.start(e.getServer()); ObjectServer.start(e.getServer()); SableSources.start(e.getServer()); });
-        bus.addListener((ServerStoppingEvent e) -> {
-            stop("Sable LOD", SableSources::stop);
-            stop("remote terrain", RemoteServer::stop);
-            stop("distant objects", ObjectServer::stop);
-        });
+        bus.addListener((ServerStoppingEvent e) -> ServerShutdown.stop(e.getServer(), false));
+        bus.addListener((ServerStoppedEvent e) -> ServerShutdown.stop(e.getServer(), true));
         bus.addListener((ServerTickEvent.Post e) -> {
             RemoteServer.serverTick(); SableSources.serverTick(); ObjectServer.serverTick();
         });
@@ -48,11 +44,6 @@ public final class ServerEvents {
                 CreateSources.serverTick(e.getServer());
             });
         }
-    }
-
-    private static void stop(String service, Runnable stop) {
-        try { stop.run(); }
-        catch (RuntimeException | LinkageError e) { LogUtils.getLogger().warn("Could not stop {}", service, e); }
     }
 
     private static void replace(net.minecraft.world.entity.player.Player entity) {

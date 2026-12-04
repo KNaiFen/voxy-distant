@@ -154,4 +154,51 @@ class LodDatabaseDirectoryTest {
             assertNotNull(db.pendingValue(newerRefreshKey));
         }
     }
+
+    @Test void legacyWatermarkIncludesMetadataPendingAndColumnHeadersAndReservesAcrossClockRollback() throws Exception {
+        RocksDB.loadLibrary();
+        try(var options=new Options().setCreateIfMissing(true);var legacy=RocksDB.open(options,directory.toString())){
+            legacy.put(key(0,0),body(200));
+            legacy.put(key(1,0),new byte[]{99});
+            var meta=ByteBuffer.allocate("minecraft:overworld".length()+12).put((byte)5)
+                    .put("minecraft:overworld".getBytes(java.nio.charset.StandardCharsets.UTF_8)).put((byte)0)
+                    .putInt(0).putInt(0).putShort((short)1).array();
+            legacy.put(meta,new LodDatabase.Metadata(300,400,31).encode());
+            legacy.put(LodDatabase.key("minecraft:overworld",2,2),ByteBuffer.allocate(8).putLong(350).array());
+            legacy.put(LodDatabase.key("minecraft:overworld",3,3),LodDatabase.pendingValue(450,0));
+        }
+        try(var db=new LodDatabase(directory,8L<<20)){
+            assertEquals(new LodDatabase.VersionRange(450,550),db.reserveVersions(100,100));
+            assertEquals(new LodDatabase.VersionRange(550,650),db.reserveVersions(549,100));
+        }
+        try(var db=new LodDatabase(directory,8L<<20)){
+            assertEquals(new LodDatabase.VersionRange(650,750),db.reserveVersions(5,100));
+            assertTrue(db.storeColumn(key(4,0),body(800),800,31));
+        }
+        try(var db=new LodDatabase(directory,8L<<20)){
+            assertEquals(new LodDatabase.VersionRange(800,900),db.reserveVersions(5,100));
+        }
+    }
+
+    @Test void staleImportAndInvalidationCannotLowerVersionAndPlotDeletionUsesObservedVersion() {
+        try(var db=new LodDatabase(directory,8L<<20)){
+            var invalid=LodDatabase.key("minecraft:overworld",0,2);
+            var refresh=LodDatabase.key("minecraft:overworld",0,3);
+            var missing=LodDatabase.key("minecraft:overworld",0,4);
+            assertTrue(db.storeColumn(key(0,0),body(40),40,31));
+            db.invalidationsAndMissing(Map.of(invalid,ByteBuffer.allocate(8).putLong(50).array(),
+                    refresh,LodDatabase.pendingValue(50,0),missing,LodDatabase.pendingValue(0,0)),List.of());
+            var observed=db.pending(3,null,1).entries();
+            db.invalidationsAndMissing(Map.of(invalid,ByteBuffer.allocate(8).putLong(45).array(),
+                    refresh,LodDatabase.pendingValue(60,0)),List.of());
+            db.discardPending(observed);
+            assertFalse(db.importColumn(key(0,0),body(39),39,31));
+            assertFalse(db.importColumn(key(0,0),body(49),49,31));
+            assertEquals(new LodDatabase.Metadata(40,50,31),db.metadata(key(0,0)));
+            assertEquals(60,ByteBuffer.wrap(db.pendingValue(refresh)).getLong());
+            db.discardPending(db.pending(3,null,1).entries());
+            assertNull(db.pendingValue(refresh));
+            assertNotNull(db.pendingValue(missing));
+        }
+    }
 }

@@ -493,8 +493,10 @@ public final class LodClientBenchmark {
                             auditCursor=0;auditedLevels=new int[6];auditedInsufficient=0;
                             if(Boolean.getBoolean("voxyDistant.nodeDiagnostic")){
                                 var renderer=me.cortex.voxy.client.core.IGetVoxyRenderSystem.getNullable();
-                                var batch=new me.cortex.voxy.common.util.MemoryBuffer(8);org.lwjgl.system.MemoryUtil.memPutLong(batch.address,0);
-                                ((me.cortex.voxy.client.core.rendering.hierachical.AsyncNodeManager)LodMetrics.field(renderer,"nodeManager")).submitRequestBatch(batch);
+                                var manager=LodMetrics.field(renderer,"nodeManager");
+                                var submit=manager.getClass().getDeclaredMethod("submitRequestBatch",int.class,me.cortex.voxy.common.util.MemoryBuffer.class);
+                                submit.setAccessible(true);
+                                submit.invoke(manager,0,new me.cortex.voxy.common.util.MemoryBuffer(8));
                             }
                         }
                         else if(command.equals("loaded-audit")){

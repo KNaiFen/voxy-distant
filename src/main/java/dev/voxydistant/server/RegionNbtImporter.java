@@ -6,11 +6,16 @@ import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.nbt.TagTypes;
+import net.minecraft.nbt.TagType;
+import net.minecraft.nbt.visitors.CollectFields;
+import net.minecraft.nbt.visitors.FieldSelector;
 import net.minecraft.resources.RegistryOps;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.Biomes;
@@ -33,8 +38,35 @@ import java.util.Map;
 import java.util.Optional;
 
 /** Reads saved chunk NBT without loading a chunk into a live ServerLevel. */
-final class RegionNbtImporter {
+public final class RegionNbtImporter {
     private static final int LIGHT_BYTES = 2048;
+
+    /** Pending saves visit the same fields without modifying the original tag. */
+    public static final class Scan extends CollectFields {
+        private final long budget;
+        private boolean present;
+        private CompoundTag disk;
+
+        Scan(long budget) {
+            super(new FieldSelector(StringTag.TYPE,"Status"),new FieldSelector(IntTag.TYPE,"xPos"),
+                    new FieldSelector(IntTag.TYPE,"zPos"),new FieldSelector(ListTag.TYPE,ChunkSerializer.SECTIONS_TAG));
+            this.budget=budget;
+        }
+
+        @Override public ValueResult visitRootEntry(TagType<?> type) {
+            present=true;
+            return existenceOnly()?ValueResult.HALT:super.visitRootEntry(type);
+        }
+
+        public boolean existenceOnly(){return budget==0;}
+        public void present(boolean value){present=value;}
+        boolean present(){return present;}
+        CompoundTag result(){return disk!=null?disk:(CompoundTag)getResult();}
+        public void readDisk(DataInput input) throws IOException {
+            try { disk=readNbt(input,budget); }
+            catch(LinkageError e){throw new IOException("LOD chunk tag decoding failed",e);}
+        }
+    }
 
     private final Registry<Biome> biomes;
     private final Holder<Biome> defaultBiome;

@@ -34,6 +34,6 @@ public abstract class ServerChunkMapMixin implements PriorityState.MapAccess, Re
     }
     @Inject(method="save(Lnet/minecraft/world/level/chunk/ChunkAccess;)Z",at=@At("RETURN"))
     private void distant$saved(ChunkAccess chunk,CallbackInfoReturnable<Boolean> ci){
-        RemoteServer.chunkSaved(level,chunk.getPos().x,chunk.getPos().z);
+        if(Boolean.TRUE.equals(ci.getReturnValue()))RemoteServer.chunkSaved(level,chunk.getPos().x,chunk.getPos().z);
     }
 }

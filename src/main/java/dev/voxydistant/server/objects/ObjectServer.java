@@ -136,7 +136,13 @@ public final class ObjectServer {
     private ObjectServer(MinecraftServer server) { this.server = server; }
 
     public static void start(MinecraftServer server) { StraightTrackSources.reset(); instance = new ObjectServer(server); }
-    public static void stop() { if(instance!=null)instance.trainShapes.close(); StraightTrackSources.reset(); instance=null; }
+    public static void stop(MinecraftServer server) {
+        var current=instance;
+        if(current==null||current.server!=server)return;
+        instance=null;
+        try { current.trainShapes.close(); }
+        finally { StraightTrackSources.reset(); }
+    }
     public static void playerJoined(ServerPlayer player) { if(instance!=null)instance.add(player); }
     public static void playerLeft(UUID player) { if(instance!=null)instance.remove(player); }
     public static void playerReplaced(ServerPlayer player) { if(instance!=null)instance.replace(player); }

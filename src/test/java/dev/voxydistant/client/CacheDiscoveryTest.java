@@ -27,6 +27,7 @@ class CacheDiscoveryTest {
         int cached=0;
         while((offset=fill.next())!=null){
             int level=BANDS.select(offset.x(),offset.z(),0,0);
+            cache.beginWrite(offset.x(),offset.z(),MIN_Y,MAX_Y);
             for(int y=MIN_Y;y<MAX_Y;y++)cache.received(offset.x(),y,offset.z(),1,level,false);
             cached++;
         }

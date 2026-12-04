@@ -27,6 +27,9 @@ public final class LodDatabase implements AutoCloseable {
     private static final byte[] COUNT="cached-columns".getBytes(StandardCharsets.UTF_8);
     private static final byte[] COUNT_PROGRESS="cached-columns-progress".getBytes(StandardCharsets.UTF_8);
     private static final byte[] INDEX_PROGRESS="lod-directory-progress-v1".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] VERSION_HIGH="lod-version-high".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] VERSION_RESERVED="lod-version-reserved".getBytes(StandardCharsets.UTF_8);
+    private long versionHigh;
     private volatile boolean indexComplete;
     private volatile long cachedColumns=-1;
     private long counted;
@@ -50,9 +53,13 @@ public final class LodDatabase implements AutoCloseable {
                 .setTableFormatConfig(new BlockBasedTableConfig().setBlockCache(cache))
                 .setMaxOpenFiles(64).setWriteBufferSize(Math.min(cacheBytes / 2, 16L << 20))
                 .setMaxWriteBufferNumber(2).setMaxBackgroundJobs(2);
+        RocksDB opened=null;
+        boolean ready=false;
         try {
             java.nio.file.Files.createDirectories(path);
-            db = RocksDB.open(options, path.toString());
+            db = opened = RocksDB.open(options, path.toString());
+            byte[] high=db.get(VERSION_HIGH);
+            versionHigh=high==null?migrateVersionHigh():ByteBuffer.wrap(high).getLong();
             byte[] count=db.get(COUNT),progress=db.get(COUNT_PROGRESS);
             byte[] index=db.get(INDEX_PROGRESS);indexComplete=index!=null&&index[0]!=0;
             if(count!=null)cachedColumns=ByteBuffer.wrap(count).getLong();
@@ -63,7 +70,56 @@ public final class LodDatabase implements AutoCloseable {
                 iterator.status();
             }
             if(started!=0)DebugLog.log("DATABASE open path={} cache_bytes={} elapsed_ms={}",path,cacheBytes,DebugLog.millis(System.nanoTime()-started));
+            ready=true;
         } catch (RocksDBException | java.io.IOException e) { throw new IllegalStateException("Cannot open LOD database " + path, e); }
+        finally { if(!ready){if(opened!=null)opened.close();writes.close();options.close();cache.close();} }
+    }
+
+    private long migrateVersionHigh() throws RocksDBException {
+        long high=0;
+        try(var it=db.newIterator()){
+            for(it.seek(new byte[]{1});it.isValid();it.next()){
+                byte[] key=it.key();int kind=key[0]&255;
+                if(kind>5)break;
+                long version=switch(kind){
+                    case 1 -> db.get(metadataKey(key))==null ? readableLegacyVersion(it.value(),key).version() : 0;
+                    case 2,3,4 -> ByteBuffer.wrap(it.value()).getLong();
+                    case 5 -> { var m=Metadata.decode(it.value());yield Math.max(m.version(),m.invalid()); }
+                    default -> throw new IllegalStateException("Unknown versioned LOD key");
+                };
+                high=Math.max(high,version);
+            }
+            it.status();
+        }
+        return high;
+    }
+
+    public record VersionRange(long start, long end) {}
+    public synchronized VersionRange reserveVersions(long floor,long size){
+        try(var batch=new WriteBatch();var durable=new WriteOptions().setSync(true)){
+            byte[] previous=db.get(VERSION_RESERVED);
+            long start=Math.max(Math.max(floor,versionHigh),previous==null?0:ByteBuffer.wrap(previous).getLong());
+            long end=Math.addExact(start,size);
+            batch.put(VERSION_HIGH,encodeVersion(versionHigh));
+            batch.put(VERSION_RESERVED,encodeVersion(end));
+            db.write(durable,batch);
+            return new VersionRange(start,end);
+        }catch(RocksDBException e){throw new IllegalStateException("LOD version reservation failed",e);}
+    }
+    private static byte[] encodeVersion(long version){return ByteBuffer.allocate(Long.BYTES).putLong(version).array();}
+    private Metadata readableLegacyVersion(byte[] stored,byte[] key){
+        if(stored==null)return new Metadata(0,0,0);
+        try{return columnHeader(stored,0);}
+        catch(IllegalArgumentException | UncheckedIOException e){
+            com.mojang.logging.LogUtils.getLogger().warn("Unreadable legacy LOD header in {} for {}",path,Arrays.toString(key),e);
+            // An unreadable column remains present so import can replace it without inflating the count.
+            return new Metadata(0,0,31);
+        }
+    }
+    private void writeVersioned(WriteBatch batch,long high) throws RocksDBException {
+        if(high>versionHigh)batch.put(VERSION_HIGH,encodeVersion(high));
+        db.write(writes,batch);
+        versionHigh=Math.max(versionHigh,high);
     }
     public byte[] get(byte[] key) {
         long started=DebugLog.start();byte[] value=null;boolean success=false;
@@ -125,19 +181,8 @@ public final class LodDatabase implements AutoCloseable {
             return new CacheStats(size,cachedColumns);
         }catch(IOException e){throw new UncheckedIOException("LOD cache size failed",e);}
     }
-    public synchronized void importColumn(byte[] key,byte[] value,long version,int mask) {
-        // Import owns the terrain lane. A newer live invalidation stays dirty above this snapshot.
-        boolean absent=!contains(key);
-        try(var batch=new WriteBatch()){
-            byte[] invalid=db.get(keyWithKind(key,2));
-            batch.put(key,value);batch.put(metadataKey(key),new Metadata(version,invalid==null?0:ByteBuffer.wrap(invalid).getLong(),mask).encode());
-            if(absent)addColumn(batch,key);
-            for (int kind = 3; kind <= 4; kind++) {
-                byte[] pendingKey = keyWithKind(key, kind), pending = db.get(pendingKey);
-                if (pending != null && ByteBuffer.wrap(pending).getLong() <= version) batch.delete(pendingKey);
-            }
-            db.write(writes,batch);if(absent)columnAdded(key);
-        }catch(RocksDBException e){throw new IllegalStateException("LOD import write failed",e);}
+    public boolean importColumn(byte[] key,byte[] value,long version,int mask) {
+        return storeColumn(key,value,version,mask);
     }
 
     /** Region-major metadata keys make a directory one contiguous RocksDB range. */
@@ -161,10 +206,13 @@ public final class LodDatabase implements AutoCloseable {
     private Metadata legacyMetadata(byte[] column){
         byte[] stored=get(column),invalid=get(keyWithKind(column,2));long revision=invalid==null?0:ByteBuffer.wrap(invalid).getLong();
         if(stored==null)return new Metadata(0,revision,0);
+        return columnHeader(stored,revision);
+    }
+    private static Metadata columnHeader(byte[] stored,long revision){
         try{
             byte[] header;
             if(stored[0]!=0)try(var stream=new ZstdInputStreamNoFinalizer(new ByteArrayInputStream(stored,5,stored.length-5),com.github.luben.zstd.RecyclingBufferPool.INSTANCE)){header=stream.readNBytes(25);}
-            else header=Arrays.copyOfRange(stored,5,30);
+            else header=Arrays.copyOfRange(stored,5,Math.min(stored.length,30));
             if(header.length!=25)throw new IllegalArgumentException("Truncated LOD header");
             var b=ByteBuffer.wrap(header);int schema=b.getInt();if(schema<1||schema>3)throw new IllegalArgumentException("Unknown LOD schema");
             return new Metadata(b.getLong(16),revision,b.get(24)&31);
@@ -327,13 +375,25 @@ public final class LodDatabase implements AutoCloseable {
     }
     public synchronized void invalidationsAndMissing(Map<byte[],byte[]> entries, Collection<byte[]> checks) {
         try (var batch=new WriteBatch()) {
+            long high=versionHigh;
             for(var entry:entries.entrySet()){
-                byte[] key=entry.getKey();batch.put(key,entry.getValue());
-                if(key[0]==2){byte[] metaKey=metadataKey(key),meta=db.get(metaKey);if(meta!=null){var before=Metadata.decode(meta);batch.put(metaKey,new Metadata(before.version,ByteBuffer.wrap(entry.getValue()).getLong(),before.mask).encode());}}
+                byte[] key=entry.getKey(),previous=db.get(key),value=entry.getValue();
+                long version=ByteBuffer.wrap(value).getLong();
+                long prior=previous==null?0:ByteBuffer.wrap(previous).getLong();
+                if(key[0]==2){
+                    byte[] metaKey=metadataKey(key),meta=db.get(metaKey);
+                    if(meta!=null){
+                        var before=Metadata.decode(meta);
+                        prior=Math.max(prior,before.invalid);
+                        if(version>prior)batch.put(metaKey,new Metadata(before.version,version,before.mask).encode());
+                    }
+                    batch.put(key,encodeVersion(Math.max(prior,version)));
+                }else if(version>=prior)batch.put(key,value);
+                high=Math.max(high,Math.max(prior,version));
             }
             for(byte[] key:checks)if(db.get(key)==null&&db.get(keyWithKind(key,3))==null
                     &&db.get(keyWithKind(key,1))==null)batch.put(key,pendingValue(0,0));
-            db.write(writes,batch);
+            writeVersioned(batch,high);
         }catch(RocksDBException ex){throw new IllegalStateException("LOD invalidation write failed",ex);}
     }
     public synchronized byte[] pendingValue(byte[] key) { return get(key); }
@@ -350,20 +410,31 @@ public final class LodDatabase implements AutoCloseable {
             db.write(writes, batch);
         } catch (RocksDBException e) { throw new IllegalStateException("LOD pending completion failed", e); }
     }
+    public synchronized void discardPending(List<Pending> observed) {
+        try(var batch=new WriteBatch()){
+            for(var entry:observed){
+                byte[] key=key(entry.dimension(),entry.position(),entry.kind()),value=db.get(key);
+                if(value!=null&&ByteBuffer.wrap(value).getLong()==entry.version())batch.delete(key);
+            }
+            db.write(writes,batch);
+        }catch(RocksDBException e){throw new IllegalStateException("LOD plot pending deletion failed",e);}
+    }
     public synchronized boolean storeColumn(byte[] key, byte[] value, long version,int mask) {
         try (var batch = new WriteBatch()) {
             byte[] invalid=db.get(keyWithKind(key,2));
-            if(invalid!=null && ByteBuffer.wrap(invalid).getLong()>version)return false;
-            Metadata before=metadata(key);boolean absent=before.mask()==0;
-            if(before.version()>version)return false;
+            byte[] meta=db.get(metadataKey(key));
+            Metadata before=meta==null?readableLegacyVersion(db.get(key),key):Metadata.decode(meta);
+            long revision=Math.max(before.invalid(),invalid==null?0:ByteBuffer.wrap(invalid).getLong());
+            if(before.version()>version||revision>version)return false;
+            boolean absent=before.mask()==0;
             batch.put(key, value);
-            batch.put(metadataKey(key),new Metadata(version,invalid==null?0:ByteBuffer.wrap(invalid).getLong(),mask).encode());
+            batch.put(metadataKey(key),new Metadata(version,revision,mask).encode());
             if(absent)addColumn(batch,key);
             for (int kind = 3; kind <= 4; kind++) {
                 byte[] pendingKey = keyWithKind(key, kind), pending = db.get(pendingKey);
                 if (pending != null && ByteBuffer.wrap(pending).getLong() <= version) batch.delete(pendingKey);
             }
-            db.write(writes, batch);
+            writeVersioned(batch,version);
             if(absent)columnAdded(key);
             return true;
         } catch (RocksDBException e) { throw new IllegalStateException("LOD column write failed", e); }

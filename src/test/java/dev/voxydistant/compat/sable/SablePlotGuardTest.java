@@ -163,7 +163,7 @@ class SablePlotGuardTest {
             set(SableSources.class, instance, "bridge", bridge);
             set(SableSources.class, instance, "shapes", shapes);
             set(SableSources.class, null, "instance", instance);
-            assertDoesNotThrow(SableSources::stop);
+            assertDoesNotThrow(()->SableSources.stop((MinecraftServer)server,false));
             assertTrue(SableBridge.serverFailed());
             assertFalse(SableSources.active());
             assertThrows(RejectedExecutionException.class, shapes::scan);
@@ -194,7 +194,7 @@ class SablePlotGuardTest {
             persisted.setAccessible(true);
             assertNull(persisted.get(source));
         } finally {
-            SableSources.stop();
+            SableSources.stop((MinecraftServer)server,false);
         }
     }
 
@@ -491,7 +491,7 @@ class SablePlotGuardTest {
         public void close() {
             releaseWorker();
             SableBridge.Capability.SERVER.failed.set(false);
-            SableSources.stop();
+            SableSources.stop(server,false);
         }
 
         private static MethodHandle constant(Class<?> result, Object value) {
