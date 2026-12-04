@@ -6,8 +6,12 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.voxydistant.compat.sable.SableVisualTags;
 import dev.voxydistant.objects.sable.SubLevelData;
 import net.minecraft.client.renderer.RenderType;
+//? if >=1.21.1
+import net.minecraft.client.renderer.Sheets;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.inventory.InventoryMenu;
 import org.joml.Quaterniond;
 import org.joml.Quaternionf;
 import org.joml.Vector3d;
@@ -105,6 +109,42 @@ class SubLevelFidelityTest {
         assertThrows(IllegalStateException.class, () -> {
             for (int i = 0; i <= SubLevelBerCapture.MAX_VERTICES; i++) writeVertex(oversized, i);
             overflow.finish();
+        });
+    }
+
+    @Test void capturesOnlyDefaultTranslucentBlockAtlasItemLayersWithoutGlint() {
+        var atlas = InventoryMenu.BLOCK_ATLAS;
+        var other = ResourceLocation.parse("minecraft:textures/item/test.png");
+        var blockLayer = RenderType.entityTranslucentCull(atlas);
+        var itemLayer = RenderType.itemEntityTranslucentCull(atlas);
+        //? if >=1.21.1 {
+        assertSame(blockLayer, Sheets.translucentCullBlockSheet());
+        assertSame(itemLayer, Sheets.translucentItemSheet());
+        //?}
+
+        var capture = new SubLevelBerCapture();
+        var discard = capture.getBuffer(RenderType.translucent());
+        for (var layer : List.of(RenderType.entityTranslucent(atlas), RenderType.entityTranslucentCull(other),
+                RenderType.itemEntityTranslucentCull(other), RenderType.entityCutout(other),
+                RenderType.glint(), RenderType.entityGlint(), RenderType.lines())) {
+            assertSame(discard, capture.getBuffer(layer), layer::toString);
+        }
+        var blockSheet = capture.getBuffer(blockLayer);
+        var itemSheet = capture.getBuffer(itemLayer);
+        var glint = capture.getBuffer(RenderType.glint());
+        for (int i = 0; i < SubLevelBerCapture.MAX_VERTICES / 2; i++) {
+            writeVertex(blockSheet, 1);
+            writeVertex(itemSheet, 2);
+            writeVertex(glint, 3);
+        }
+        var vertices = capture.finish();
+        int perSheet = SubLevelBerCapture.MAX_VERTICES / 8 * 6;
+        assertEquals(perSheet * 2, vertices.size());
+        assertTrue(vertices.subList(0, perSheet).stream().allMatch(v -> v.x() == 1));
+        assertTrue(vertices.subList(perSheet, vertices.size()).stream().allMatch(v -> v.x() == 2));
+        assertThrows(SubLevelBerCapture.LimitException.class, () -> {
+            writeVertex(itemSheet, 2);
+            capture.finish();
         });
     }
 

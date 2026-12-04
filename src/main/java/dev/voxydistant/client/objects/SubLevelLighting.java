@@ -20,17 +20,23 @@ final class SubLevelLighting {
     }
 
     private final boolean hasSky;
+    private final BlockPos origin;
     private final Long2ByteOpenHashMap emissions = new Long2ByteOpenHashMap(), block = new Long2ByteOpenHashMap(), sky = new Long2ByteOpenHashMap();
     private final Long2ObjectLinkedOpenHashMap<Column> columns = new Long2ObjectLinkedOpenHashMap<>();
     private final LongArrayFIFOQueue lamps = new LongArrayFIFOQueue(), daylight = new LongArrayFIFOQueue();
-    private final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+    private final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(), logicalPos = new BlockPos.MutableBlockPos();
     private ObjectIterator<it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<Column>> scan;
     private Column column;
     private int x, y, z, direct, scanned;
     private boolean skyScanned;
 
     SubLevelLighting(boolean hasSky) {
+        this(hasSky, BlockPos.ZERO);
+    }
+
+    SubLevelLighting(boolean hasSky, BlockPos origin) {
         this.hasSky = hasSky;
+        this.origin = origin;
         sky.defaultReturnValue((byte) -1);
     }
 
@@ -98,7 +104,10 @@ final class SubLevelLighting {
         if (value > 1) pending.enqueue(key);
     }
 
-    private static int opacity(BlockGetter view, BlockPos pos) { return view.getBlockState(pos).getLightBlock(view, pos); }
+    private int opacity(BlockGetter view, BlockPos pos) {
+        logicalPos.setWithOffset(origin, pos);
+        return view.getBlockState(logicalPos).getLightBlock(view, logicalPos);
+    }
     private static boolean validY(int y) { return y >= -2048 && y <= 2047; }
 
     int emission(BlockPos pos) { return validY(pos.getY()) ? emissions.get(pos.asLong()) : 0; }

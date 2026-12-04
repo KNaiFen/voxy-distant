@@ -27,7 +27,7 @@ final class SubLevelBerCapture implements MultiBufferSource {
     private final Predicate<RenderType> layerFilter;
     private int count;
 
-    SubLevelBerCapture() { this(SubLevelBerCapture::isOpaqueAtlas); }
+    SubLevelBerCapture() { this(SubLevelBerCapture::isSupportedAtlasLayer); }
     SubLevelBerCapture(Predicate<RenderType> layerFilter) { this.layerFilter = layerFilter; }
 
     record Vertex(float x, float y, float z, float nx, float ny, float nz, float u, float v, int color, int blockLight) {}
@@ -37,12 +37,13 @@ final class SubLevelBerCapture implements MultiBufferSource {
         return layers.computeIfAbsent(type, ignored -> new Consumer(this, new ArrayList<>()));
     }
 
-    private static boolean isOpaqueAtlas(RenderType type) {
+    private static boolean isSupportedAtlasLayer(RenderType type) {
         var atlas = InventoryMenu.BLOCK_ATLAS;
-        // The solid/cutout block sheets are exactly these cached entity layers.
+        // The default item sheets use these two cached translucent layers of the block atlas.
         if (type == RenderType.solid() || type == RenderType.cutout() || type == RenderType.cutoutMipped()
                 || type == RenderType.entitySolid(atlas)
-                || type == RenderType.entityCutout(atlas) || type == RenderType.entityCutoutNoCull(atlas)) return true;
+                || type == RenderType.entityCutout(atlas) || type == RenderType.entityCutoutNoCull(atlas)
+                || type == RenderType.entityTranslucentCull(atlas) || type == RenderType.itemEntityTranslucentCull(atlas)) return true;
         if (!(type instanceof CompositeRenderTypeAccessor access)) return false;
         var state = (RenderTypeStateAccessor) (Object) access.voxyDistant$state();
         if (state.voxyDistant$transparencyState() != OpaqueState.NO_BLEND) return false;

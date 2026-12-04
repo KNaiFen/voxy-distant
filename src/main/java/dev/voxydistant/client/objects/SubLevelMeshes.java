@@ -63,6 +63,7 @@ final class SubLevelMeshes implements AutoCloseable {
         final List<SubLevelData.BlockEntityTag> tags;
         final Long2ObjectOpenHashMap<BlockEntity> entities = new Long2ObjectOpenHashMap<>();
         final Long2ByteOpenHashMap emission = new Long2ByteOpenHashMap();
+        final BlockPos origin;
         final Quaternionf rotation;
         final Vector3f translation;
         private final Long2ObjectOpenHashMap<BlockState> states = new Long2ObjectOpenHashMap<>();
@@ -70,16 +71,25 @@ final class SubLevelMeshes implements AutoCloseable {
 
         ShapeView(SubLevelData.Shape shape) {
             blocks = shape.blocks(); emitters = shape.emitters(); tags = shape.blockEntities();
+            origin = new BlockPos(shape.originX(), shape.originY(), shape.originZ());
             rotation = null; translation = null;
         }
         ShapeView(SubLevelData.SubContraption part) {
             blocks = part.blocks(); emitters = part.emitters(); tags = part.blockEntities();
+            origin = BlockPos.ZERO;
             rotation = rotation(part); translation = new Vector3f(part.tx(), part.ty(), part.tz());
         }
-        BlockState getBlockState(BlockPos pos) { return states.getOrDefault(pos.asLong(), Blocks.AIR.defaultBlockState()); }
-        BlockEntity getBlockEntity(BlockPos pos) { return entities.get(pos.asLong()); }
+        // Check the shape's stored offset bounds before packing a logical position.
+        private long localKey(BlockPos pos) {
+            long x = (long) pos.getX() - origin.getX(), y = (long) pos.getY() - origin.getY(), z = (long) pos.getZ() - origin.getZ();
+            if (x < -4096 || x > 4096 || y < -2047 || y > 2047 || z < -4096 || z > 4096) return Long.MIN_VALUE;
+            return BlockPos.asLong((int) x, (int) y, (int) z);
+        }
+        BlockState getBlockState(BlockPos pos) { return states.getOrDefault(localKey(pos), Blocks.AIR.defaultBlockState()); }
+        BlockEntity getBlockEntity(BlockPos pos) { return entities.get(localKey(pos)); }
+        int getEmission(BlockPos pos) { return emission.get(localKey(pos)); }
         BlockPos parentPos(BlockPos pos) {
-            if (rotation == null) return pos;
+            if (rotation == null) return pos.subtract(origin);
             rotation.transform(scratch.set(pos.getX() + .5f, pos.getY() + .5f, pos.getZ() + .5f)).add(translation);
             return BlockPos.containing(scratch.x, scratch.y, scratch.z);
         }
@@ -91,7 +101,7 @@ final class SubLevelMeshes implements AutoCloseable {
     private final List<ObjectMesh> meshes = new ArrayList<>();
     private ByteBuffer staging = ByteBuffer.allocate(CHUNK_BYTES).order(ByteOrder.nativeOrder());
     private final RandomSource random = RandomSource.create(42);
-    private final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+    private final BlockPos.MutableBlockPos localPos = new BlockPos.MutableBlockPos(), logicalPos = new BlockPos.MutableBlockPos();
     private final Vector3f vertex = new Vector3f(), normal = new Vector3f();
     private ShapeView view;
     private SubLevelLighting lighting;
@@ -118,7 +128,7 @@ final class SubLevelMeshes implements AutoCloseable {
     private boolean checkBer;
 
     SubLevelMeshes(SubLevelData.Shape shape, boolean hasSky) {
-        view = new ShapeView(shape); parts = shape.contraptions(); lighting = new SubLevelLighting(hasSky);
+        view = new ShapeView(shape); parts = shape.contraptions(); lighting = new SubLevelLighting(hasSky, view.origin);
     }
 
     void step(VirtualShapeLevel level, AbstractRenderPipeline pipeline) {
@@ -162,10 +172,10 @@ final class SubLevelMeshes implements AutoCloseable {
                     case LIGHT_SEEDS -> {
                         if (index == view.blocks.size()) { advance(view.rotation == null ? Phase.CHILD_SEEDS : Phase.MESH); continue; }
                         var item = view.blocks.get(index++);
-                        pos.set(item.dx(), item.dy(), item.dz());
+                        setBlockPositions(item);
                         int dynamic = offlineEmission(level, item.state());
                         if (dynamic > view.emission.get(item.pos())) view.emission.put(item.pos(), (byte) dynamic);
-                        if (view.rotation == null) { lighting.addBlock(pos); lighting.seed(pos, dynamic); }
+                        if (view.rotation == null) { lighting.addBlock(localPos); lighting.seed(localPos, dynamic); }
                     }
                     case CHILD_SEEDS -> {
                         if (seedPart == parts.size()) { advance(Phase.LIGHTING); continue; }
@@ -199,7 +209,7 @@ final class SubLevelMeshes implements AutoCloseable {
 
     private void createEntity(VirtualShapeLevel level, SubLevelData.Block block, EntityBlock factory) {
         try {
-            var entity = factory.newBlockEntity(BlockPos.of(block.pos()), block.state());
+            var entity = factory.newBlockEntity(view.origin.offset(block.dx(), block.dy(), block.dz()), block.state());
             if (entity != null) { entity.setLevel(level); view.entities.put(block.pos(), entity); }
         } catch (RuntimeException | LinkageError e) {
             if (block.state().getRenderShape() == RenderShape.MODEL) missStatic();
@@ -220,8 +230,13 @@ final class SubLevelMeshes implements AutoCloseable {
         }
     }
 
+    private void setBlockPositions(SubLevelData.Block item) {
+        localPos.set(item.dx(), item.dy(), item.dz());
+        logicalPos.setWithOffset(view.origin, localPos);
+    }
+
     private void beginBlock(VirtualShapeLevel level, AbstractRenderPipeline pipeline, SubLevelData.Block item) {
-        block = item; pos.set(item.dx(), item.dy(), item.dz());
+        block = item; setBlockPositions(item);
         var state = item.state();
         emission = view.emission.get(item.pos());
         material = pipeline == null ? 0 : pipeline.blockMaterialId(state);
@@ -237,7 +252,7 @@ final class SubLevelMeshes implements AutoCloseable {
                 try { initial = entity.getModelData(); }
                 catch (RuntimeException | LinkageError e) { missStatic(); warnModel(state, e); }
             }
-            try { data = model.getModelData(level, pos, state, initial); }
+            try { data = model.getModelData(level, logicalPos, state, initial); }
             catch (RuntimeException | LinkageError e) { missStatic(); warnModel(state, e); data = initial; }
             cacheable = entity == null && data == ModelDataAccess.EMPTY;
             var cached = cacheable ? geometry.get(state) : null;
@@ -245,14 +260,14 @@ final class SubLevelMeshes implements AutoCloseable {
             else {
                 building = new ArrayList<>();
                 supportedLayer = false;
-                random.setSeed(state.getSeed(pos));
+                random.setSeed(state.getSeed(logicalPos));
                 layers = model.getRenderTypes(state, random, data).iterator();
             }
         } catch (RuntimeException | LinkageError e) { rejectModel(e); }
     }
 
     private int offlineEmission(VirtualShapeLevel level, BlockState state) {
-        try { return state.getLightEmission(level, pos); }
+        try { return state.getLightEmission(level, logicalPos); }
         catch (RuntimeException | LinkageError e) {
             warnModel(state, e);
             return state.getLightEmission();
@@ -284,7 +299,7 @@ final class SubLevelMeshes implements AutoCloseable {
             berIndex += 3;
             for (int i = 0; i < 3; i++) {
                 var v = ber.get(first + i);
-                int light = view.rotation == null ? lighting.sample(pos, null, emission) : transformedLight(v.x(), v.y(), v.z());
+                int light = view.rotation == null ? lighting.sample(localPos, null, emission) : transformedLight(v.x(), v.y(), v.z());
                 if (!put(v.x(), v.y(), v.z(), v.nx(), v.ny(), v.nz(), v.u(), v.v(), v.color(),
                         Math.max(light & 15, v.blockLight()) | (light & 240))) { staging.position(start); break; }
             }
@@ -312,7 +327,7 @@ final class SubLevelMeshes implements AutoCloseable {
             if (building.size() == MAX_BYTES / (6 * STRIDE)) { failure = "mesh-budget"; return; }
             building.add(new Quad(quads.next(), FACES[face - 1]));
         } else if (layer != null && face < FACES.length) {
-            random.setSeed(block.state().getSeed(pos));
+            random.setSeed(block.state().getSeed(logicalPos));
             quads = model.getQuads(block.state(), FACES[face++], random, data, layer).iterator();
         } else if (layers.hasNext()) {
             layer = layers.next(); face = 0; quads = null;
@@ -333,23 +348,23 @@ final class SubLevelMeshes implements AutoCloseable {
         Direction side = draw.side();
         var state = block.state();
         if (side != null) {
-            var adj = pos.relative(side);
+            var adj = logicalPos.relative(side);
             var adjacent = view.getBlockState(adj);
             if (adjacent.canOcclude() && adjacent.getRenderShape() == RenderShape.MODEL && view.getBlockEntity(adj) == null
-                    && !Block.shouldRenderFace(state, level, pos, side, adj)) return;
+                    && !Block.shouldRenderFace(state, level, logicalPos, side, adj)) return;
         }
-        int tint = quad.isTinted() ? Minecraft.getInstance().getBlockColors().getColor(state, level, pos, quad.getTintIndex()) : -1;
+        int tint = quad.isTinted() ? Minecraft.getInstance().getBlockColors().getColor(state, level, logicalPos, quad.getTintIndex()) : -1;
         if (!reserve(6)) return;
         int[] packed = quad.getVertices();
         int stride = packed.length / 4;
         Direction direction = quad.getDirection();
-        int light = view.rotation == null ? lighting.sample(pos, side, emission) : 0;
+        int light = view.rotation == null ? lighting.sample(localPos, side, emission) : 0;
         int start = staging.position();
         try {
             for (int index : TRIANGLES) {
                 int p = index * stride, n = packed[p + 7], color = packed[p + 3];
-                vertex.set(Float.intBitsToFloat(packed[p]) + pos.getX(), Float.intBitsToFloat(packed[p + 1]) + pos.getY(),
-                        Float.intBitsToFloat(packed[p + 2]) + pos.getZ());
+                vertex.set(Float.intBitsToFloat(packed[p]) + localPos.getX(), Float.intBitsToFloat(packed[p + 1]) + localPos.getY(),
+                        Float.intBitsToFloat(packed[p + 2]) + localPos.getZ());
                 MeshNormals.unpack(n, direction, normal);
                 if (view.rotation != null) {
                     view.rotation.transform(vertex).add(view.translation);
@@ -382,8 +397,8 @@ final class SubLevelMeshes implements AutoCloseable {
                 pose.translate(view.translation.x, view.translation.y, view.translation.z);
                 pose.mulPose(view.rotation);
             }
-            pose.translate(pos.getX(), pos.getY(), pos.getZ());
-            int light = view.rotation == null ? lighting.sample(pos, null, emission) : lighting.sample(view.parentPos(pos), null, emission);
+            pose.translate(localPos.getX(), localPos.getY(), localPos.getZ());
+            int light = lighting.sample(view.rotation == null ? localPos : view.parentPos(logicalPos), null, emission);
             var capture = new SubLevelBerCapture();
             renderer.render(entity, 0, pose, capture, LightTexture.pack(light & 15, light >> 4), OverlayTexture.NO_OVERLAY);
             ber = capture.finish(); berIndex = 0;

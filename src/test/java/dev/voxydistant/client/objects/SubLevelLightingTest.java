@@ -57,6 +57,25 @@ class SubLevelLightingTest {
         assertEquals(15, light.sample(lamp.above(), null, 0));
     }
 
+    @Test void blockAndSkyLightQueryOpacityAtThePlotOriginOffset() {
+        var origin = new BlockPos(20_000_000, 4096, -12_000_000);
+        var view = new BlocksView();
+        var light = new SubLevelLighting(true, origin);
+        light.seed(BlockPos.ZERO, 15);
+        for (var dir : Direction.values()) {
+            var local = BlockPos.ZERO.relative(dir);
+            view.blocks.put(origin.offset(local), Blocks.STONE.defaultBlockState());
+            light.addBlock(local);
+        }
+        assertTrue(light.step(view, Long.MAX_VALUE));
+        assertEquals(15, light.brightness(LightLayer.BLOCK, BlockPos.ZERO));
+        assertEquals(0, light.brightness(LightLayer.BLOCK, BlockPos.ZERO.east()));
+        assertEquals(0, light.brightness(LightLayer.BLOCK, BlockPos.ZERO.east(2)));
+        assertEquals(15, light.brightness(LightLayer.SKY, BlockPos.ZERO.above(2)));
+        assertEquals(0, light.brightness(LightLayer.SKY, BlockPos.ZERO.above()));
+        assertEquals(0, light.brightness(LightLayer.SKY, BlockPos.ZERO));
+    }
+
     @Test void cappedSkyScanKeepsUnscannedCellsBrightAndScannedDarkCellsDark() {
         var view = new BlocksView() {
             @Override public BlockState getBlockState(BlockPos pos) { return Blocks.STONE.defaultBlockState(); }

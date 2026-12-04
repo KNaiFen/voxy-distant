@@ -97,7 +97,8 @@ final class VirtualShapeLevel extends Level {
     }
     @Override public int getBlockTint(BlockPos pos, ColorResolver resolver) {
         ClientLevel level = client.get();
-        return level == null ? resolver.getColor(plains.value(), pos.getX(), pos.getZ()) : level.getBlockTint(view.parentPos(pos), resolver);
+        var parent = view == null ? pos : view.parentPos(pos);
+        return level == null ? resolver.getColor(plains.value(), parent.getX(), parent.getZ()) : level.getBlockTint(parent, resolver);
     }
     @Override public Holder<Biome> getUncachedNoiseBiome(int x, int y, int z) { return plains; }
     @Override public MinecraftServer getServer() { return null; }
@@ -127,7 +128,7 @@ final class VirtualShapeLevel extends Level {
     @Override public void levelEvent(Player player, int event, BlockPos pos, int data) {}
     //? if >=1.21.1 {
     private final net.neoforged.neoforge.common.world.AuxiliaryLightManager auxLight = new net.neoforged.neoforge.common.world.AuxiliaryLightManager() {
-        @Override public int getLightAt(BlockPos pos) { return view == null ? 0 : view.emission.get(pos.asLong()); }
+        @Override public int getLightAt(BlockPos pos) { return view == null ? 0 : view.getEmission(pos); }
         @Override public void setLightAt(BlockPos pos, int light) {}
     };
     @Override public net.neoforged.neoforge.common.world.AuxiliaryLightManager getAuxLightManager(ChunkPos pos) { return auxLight; }

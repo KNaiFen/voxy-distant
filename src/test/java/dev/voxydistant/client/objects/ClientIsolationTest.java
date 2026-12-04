@@ -30,6 +30,7 @@ import me.cortex.voxy.commonImpl.VoxyCommon;
 import net.createmod.catnip.data.Couple;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.color.block.BlockTintCache;
 import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -43,21 +44,36 @@ import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.Holder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.IdMapper;
+import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.Registry;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.world.Difficulty;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.ColorResolver;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.*;
+import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.phys.Vec3;
 //? if >=1.21.1 {
@@ -1022,6 +1038,128 @@ class ClientIsolationTest {
             assertSame(fatal, assertThrows(java.lang.reflect.InvocationTargetException.class,
                     () -> create.invoke(mesh, null, block, fatalFactory)).getCause());
         }
+    }
+
+    @Test void offlineSablePlotRestoresAbsoluteEntityLinksAndKeepsGeometryAndSamplingLocal() throws Exception {
+        var client = allocate(ClientLevel.class);
+        var lookup = VanillaRegistries.createLookup();
+        var dimensions = copyRegistry(lookup, Registries.DIMENSION_TYPE);
+        set(Level.class, "registryAccess", client, new RegistryAccess.ImmutableRegistryAccess(List.of(dimensions,
+                copyRegistry(lookup, Registries.BIOME), copyRegistry(lookup, Registries.DAMAGE_TYPE))));
+        set(Level.class, "dimensionTypeRegistration", client, dimensions.getHolderOrThrow(BuiltinDimensionTypes.OVERWORLD));
+        set(Level.class, "dimension", client, Level.OVERWORLD);
+        set(ClientLevel.class, "clientLevelData", client, new ClientLevel.ClientLevelData(Difficulty.NORMAL, false, false));
+        ColorResolver resolver = (biome, x, z) -> fail("expected the client tint cache");
+        var samples = new ArrayList<BlockPos>();
+        var caches = new it.unimi.dsi.fastutil.objects.Object2ObjectArrayMap<ColorResolver, BlockTintCache>();
+        caches.put(resolver, new BlockTintCache(pos -> { samples.add(pos.immutable()); return 0x123456; }));
+        set(ClientLevel.class, "tintCaches", client, caches);
+        var virtual = VirtualShapeLevel.of(client);
+
+        var origin = new BlockPos(20_000_000, 64, -12_000_000);
+        var local = new BlockPos(2, -3, 4);
+        var plot = origin.offset(local);
+        var chest = Blocks.CHEST.defaultBlockState();
+        var stone = Blocks.STONE.defaultBlockState();
+        var first = new SubLevelData.Block(2, -3, 4, chest);
+        var second = new SubLevelData.Block(3, -3, 4, chest);
+        var solid = new SubLevelData.Block(4, -3, 4, stone);
+        var nbt = new CompoundTag();
+        nbt.putIntArray("partner", new int[]{plot.getX() + 1, plot.getY(), plot.getZ()});
+        var tag = new SubLevelData.BlockEntityTag(2, -3, 4, nbt);
+        var shape = new SubLevelData.Shape(UUID.randomUUID(), 1, origin.getX(), origin.getY(), origin.getZ(),
+                List.of(first, second, solid), List.of(new SubLevelData.LightEmitter(2, -3, 4, 9)), List.of(tag), List.of());
+
+        class LinkedChest extends BlockEntity {
+            BlockPos partner;
+            LinkedChest(BlockPos pos, BlockState state) { super(BlockEntityType.CHEST, pos, state); }
+            //? if >=1.21.1 {
+            @Override public void handleUpdateTag(CompoundTag update, HolderLookup.Provider registries) {
+            //?} else {
+            /*@Override public void handleUpdateTag(CompoundTag update) {
+            *///?}
+                var coords = update.getIntArray("partner");
+                partner = new BlockPos(coords[0], coords[1], coords[2]);
+            }
+        }
+        EntityBlock factory = (pos, state) -> {
+            assertFalse(pos instanceof BlockPos.MutableBlockPos);
+            return new LinkedChest(pos, state);
+        };
+        try (var mesh = new SubLevelMeshes(shape, false)) {
+            var view = (SubLevelMeshes.ShapeView) read(SubLevelMeshes.class, "view", mesh);
+            var light = (SubLevelLighting) read(SubLevelMeshes.class, "lighting", mesh);
+            virtual.attach(view, light);
+            var emitter = shape.emitters().getFirst();
+            view.emission.put(emitter.pos(), (byte) emitter.emission());
+            var states = shapeStates(view);
+            for (var item : shape.blocks()) states.put(item.pos(), item.state());
+            var create = method(SubLevelMeshes.class, "createEntity", VirtualShapeLevel.class, SubLevelData.Block.class, EntityBlock.class);
+            create.invoke(mesh, virtual, first, factory);
+            create.invoke(mesh, virtual, second, factory);
+            var entity = (LinkedChest) virtual.getBlockEntity(plot);
+            method(SubLevelMeshes.class, "restoreTag", VirtualShapeLevel.class, BlockEntity.class, SubLevelData.BlockEntityTag.class)
+                    .invoke(mesh, virtual, entity, tag);
+            assertEquals(plot, entity.getBlockPos());
+            assertEquals(plot.east(), virtual.getBlockEntity(plot.east()).getBlockPos());
+            assertSame(virtual.getBlockEntity(plot.east()), entity.getLevel().getBlockEntity(entity.partner));
+            assertSame(chest, virtual.getBlockState(plot));
+            assertEquals(9, view.getEmission(plot));
+            //? if >=1.21.1
+            assertEquals(9, virtual.getAuxLightManager(new ChunkPos(plot)).getLightAt(plot));
+            for (var outside : List.of(local, plot.east(1 << 26), plot.above(1 << 12), plot.south(1 << 26),
+                    new BlockPos(Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MAX_VALUE))) {
+                assertTrue(virtual.getBlockState(outside).isAir());
+                assertNull(virtual.getBlockEntity(outside));
+                assertEquals(0, view.getEmission(outside));
+                //? if >=1.21.1
+                assertEquals(0, virtual.getAuxLightManager(new ChunkPos(outside)).getLightAt(outside));
+            }
+            light.seed(local, 9);
+            assertTrue(light.step(virtual, Long.MAX_VALUE));
+            assertEquals(9, virtual.getBrightness(LightLayer.BLOCK, plot));
+            assertEquals(0x123456, virtual.getBlockTint(plot, resolver));
+
+            set(SubLevelMeshes.class, "block", mesh, solid);
+            method(SubLevelMeshes.class, "setBlockPositions", SubLevelData.Block.class).invoke(mesh, solid);
+            var quadType = Class.forName(SubLevelMeshes.class.getName() + "$Quad");
+            var quadCtor = quadType.getDeclaredConstructor(BakedQuad.class, Direction.class);
+            quadCtor.setAccessible(true);
+            var quad = quad(0, 0);
+            quad.getVertices()[0] = Float.floatToRawIntBits(.25f);
+            method(SubLevelMeshes.class, "emitQuad", VirtualShapeLevel.class, quadType).invoke(mesh, virtual, quadCtor.newInstance(quad, null));
+            var staging = (ByteBuffer) read(SubLevelMeshes.class, "staging", mesh);
+            assertTrue(staging.position() > 0);
+            assertEquals(4.25f, staging.getFloat(0));
+            assertEquals(-3f, staging.getFloat(4));
+            assertEquals(4f, staging.getFloat(8));
+
+            float halfAngle = (float) Math.sqrt(.5);
+            var child = new SubLevelData.SubContraption(4, -3, 8, 0, halfAngle, 0, halfAngle,
+                    List.of(first), List.of(), List.of());
+            var childView = new SubLevelMeshes.ShapeView(child);
+            shapeStates(childView).put(first.pos(), chest);
+            var childLocal = new BlockPos(2, -3, 4);
+            var parentLocal = new BlockPos(8, -6, 5);
+            light.seed(parentLocal, 12);
+            virtual.attach(childView, light);
+            assertSame(chest, virtual.getBlockState(childLocal));
+            assertTrue(virtual.getBlockState(plot).isAir());
+            assertEquals(12, virtual.getBrightness(LightLayer.BLOCK, childLocal));
+            assertEquals(0x123456, virtual.getBlockTint(childLocal, resolver));
+            assertEquals(List.of(local, parentLocal), samples);
+        } finally { virtual.detach(); VirtualShapeLevel.clearCache(); }
+    }
+
+    private static <T> Registry<T> copyRegistry(HolderLookup.Provider lookup, ResourceKey<? extends Registry<T>> key) {
+        var registry = new MappedRegistry<T>(key, com.mojang.serialization.Lifecycle.stable());
+        lookup.lookupOrThrow(key).listElements().forEach(holder -> Registry.register(registry, holder.key(), holder.value()));
+        return registry.freeze();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<BlockState> shapeStates(SubLevelMeshes.ShapeView view) throws Exception {
+        return (it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<BlockState>) read(SubLevelMeshes.ShapeView.class, "states", view);
     }
 
     @Test void createMissingCarriageAndBogeyFallBack() throws Exception {
