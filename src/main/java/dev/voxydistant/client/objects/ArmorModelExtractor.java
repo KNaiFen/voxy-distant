@@ -14,8 +14,11 @@ import net.minecraft.client.renderer.texture.OverlayTexture;
 import org.joml.Quaternionf;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.Arrays;
+import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /** Reads only vanilla cube geometry; never renders or animates a model. */
 final class ArmorModelExtractor {
@@ -37,6 +40,14 @@ final class ArmorModelExtractor {
     private static final String RENDER_NAME = Arrays.stream(Model.class.getDeclaredMethods())
             .filter(m -> m.getReturnType() == void.class && Arrays.equals(m.getParameterTypes(), RENDER_PARAMETERS))
             .map(Method::getName).findFirst().orElseThrow();
+    private static final Set<String> PART_LIST_NAMES = Arrays.stream(AgeableListModel.class.getDeclaredMethods())
+            .filter(m -> Modifier.isAbstract(m.getModifiers()) && !Modifier.isStatic(m.getModifiers())
+                    && m.getParameterCount() == 0 && m.getReturnType() == Iterable.class)
+            .map(Method::getName).collect(Collectors.toUnmodifiableSet());
+
+    static {
+        if (PART_LIST_NAMES.size() != 2) throw new IllegalStateException("Expected two vanilla armor part lists");
+    }
 
     record Geometry(float[] vertices, float radius) {
         int bytes() { return vertices.length * Float.BYTES; }
@@ -50,11 +61,19 @@ final class ArmorModelExtractor {
         if (!(model instanceof HumanoidModel<?> humanoid)) throw new Rejected("not a humanoid model");
         try {
             var owner = model.getClass().getMethod(RENDER_NAME, RENDER_PARAMETERS).getDeclaringClass();
-            if (owner == AgeableListModel.class || owner == HumanoidModel.class || owner == Model.class) return humanoid;
+            if (owner != AgeableListModel.class && owner != HumanoidModel.class && owner != Model.class)
+                throw new Rejected("custom render method");
         } catch (NoSuchMethodException e) {
             throw new IllegalStateException("Missing vanilla armor render signature", e);
         }
-        throw new Rejected("custom render method");
+        for (Class<?> type = model.getClass(); type != HumanoidModel.class; type = type.getSuperclass()) {
+            for (var method : type.getDeclaredMethods()) {
+                if (PART_LIST_NAMES.contains(method.getName()) && method.getParameterCount() == 0
+                        && !Modifier.isStatic(method.getModifiers()) && Iterable.class.isAssignableFrom(method.getReturnType()))
+                    throw new Rejected("custom humanoid part list");
+            }
+        }
+        return humanoid;
     }
 
     static Geometry extract(HumanoidModel<?> model, Slot slot, Function<ModelPart, ModelPartAccessor> access) {

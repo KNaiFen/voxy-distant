@@ -10,12 +10,16 @@ import dev.voxydistant.compat.mixin.ModelPartAccessor;
 import dev.voxydistant.objects.PlayerArmor.Slot;
 import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.model.geom.ModelPart;
-import net.minecraft.client.renderer.RenderStateShard;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.LivingEntity;
 import org.junit.jupiter.api.Test;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.MethodInsnNode;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.IdentityHashMap;
@@ -146,9 +150,52 @@ class ArmorModelExtractorTest {
         assertThrows(Rejected.class, () -> fixture.extract(model, Slot.HEAD));
     }
 
-    @Test void blendedMaterialsAreRejected() {
-        assertTrue(ArmorModels.hasNoBlend(TransparencyStates.NO_BLEND));
-        assertFalse(ArmorModels.hasNoBlend(TransparencyStates.BLEND));
+    @Test void animationOverridesDoNotChangeStaticModelEligibility() {
+        var fixture = new Fixture();
+        var model = new HumanoidModel<LivingEntity>(fixture.root(Map.of())) {
+            @Override public void setupAnim(LivingEntity entity, float swing, float amount, float age, float yaw, float pitch) {
+                fail("static capture must not animate the model");
+            }
+            @Override public void copyPropertiesTo(HumanoidModel<LivingEntity> target) {
+                fail("static capture must not copy the model's animation properties");
+            }
+        };
+        assertSame(model, ArmorModelExtractor.requireHumanoid(model));
+    }
+
+    @Test void directHeadPartOverrideIsRejectedWithoutInvocation() {
+        var fixture = new Fixture();
+        var model = new HumanoidModel<LivingEntity>(fixture.root(Map.of())) {
+            @Override protected Iterable<ModelPart> headParts() { return fail("must not enumerate custom head parts"); }
+        };
+        assertEquals("custom humanoid part list", assertThrows(Rejected.class,
+                () -> ArmorModelExtractor.requireHumanoid(model)).getMessage());
+    }
+
+    @Test void inheritedCovariantBodyPartOverrideIsRejectedWithoutInvocation() {
+        var fixture = new Fixture();
+        var model = new BodyPartsModel(fixture.root(Map.of())) {};
+        assertEquals("custom humanoid part list", assertThrows(Rejected.class,
+                () -> ArmorModelExtractor.requireHumanoid(model)).getMessage());
+    }
+
+    @Test void translucentDefaultRenderTypeDoesNotGateStaticArmorCapture() throws IOException {
+        var fixture = new Fixture();
+        var head = fixture.part(List.of(cube(false, Direction.EAST)), Map.of());
+        var model = new HumanoidModel<LivingEntity>(fixture.root(Map.of("head", head)), RenderType::entityTranslucent) {};
+        var texture = ResourceLocation.tryParse("mod:helmet");
+        assertSame(RenderType.entityTranslucent(texture), model.renderType(texture));
+        assertNotNull(fixture.extract(ArmorModelExtractor.requireHumanoid(model), Slot.HEAD));
+
+        // Check the actual resolver without starting mod hooks, mixins, or OpenGL in this test JVM.
+        var armor = new ClassNode();
+        try (var bytes = ArmorModels.class.getResourceAsStream("ArmorModels.class")) {
+            new ClassReader(bytes).accept(armor, 0);
+        }
+        for (var method : armor.methods) for (var instruction : method.instructions) {
+            if (instruction instanceof MethodInsnNode call)
+                assertNotEquals("renderType", call.name, "static armor capture must not query the model's render type");
+        }
     }
 
     @Test void geometryCacheSharesIdenticalShapesAndRetiresOnlyAfterTheNextSubmission() {
@@ -232,9 +279,9 @@ class ArmorModelExtractorTest {
         }
     }
 
-    private abstract static class TransparencyStates extends RenderStateShard {
-        static final TransparencyStateShard NO_BLEND = NO_TRANSPARENCY, BLEND = TRANSLUCENT_TRANSPARENCY;
-        private TransparencyStates() { super("test", () -> {}, () -> {}); }
+    private static class BodyPartsModel extends HumanoidModel<LivingEntity> {
+        BodyPartsModel(ModelPart root) { super(root); }
+        @Override protected List<ModelPart> bodyParts() { return fail("must not enumerate custom body parts"); }
     }
 
     private static final class CustomModel extends HumanoidModel<LivingEntity> {

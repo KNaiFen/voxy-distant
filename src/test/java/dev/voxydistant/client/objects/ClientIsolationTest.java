@@ -19,6 +19,10 @@ import dev.voxydistant.objects.sable.SubLevelData;
 import me.cortex.voxy.client.VoxyClientInstance;
 import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.AbstractRenderPipeline;
+import me.cortex.voxy.client.core.gl.GlBuffer;
+import me.cortex.voxy.client.core.rendering.Viewport;
+import me.cortex.voxy.client.core.rendering.objects.DistantObjectRenderer;
+import me.cortex.voxy.client.core.rendering.objects.ObjectMesh;
 import me.cortex.voxy.common.world.WorldEngine;
 import me.cortex.voxy.common.world.service.VoxelIngestService;
 import me.cortex.voxy.commonImpl.VoxyInstance;
@@ -31,6 +35,9 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.texture.AbstractTexture;
+import net.minecraft.client.renderer.texture.TextureManager;
+import net.minecraft.client.resources.DefaultPlayerSkin;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.Holder;
 import net.minecraft.core.IdMapper;
@@ -40,6 +47,7 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
@@ -60,6 +68,11 @@ import net.neoforged.fml.loading.LoadingModList;
 /*import net.minecraftforge.fml.ModList;
 *///?}
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.joml.FrustumIntersection;
+import org.joml.Matrix4f;
+import org.joml.Vector4f;
 import sun.misc.Unsafe;
 
 import java.lang.ref.WeakReference;
@@ -131,6 +144,117 @@ class ClientIsolationTest {
         assertNull(models.lookup(slot, undyed));
         ObjectClient.reloadModels();
         assertNull(models.lookup(slot, dyed));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void playerInstancesResolveTexturesAfterTheOnlyArmorProbe(boolean probeFindsGeometry) throws Exception {
+        var mc = Minecraft.getInstance();
+        var listener = allocate(ClientPacketListener.class);
+        set(ClientPacketListener.class, "playerInfoMap", listener, Map.of());
+        var localPlayer = allocate(LocalPlayer.class);
+        set(LocalPlayer.class, "connection", localPlayer, listener);
+        var textures = new FrameTextures();
+        var view = allocate(FrameViewport.class);
+        view.height = 720;
+        view.projection = new Matrix4f();
+        set(Viewport.class, "frustum", view, new FrustumIntersection(view.projection));
+        assertFalse(view.frustum.testSphere(4, 0, 0, 1.2f));
+        assertTrue(view.frustum.testSphere(4, 0, 0, 4));
+
+        var skinOwners = new LinkedHashMap<ResourceLocation, UUID>();
+        for (long i = 0; skinOwners.size() < 3; i++) {
+            var uuid = new UUID(0, i);
+//? if >=1.21.1 {
+            skinOwners.putIfAbsent(DefaultPlayerSkin.get(uuid).texture(), uuid);
+//?} else {
+/*            skinOwners.putIfAbsent(DefaultPlayerSkin.getDefaultSkin(uuid), uuid);
+*///?}
+        }
+        var owners = new ArrayList<>(skinOwners.values());
+        var shared = ResourceLocation.tryParse("test:shared_armor");
+        var old = new FrameTexture(21);
+        textures.register(shared, old);
+        textures.register(new ArrayList<>(skinOwners.keySet()).get(1), new FrameTexture(101));
+
+        var slot = PlayerArmor.Slot.HEAD;
+        var cached = new PlayerArmor.Piece(ResourceLocation.tryParse("test:cached_helmet"), false, 0);
+        var missing = new PlayerArmor.Piece(ResourceLocation.tryParse("test:large_helmet"), false, 0);
+        var waiting = new PlayerArmor.Piece(ResourceLocation.tryParse("test:waiting_helmet"), false, 0);
+        var mesh = allocate(ObjectMesh.class);
+        var meshSet = new PlayerMeshes();
+        Arrays.fill((ObjectMesh[]) read(PlayerMeshes.class, "meshes", meshSet), mesh);
+        var layer = new ArmorModels.Layer(0, shared, new Vector4f(1));
+        var original = new ArmorModels.Appearance(List.of(layer), mesh, null);
+        var shape = new ArmorModels.ShapeKey(slot, missing.itemId(), new ArmorModelExtractor.Geometry(new float[0], 4));
+        var large = new ArmorModels.Appearance(List.of(layer), mesh, shape);
+        var models = (ArmorModels) read(ObjectClient.class, "armorModels", null);
+        var appearances = (Map<?, ?>) read(ArmorModels.class, "appearances", models);
+        var key = Class.forName(ArmorModels.class.getName() + "$Key").getDeclaredConstructor(PlayerArmor.Slot.class, PlayerArmor.Piece.class);
+        key.setAccessible(true);
+        @SuppressWarnings("unchecked") var cache = (Map<Object, ArmorModels.Appearance>) appearances;
+        cache.put(key.newInstance(slot, cached), original);
+
+        var subscription = read(ObjectClient.class, "subscription", null);
+        var uploads = read(ObjectClient.class, "textureUploads", null);
+        mc.player = localPlayer;
+        set(Minecraft.class, "textureManager", mc, textures);
+        set(ObjectClient.class, "subscription", null, new ObjectPackets.Subscription(EPOCH, true, 64, 32, 0));
+        set(ObjectClient.class, "textureUploads", null, 0);
+        set(ObjectClient.class, "meshes", null, meshSet);
+        try {
+            var pose = new PoseTimeline.Sample(1, 10, 0, -.9, 0, 0, 0, 0, 0);
+            var edge = new PoseTimeline.Sample(1, 10, 4, -.9, 0, 0, 0, 0, 0);
+            var empty = PlayerArmor.Piece.EMPTY;
+            method(ObjectClient.class, "applyControls", List.class).invoke(null, List.of(
+                    new ObjectPackets.PlayerAdded(EPOCH, 1, owners.get(0), 1, 1, new PlayerArmor(cached, empty, empty, empty), pose),
+                    new ObjectPackets.PlayerAdded(EPOCH, 2, owners.get(1), 2, 1, new PlayerArmor(missing, empty, empty, empty), edge),
+                    new ObjectPackets.PlayerAdded(EPOCH, 3, owners.get(2), 3, 1, new PlayerArmor(waiting, empty, empty, empty), pose)));
+            var players = map(ObjectClient.class, "players");
+            for (var player : players.values()) {
+                var timeline = (RelationTimeline) read(player.getClass(), "timeline", player);
+                var frame = timeline.sample(10);
+                set(player.getClass(), "frame", player, frame);
+                set(player.getClass(), "renderedRelation", player, frame.relationVersion());
+            }
+            var limited = players.get(3);
+            var previous = new PoseTimeline.Sample(0, 9, -1, -.9, 0, 0, 0, 0, 0);
+            set(limited.getClass(), "previousDraw", limited, previous);
+            set(limited.getClass(), "previousDisplayTick", limited, 9d);
+            set(limited.getClass(), "walkPhase", limited, 2d);
+            set(limited.getClass(), "stride", limited, .3f);
+
+            var probes = new ArrayList<PlayerArmor.Piece>();
+            assertTrue(ObjectClient.renderPlayers(mc, view, 10, true, (probedSlot, piece) -> {
+                assertEquals(slot, probedSlot);
+                probes.add(piece);
+                cache.clear(); // A subsequent capture can evict a previously selected appearance.
+                textures.register(shared, new FrameTexture(22));
+                return probeFindsGeometry ? large : null;
+            }));
+            assertEquals(List.of(missing), probes);
+            assertEquals(0, old.getId());
+            var instances = (List<?>) read(ObjectClient.class, "instances", null);
+            assertEquals(probeFindsGeometry ? List.of(100, 22, 101, 22) : List.of(100, 22),
+                    instances.stream().map(DistantObjectRenderer.Instance.class::cast).map(DistantObjectRenderer.Instance::texture).toList());
+            if (probeFindsGeometry) assertEquals(4, ((DistantObjectRenderer.Instance) instances.getLast()).x());
+            assertSame(previous, read(limited.getClass(), "previousDraw", limited));
+            assertEquals(9d, read(limited.getClass(), "previousDisplayTick", limited));
+            assertEquals(2d, read(limited.getClass(), "walkPhase", limited));
+            assertEquals(.3f, read(limited.getClass(), "stride", limited));
+            assertEquals(1, textures.uploads);
+            assertTrue(((List<?>) read(ObjectClient.class, "framePlayers", null)).isEmpty());
+            for (var player : players.values()) {
+                assertNull(read(player.getClass(), "framePose", player));
+                assertTrue(Arrays.stream((Object[]) read(player.getClass(), "frameArmor", player)).allMatch(Objects::isNull));
+            }
+        } finally {
+            set(ObjectClient.class, "meshes", null, null); // The dummy mesh has no GL allocation to free.
+            set(ObjectClient.class, "subscription", null, subscription);
+            set(ObjectClient.class, "textureUploads", null, uploads);
+            set(Minecraft.class, "textureManager", mc, null);
+            mc.player = null;
+        }
     }
 
     @Test void captureQueuesSurviveIngestAndSavingBackpressureAndResume() throws Exception {
@@ -667,5 +791,35 @@ class ClientIsolationTest {
         SnapshotChunk() { super(null, null); }
         @Override public int getMinSection() { return 0; }
         @Override public int getSectionsCount() { return 2; }
+    }
+
+    private static final class FrameViewport extends Viewport<FrameViewport> {
+        FrameViewport() { super(null); }
+        @Override public GlBuffer getRenderList() { return fail("no GPU render list in the frame test"); }
+    }
+
+    private static final class FrameTextures extends TextureManager {
+        final Map<ResourceLocation, AbstractTexture> textures = new HashMap<>();
+        int uploads;
+        FrameTextures() { super(null); }
+        @Override public void register(ResourceLocation location, AbstractTexture texture) {
+            var previous = textures.put(location, texture);
+            if (previous != null) previous.releaseId();
+        }
+        @Override public AbstractTexture getTexture(ResourceLocation location, AbstractTexture fallback) {
+            return textures.getOrDefault(location, fallback);
+        }
+        @Override public AbstractTexture getTexture(ResourceLocation location) {
+            var texture = new FrameTexture(100 + uploads++);
+            register(location, texture);
+            return texture;
+        }
+    }
+
+    private static final class FrameTexture extends AbstractTexture {
+        FrameTexture(int id) { this.id = id; }
+        @Override public int getId() { return this.id; }
+        @Override public void releaseId() { this.id = 0; }
+        @Override public void load(ResourceManager resources) {}
     }
 }

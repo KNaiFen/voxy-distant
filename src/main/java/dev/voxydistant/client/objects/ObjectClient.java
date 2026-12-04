@@ -23,6 +23,7 @@ import net.minecraft.network.Connection;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import java.util.*;
+import java.util.function.BiFunction;
 
 /** One bounded wire inbox and one render-thread scene; no world reads on workers. */
 public final class ObjectClient {
@@ -55,6 +56,7 @@ public final class ObjectClient {
     private static final Map<Integer, Vehicle> vehicles = new LinkedHashMap<>();
     private static final Map<Integer, Long> retirements = new HashMap<>();
     private static final ArrayList<DistantObjectRenderer.Instance> instances = new ArrayList<>();
+    private static final ArrayList<Player> framePlayers = new ArrayList<>();
     private static final Vector4f WHITE = new Vector4f(1);
     private static final PlayerMeshes.Part[] PARTS = PlayerMeshes.Part.values();
     private static final PlayerArmor.Slot[] ARMOR_SLOTS = PlayerArmor.Slot.values();
@@ -98,6 +100,8 @@ public final class ObjectClient {
         long parentHistory;
         final Matrix4f root = new Matrix4f();
         final Matrix4f[] parts = new Matrix4f[PARTS.length];
+        PoseTimeline.Sample framePose;
+        final ArmorModels.Appearance[] frameArmor = new ArmorModels.Appearance[ARMOR_SLOTS.length];
         Player(ObjectPackets.PlayerAdded add) {
             this.uuid = add.uuid(); this.entityId = add.entityId();
             this.activeTick = add.pose().tick();
@@ -574,6 +578,30 @@ public final class ObjectClient {
         if (vehicleMeshes != null) vehicleMeshes.beginFrame();
         for (var vehicle : vehicles.values()) renderVehicle(vehicle, displayTick, view);
         boolean captured = TrainClient.render(view, displayTick, localTick, instances, allowCapture);
+        captured |= renderPlayers(mc, view, displayTick, allowCapture && !captured,
+                (slot, piece) -> armorModels.probe(mc, slot, piece));
+        return captured;
+    }
+
+    static boolean renderPlayers(Minecraft mc, Viewport<?> view, double displayTick, boolean allowCapture,
+                                 BiFunction<PlayerArmor.Slot, PlayerArmor.Piece, ArmorModels.Appearance> probe) {
+        try {
+            boolean captured = collectPlayers(view, displayTick, allowCapture, probe);
+            // An armor hook can replace a texture and release its ID. Resolve IDs only after the last hook.
+            drawPlayers(mc, displayTick);
+            return captured;
+        } finally {
+            for (var player : framePlayers) {
+                player.framePose = null;
+                Arrays.fill(player.frameArmor, null);
+            }
+            framePlayers.clear();
+        }
+    }
+
+    private static boolean collectPlayers(Viewport<?> view, double displayTick, boolean allowCapture,
+                                          BiFunction<PlayerArmor.Slot, PlayerArmor.Piece, ArmorModels.Appearance> probe) {
+        boolean captured = false;
         var armor = new ArmorModels.Appearance[ARMOR_SLOTS.length];
         for (Player player : players.values()) {
             if (displayTick < player.activeTick || localTick - player.lastArrivalTick > 100) continue;
@@ -616,13 +644,25 @@ public final class ObjectClient {
                     var appearance = piece.itemId() == null ? null : armorModels.lookup(slot, piece);
                     if (piece.itemId() != null && appearance == null && allowCapture && !captured) {
                         captured = true;
-                        appearance = armorModels.probe(mc, slot, piece);
+                        appearance = probe.apply(slot, piece);
                     }
                     armor[slot.ordinal()] = appearance;
                     if (appearance != null) radius = Math.max(radius, appearance.radius());
                 }
                 if (!bodyVisible && !view.frustum.testSphere(x, y, z, radius)) continue;
+                // A later probe can evict this appearance; the mesh remains live through submission.
+                System.arraycopy(armor, 0, player.frameArmor, 0, armor.length);
             }
+            player.framePose = pose;
+            framePlayers.add(player);
+        }
+        return captured;
+    }
+
+    private static void drawPlayers(Minecraft mc, double displayTick) {
+        for (var player : framePlayers) {
+            var pose = player.framePose;
+            boolean riding = player.frame.parentHandle() != 0;
             var info = mc.getConnection().getPlayerInfo(player.uuid);
 //? if >=1.21.1 {
             var playerSkin = info == null ? DefaultPlayerSkin.get(player.uuid) : info.getSkin();
@@ -668,7 +708,7 @@ public final class ObjectClient {
             // Armor layers share the player's animated part palette.
             if (player.armorDetail) {
                 for (var slot : ARMOR_SLOTS) {
-                    var appearance = armor[slot.ordinal()];
+                    var appearance = player.frameArmor[slot.ordinal()];
                     if (appearance == null || appearance.layers().isEmpty()) continue;
                     var mesh = appearance.mesh();
                     if (mesh == null) {
@@ -686,7 +726,6 @@ public final class ObjectClient {
             }
             visible++;
         }
-        return captured;
     }
 
     private static boolean vanillaReady(net.minecraft.world.entity.Entity entity) {

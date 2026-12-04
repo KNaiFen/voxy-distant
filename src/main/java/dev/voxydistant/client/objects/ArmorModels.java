@@ -5,9 +5,7 @@ import com.mojang.authlib.GameProfile;
 import dev.voxydistant.client.objects.ArmorModelExtractor.Geometry;
 import dev.voxydistant.client.objects.ArmorModelExtractor.Rejected;
 import dev.voxydistant.client.objects.PlayerMeshes.Part;
-import dev.voxydistant.compat.mixin.CompositeRenderTypeAccessor;
 import dev.voxydistant.compat.mixin.ModelPartAccessor;
-import dev.voxydistant.compat.mixin.RenderTypeStateAccessor;
 import dev.voxydistant.objects.PlayerArmor.Piece;
 import dev.voxydistant.objects.PlayerArmor.Slot;
 import me.cortex.voxy.client.core.rendering.objects.ObjectMesh;
@@ -17,8 +15,6 @@ import net.minecraft.client.model.geom.ModelLayers;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.model.geom.PartPose;
 import net.minecraft.client.player.RemotePlayer;
-import net.minecraft.client.renderer.RenderStateShard;
-import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ArmorItem;
@@ -127,9 +123,6 @@ final class ArmorModels implements AutoCloseable {
             var layers = layers(mc, context, key, armor, stack);
             if (layers.isEmpty()) throw new Rejected("no usable armor texture");
             if (standard) return new Appearance(layers, null, null);
-            for (var layer : layers) {
-                if (!isOpaque(custom.renderType(layer.texture))) throw new Rejected("unsupported armor render type");
-            }
             var geometry = ArmorModelExtractor.extract(humanoid, slot, part -> (ModelPartAccessor) (Object) part);
             if (geometry == null) throw new Rejected("no usable armor geometry");
             var shape = new ShapeKey(slot, piece.itemId(), geometry);
@@ -209,18 +202,6 @@ final class ArmorModels implements AutoCloseable {
             layers.add(new Layer(index, texture, new Vector4f((color >> 16 & 255) / 255f,
                     (color >> 8 & 255) / 255f, (color & 255) / 255f, 1f)));
         }
-    }
-
-    static boolean isOpaque(RenderType type) {
-        return type instanceof CompositeRenderTypeAccessor access
-                && hasNoBlend(((RenderTypeStateAccessor) (Object) access.voxyDistant$state()).voxyDistant$transparencyState());
-    }
-
-    static boolean hasNoBlend(RenderStateShard.TransparencyStateShard state) { return state == ArmorState.NO_BLEND; }
-
-    abstract static class ArmorState extends RenderStateShard {
-        static final TransparencyStateShard NO_BLEND = NO_TRANSPARENCY;
-        private ArmorState() { super("voxy_distant", () -> {}, () -> {}); }
     }
 
     private void warn(Key key, String reason, Throwable error) {
