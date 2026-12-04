@@ -61,6 +61,10 @@ final class ServerStatsFormatter {
             boolean running,
             boolean paused,
             boolean scanning,
+            boolean inventorying,
+            boolean inventoryReady,
+            int regionsDone,
+            int regionsTotal,
             long scanned,
             long queued,
             long completed,
@@ -74,6 +78,7 @@ final class ServerStatsFormatter {
             long importBudgetBytes,
             double elapsedSeconds,
             double columnsPerSecond,
+            double etaSeconds,
             long unreadable
     ) {}
 
@@ -324,25 +329,117 @@ final class ServerStatsFormatter {
         return out;
     }
 
+    static String formatImportInventoryProgressLog(int regionsDone, int regionsTotal, long discoveredColumns) {
+        return String.format(Locale.ROOT,
+                "Voxy Distant 导入清点中：区域 %s/%s · 已发现 %s 列",
+                count(regionsDone), count(regionsTotal), count(discoveredColumns));
+    }
+
+    static String formatImportInventoryLog(int regionsTotal, long expectedColumns, int threads) {
+        if (expectedColumns <= 0) {
+            return String.format(Locale.ROOT,
+                    "Voxy Distant 导入清点完成：共 %s 个区域文件，未发现可导入区块",
+                    count(regionsTotal));
+        }
+        if (threads > 0) {
+            return String.format(Locale.ROOT,
+                    "Voxy Distant 导入清点完成：共 %s 个区域文件，预计 %s 列待处理（%d 线程）",
+                    count(regionsTotal), count(expectedColumns), threads);
+        }
+        return String.format(Locale.ROOT,
+                "Voxy Distant 导入清点完成：共 %s 个区域文件，预计 %s 列待处理",
+                count(regionsTotal), count(expectedColumns));
+    }
+
+    static String formatImportProgressLog(long done, long total, int regionsDone, int regionsTotal,
+                                          double rateColumnsPerSecond, double etaSeconds, double elapsedSeconds,
+                                          long completed, long skipped, long failed) {
+        double percent = total <= 0 ? 0.0 : clamp(100.0 * done / total, 0.0, 100.0);
+        String etaText = Double.isFinite(etaSeconds) && etaSeconds >= 0.0
+                ? "剩余约 " + formatDuration(etaSeconds)
+                : "剩余 估算中";
+        StringBuilder out = new StringBuilder();
+        out.append(String.format(Locale.ROOT,
+                "Voxy Distant 导入进度：%s/%s 列 (%.1f%%)",
+                count(done), count(total), percent));
+        if (regionsTotal > 0) {
+            out.append(String.format(Locale.ROOT, " · 区域 %s/%s", count(regionsDone), count(regionsTotal)));
+        }
+        out.append(String.format(Locale.ROOT,
+                " · 速率 %.1f 列/秒 · %s · 已耗时 %s · 完成 %s 跳过 %s 失败 %s",
+                Math.max(0.0, finite(rateColumnsPerSecond)),
+                etaText,
+                formatElapsed(elapsedSeconds),
+                count(completed), count(skipped), count(failed)));
+        return out.toString();
+    }
+
+    static String formatImportSyncLog(long completed, long skipped, long failed, double elapsedSeconds) {
+        return String.format(Locale.ROOT,
+                "Voxy Distant 导入数据已处理完毕（完成 %s，跳过 %s，失败 %s，耗时 %s），正在同步落盘...",
+                count(completed), count(skipped), count(failed), formatElapsed(elapsedSeconds));
+    }
+
     private static void appendMaintenance(MutableComponent out, MaintenanceSnapshot task) {
         newline(out);
         String type = task.type() == null ? "task" : task.type();
-        String stateText = !task.running() ? "已结束" : task.paused() ? "已暂停" : task.scanning() ? "扫描中" : "进行中";
+        boolean isImport = "import".equals(type);
+        if (isImport && task.running() && task.inventorying()) {
+            double invPercent = task.regionsTotal() <= 0
+                    ? 0.0
+                    : clamp(100.0 * task.regionsDone() / task.regionsTotal(), 0.0, 100.0);
+            out.append(text("> ", ChatFormatting.GOLD))
+                    .append(text("维护任务 " + type, ChatFormatting.WHITE))
+                    .append(text(" (", ChatFormatting.DARK_GRAY))
+                    .append(text(task.paused() ? "清点 · 已暂停" : "清点中",
+                            task.paused() ? ChatFormatting.YELLOW : ChatFormatting.AQUA))
+                    .append(text(")", ChatFormatting.DARK_GRAY));
+            if (task.regionsTotal() > 0) {
+                out.append(text(" " + count(task.regionsDone()) + "/" + count(task.regionsTotal()) + " 文件", ChatFormatting.WHITE));
+            }
+
+            newline(out);
+            out.append(text("  ", ChatFormatting.GRAY))
+                    .append(progressBar(invPercent, ChatFormatting.AQUA, MAINTENANCE_BAR_WIDTH))
+                    .append(text(String.format(Locale.ROOT, " %.1f%%", invPercent), ChatFormatting.AQUA))
+                    .append(dot())
+                    .append(text(task.paused() ? "已暂停" : "估算中", task.paused() ? ChatFormatting.YELLOW : ChatFormatting.DARK_GRAY));
+
+            newline(out);
+            out.append(text("  已发现 ", ChatFormatting.GRAY))
+                    .append(text(count(Math.max(0L, task.total())) + " 列", ChatFormatting.WHITE))
+                    .append(dot())
+                    .append(text("耗时 ", ChatFormatting.GRAY))
+                    .append(text(formatElapsed(task.elapsedSeconds()), ChatFormatting.WHITE));
+            return;
+        }
+
+        String stateText = !task.running() ? "已结束"
+                : task.paused() ? "已暂停"
+                : (!isImport && task.scanning()) ? "扫描中"
+                : "进行中";
         ChatFormatting stateColor = !task.running() ? ChatFormatting.GRAY
                 : task.paused() ? ChatFormatting.YELLOW : ChatFormatting.GREEN;
-        double percent = task.total() <= 0 ? 0.0 : clamp(100.0 * task.processed() / task.total(), 0.0, 100.0);
+        double percent;
+        if (task.total() > 0) {
+            percent = clamp(100.0 * task.processed() / task.total(), 0.0, 100.0);
+        } else {
+            percent = !task.running() ? 100.0 : 0.0;
+        }
 
         // Keep "维护任务 <type>" on one line so benchmark scripts matching it continue working.
         out.append(text("> ", ChatFormatting.GOLD))
                 .append(text("维护任务 " + type, ChatFormatting.WHITE))
                 .append(text(" (", ChatFormatting.DARK_GRAY));
-        if ("import".equals(type) && task.running() && task.phase() != null
+        if (isImport && task.running() && task.phase() != null
                 && !task.phase().isEmpty() && !task.phase().equals(stateText)) {
             out.append(text(task.phase(), ChatFormatting.AQUA)).append(dot());
         }
         out.append(text(stateText, stateColor))
-                .append(text(") ", ChatFormatting.DARK_GRAY))
-                .append(text(count(task.processed()) + "/" + count(task.total()), ChatFormatting.WHITE));
+                .append(text(")", ChatFormatting.DARK_GRAY));
+        if (!isImport || task.inventoryReady() || !task.running()) {
+            out.append(text(" " + count(task.processed()) + "/" + count(task.total()), ChatFormatting.WHITE));
+        }
 
         newline(out);
         ChatFormatting barColor = task.failed() > 0 ? ChatFormatting.YELLOW : ChatFormatting.GREEN;
@@ -352,6 +449,38 @@ final class ServerStatsFormatter {
         out.append(text("  ", ChatFormatting.GRAY))
                 .append(bar)
                 .append(text(String.format(Locale.ROOT, " %.1f%%", percent), barColor));
+        if (task.running()) {
+            out.append(dot());
+            if (task.paused()) {
+                out.append(text("已暂停", ChatFormatting.YELLOW));
+            } else if (isImport && "收尾".equals(task.phase())) {
+                out.append(text("同步落盘中", ChatFormatting.AQUA));
+            } else if (isImport && !task.inventoryReady()) {
+                out.append(text("准备中", ChatFormatting.GRAY));
+            } else if (Double.isFinite(task.etaSeconds()) && task.etaSeconds() >= 0.0) {
+                out.append(text("剩余 ", ChatFormatting.GRAY))
+                        .append(text(formatDuration(task.etaSeconds()), ChatFormatting.AQUA));
+            } else {
+                out.append(text("剩余 ", ChatFormatting.GRAY))
+                        .append(text("估算中", ChatFormatting.DARK_GRAY));
+            }
+        }
+
+        if (isImport) {
+            double cps = Math.max(0.0, finite(task.columnsPerSecond()));
+            newline(out);
+            out.append(text("  ", ChatFormatting.GRAY));
+            if (task.regionsTotal() > 0) {
+                out.append(text("区域 ", ChatFormatting.GRAY))
+                        .append(text(count(task.regionsDone()) + "/" + count(task.regionsTotal()), ChatFormatting.WHITE))
+                        .append(dot());
+            }
+            out.append(text("速率 ", ChatFormatting.GRAY))
+                    .append(text(String.format(Locale.ROOT, "%.1f 列/秒", cps), ChatFormatting.WHITE))
+                    .append(dot())
+                    .append(text("耗时 ", ChatFormatting.GRAY))
+                    .append(text(formatElapsed(task.elapsedSeconds()), ChatFormatting.WHITE));
+        }
 
         newline(out);
         out.append(text("  完成 ", ChatFormatting.GRAY))
@@ -366,22 +495,13 @@ final class ServerStatsFormatter {
                 .append(text("活动 ", ChatFormatting.GRAY))
                 .append(text(count(task.active()), task.active() > 0 ? ChatFormatting.AQUA : ChatFormatting.GRAY));
 
-        if ("import".equals(type)) {
-            double elapsed = finite(task.elapsedSeconds());
-            double cps = finite(task.columnsPerSecond());
+        if (isImport) {
             newline(out);
             out.append(text("  线程 ", ChatFormatting.GRAY))
                     .append(text(count(task.importThreads()), ChatFormatting.WHITE))
                     .append(dot())
                     .append(text("内存 ", ChatFormatting.GRAY))
                     .append(usageText(task.importMemoryBytes(), task.importBudgetBytes()));
-
-            newline(out);
-            out.append(text("  耗时 ", ChatFormatting.GRAY))
-                    .append(text(String.format(Locale.ROOT, "%.1fs", elapsed), ChatFormatting.WHITE))
-                    .append(dot())
-                    .append(text("速率 ", ChatFormatting.GRAY))
-                    .append(text(String.format(Locale.ROOT, "%.1f 列/秒", cps), ChatFormatting.WHITE));
             if (task.unreadable() > 0) {
                 out.append(dot())
                         .append(text("异常 ", ChatFormatting.GRAY))
@@ -523,6 +643,21 @@ final class ServerStatsFormatter {
             case 2 -> String.format(Locale.ROOT, "%.1f", bytes / (double) MIB);
             default -> String.format(Locale.ROOT, "%.2f", bytes / (double) GIB);
         };
+    }
+
+    static String formatDuration(double seconds) {
+        if (!Double.isFinite(seconds) || seconds < 0.0) return "估算中";
+        if (seconds < 1.0) return "<1s";
+        long totalSeconds = Math.round(seconds);
+        if (totalSeconds < 60L) return totalSeconds + "s";
+        if (totalSeconds < 3600L) return String.format(Locale.ROOT, "%dm %02ds", totalSeconds / 60L, totalSeconds % 60L);
+        return String.format(Locale.ROOT, "%dh %02dm", totalSeconds / 3600L, (totalSeconds % 3600L) / 60L);
+    }
+
+    static String formatElapsed(double seconds) {
+        double value = Math.max(0.0, finite(seconds));
+        if (value < 60.0) return String.format(Locale.ROOT, "%.1fs", value);
+        return formatDuration(value);
     }
 
     static String formatBytes(long bytes) {

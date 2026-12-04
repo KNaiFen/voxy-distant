@@ -124,8 +124,10 @@ public final class RemoteServer {
     private volatile boolean maintenancePaused;
     private volatile Thread maintenanceScanner;
     private volatile boolean importStorageFailed;
+    private static final long IMPORT_LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(10);
     private boolean exclusiveImport() { return maintenance!=null && maintenance.type==MaintenanceType.IMPORT; }
     private record ImportDimension(RegionNbtImporter parser, int minSection, int sections) {}
+    private record ImportRegion(ResourceKey<Level> dimension, Path folder, Path file, int x, int z, SableBridge.ChunkPredicate plotFilter) {}
 
     private enum MaintenanceType { PREGEN, IMPORT }
     private static final class MaintenanceEntry {
@@ -140,12 +142,16 @@ public final class RemoteServer {
     private static final class MaintenanceTask {
         final MaintenanceType type; final ArrayBlockingQueue<MaintenanceEntry> queue = new ArrayBlockingQueue<>(4096);
         final ArrayDeque<MaintenanceEntry> pending = new ArrayDeque<>();
-        volatile boolean scanning, cancelled;
+        volatile boolean scanning, cancelled, inventorying, inventoryReady;
         volatile long scanned, queued, completed, skipped, failed, total, scanFailures, unreadable;
+        volatile long expectedColumns, candidateDone;
+        volatile int regionTotal, inventoriedRegions, regionsScanned;
         int radius, centerX, centerZ;
         volatile int active;
         final long started=System.nanoTime();
-        long ended, version, importingAt, drainedAt, syncedAt;
+        long ended, version, importingAt, drainedAt, syncedAt, lastProgressLogAt;
+        boolean inventoryLogged, syncLogged;
+        volatile MaintenanceProgress progress = new MaintenanceProgress(started);
         volatile long importMemory;
         volatile String phase="准备", error="";
         ExecutorService importWorkers;
@@ -161,14 +167,25 @@ public final class RemoteServer {
         synchronized void scannedSlot() { scanned++; total++; }
         synchronized void queuedCandidate() { queued++; }
         synchronized void skipped() { skipped++; }
+        synchronized void skippedCandidate() { skipped++; candidateDone++; }
         synchronized void unreadable(MaintenanceEntry entry, Exception error) {
-            skipped++; unreadable++;
+            skipped++; unreadable++; candidateDone++;
             if (unreadable <= 3) LOG.warn("Skipping unreadable import chunk {} from {}",entry.position,entry.regionFile,error);
             if (unreadable == 3) LOG.warn("Further unreadable import chunk warnings suppressed; totals remain in stats and the final report");
         }
         synchronized void failed() { failed++; }
         synchronized void scanFailed() { failed++; scanFailures++; }
-        synchronized void completed() { completed++; }
+        synchronized void completed() { completed++; candidateDone++; }
+        synchronized void inventoriedRegion(int columns) { inventoriedRegions++; expectedColumns += columns; }
+        synchronized void finishInventory(long nowNanos) {
+            inventorying = false;
+            inventoryReady = true;
+            progress = new MaintenanceProgress(nowNanos);
+        }
+        synchronized void finishRegionScan(int estimatedColumns, int actualQueued) {
+            regionsScanned++;
+            expectedColumns = Math.max(candidateDone, expectedColumns + (actualQueued - estimatedColumns));
+        }
         MaintenanceEntry nextPregen() {
             if (coordinates == null || !coordinates.hasNext()) return null;
             var coordinate = coordinates.next();
@@ -1541,6 +1558,7 @@ public final class RemoteServer {
         MaintenanceTask task = maintenance;
         if(exclusiveImport()){processImport(task);return;}
         if (task == null || task.cancelled) return;
+        task.progress.update(System.nanoTime(), task.completed + task.skipped + task.failed - task.scanFailures, maintenancePaused);
         if (!maintenancePaused && task.type == MaintenanceType.PREGEN) {
             while (task.pending.size() + task.active < Math.min(4096, Math.max(1, limits.concurrency() * 2))) {
                 MaintenanceEntry next = task.nextPregen();
@@ -1731,27 +1749,50 @@ public final class RemoteServer {
         var task=s.maintenance!=null?s.maintenance:s.lastMaintenance;
         ServerStatsFormatter.MaintenanceSnapshot maintenanceSnapshot=null;
         if(task!=null){
-            long processed=task.completed+task.skipped+task.failed-task.scanFailures;
-            double elapsedSeconds=((task.ended==0?System.nanoTime():task.ended)-task.started)/1e9;
+            boolean running=s.maintenance!=null;
+            boolean isImport=task.type==MaintenanceType.IMPORT;
+            long now=System.nanoTime();
+            double elapsedSeconds=((task.ended==0?now:task.ended)-task.started)/1e9;
+            long processed;
+            long total;
+            if(isImport){
+                processed=task.inventoryReady?task.candidateDone:0;
+                total=task.inventoryReady?Math.max(task.expectedColumns,task.candidateDone):task.expectedColumns;
+            }else{
+                processed=task.completed+task.skipped+task.failed-task.scanFailures;
+                total=task.total;
+            }
+            var progress=task.progress;
+            double rate=running
+                    ?(isImport&&!task.inventoryReady?0.0:progress.recentRate())
+                    :(isImport?task.completed/Math.max(0.001,elapsedSeconds):progress.overallRate());
+            double eta=running&&(!isImport||(task.inventoryReady&&task.phase.equals("导入")))
+                    ?progress.etaSeconds(total,true,s.maintenancePaused)
+                    :-1.0;
             maintenanceSnapshot=new ServerStatsFormatter.MaintenanceSnapshot(
-                    task.type==MaintenanceType.PREGEN?"pregen":"import",
+                    isImport?"import":"pregen",
                     task.phase,
-                    s.maintenance!=null,
+                    running,
                     s.maintenancePaused,
                     task.scanning,
+                    task.inventorying,
+                    !isImport||task.inventoryReady,
+                    task.inventorying?task.inventoriedRegions:task.regionsScanned,
+                    task.regionTotal,
                     task.scanned,
                     task.queued,
                     task.completed,
                     task.skipped,
                     task.failed,
                     processed,
-                    task.total,
+                    total,
                     task.active,
                     task.importThreads,
                     task.importMemory,
                     task.importBudget,
                     elapsedSeconds,
-                    task.completed/Math.max(0.001,elapsedSeconds),
+                    rate,
+                    eta,
                     task.unreadable);
         }
         var playerSnapshots=new ArrayList<ServerStatsFormatter.PlayerSnapshot>(s.players.size());
@@ -1921,6 +1962,8 @@ public final class RemoteServer {
         source.sendSuccess(() -> Component.literal("已进入独占导入：远景服务暂停，正在排空后台工作"), false);
     }
     private void processImport(MaintenanceTask task) {
+        long now=System.nanoTime();
+        if(task.inventoryReady)task.progress.update(now,task.candidateDone,maintenancePaused);
         if(task.phase.equals("收尾"))return;
         if(maintenancePaused)return;
         if(task.cancelled&&task.phase.equals("准备")){completeMaintenance(task);return;}
@@ -1937,18 +1980,23 @@ public final class RemoteServer {
             catch(RuntimeException ex){task.failed();task.error=ex.toString();task.cancelled=true;fail(ex);completeMaintenance(task);return;}
             var dimensions=new HashMap<ResourceKey<Level>,ImportDimension>();
             for(var level:server.getAllLevels())dimensions.put(level.dimension(),new ImportDimension(new RegionNbtImporter(level.registryAccess()),level.getMinSection(),level.getSectionsCount()));
-            task.dimensions=Map.copyOf(dimensions);task.phase="导入";task.scanning=true;task.importingAt=System.nanoTime();
+            task.dimensions=Map.copyOf(dimensions);task.phase="导入";task.scanning=true;task.importingAt=now;task.lastProgressLogAt=now;
             startImportScanner(task);
         }
+        logImportProgress(task,now);
         if(task.importWorkers!=null){
             if(!task.importWorkers.isTerminated())return;
             task.importWorkers=null;
         }
         if(task.cancelled || !task.scanning&&task.queue.isEmpty()){
             if(task.scanning)return;
-            if(task.drainedAt==0)task.drainedAt=System.nanoTime();
+            if(task.drainedAt==0)task.drainedAt=now;
             if(!importStorageFailed){flushDirty();if(dirtyInFlight!=null||!dirty.isEmpty())return;}
             task.phase="收尾";
+            if(!task.cancelled&&!task.syncLogged){
+                task.syncLogged=true;
+                LOG.info(ServerStatsFormatter.formatImportSyncLog(task.completed,task.skipped,task.failed,(now-task.started)/1e9));
+            }
             if(database==null){completeMaintenance(task);return;}
             workers.execute(()->{
                 try{database.sync();task.syncedAt=System.nanoTime();complete(()->completeMaintenance(task));}
@@ -1963,6 +2011,30 @@ public final class RemoteServer {
         task.importWorkers=Executors.newFixedThreadPool(task.importThreads,r->{var t=new Thread(r,"Voxy Distant import");t.setDaemon(true);return t;});
         for(int i=0;i<task.importThreads;i++)task.importWorkers.execute(()->importLoop(task));
         task.importWorkers.shutdown();
+    }
+    private void logImportProgress(MaintenanceTask task, long now) {
+        if(task.cancelled||!task.phase.equals("导入"))return;
+        if(task.inventoryReady&&!task.inventoryLogged){
+            if(task.expectedColumns==0||task.importThreads>0){
+                task.inventoryLogged=true;
+                task.lastProgressLogAt=now;
+                LOG.info(ServerStatsFormatter.formatImportInventoryLog(task.regionTotal,task.expectedColumns,task.importThreads));
+            }
+            return;
+        }
+        if(now-task.lastProgressLogAt<IMPORT_LOG_INTERVAL_NANOS)return;
+        task.lastProgressLogAt=now;
+        if(task.inventorying){
+            LOG.info(ServerStatsFormatter.formatImportInventoryProgressLog(task.inventoriedRegions,task.regionTotal,task.expectedColumns));
+        }else if(task.inventoryReady){
+            long total=Math.max(task.expectedColumns,task.candidateDone);
+            double elapsed=(now-task.started)/1e9;
+            double rate=task.progress.recentRate();
+            double eta=task.progress.etaSeconds(total,true,false);
+            LOG.info(ServerStatsFormatter.formatImportProgressLog(
+                    task.candidateDone,total,task.regionsScanned,task.regionTotal,
+                    rate,eta,elapsed,task.completed,task.skipped,task.failed));
+        }
     }
     private RegionFile openRegion(ResourceKey<Level> dimension, Path file, Path folder) throws IOException {
 //? if >=1.21.1 {
@@ -1994,7 +2066,7 @@ public final class RemoteServer {
                         if(!entry.regionFile.equals(opened)){
                             if(region!=null){region.close();region=null;}
                             opened=null;
-                            if(!Files.isRegularFile(entry.regionFile)){task.skipped();continue;}
+                            if(!Files.isRegularFile(entry.regionFile)){task.skippedCandidate();continue;}
                             region=openRegion(entry.key.dimension,entry.regionFile,entry.regionFile.getParent());opened=entry.regionFile;
                         }
                         try(var input=region.getChunkDataInputStream(entry.position)){
@@ -2003,7 +2075,7 @@ public final class RemoteServer {
                         }
                     }catch(IOException|RuntimeException ex){task.unreadable(entry,ex);continue;}
                     finally{task.readNanos.add(System.nanoTime()-start);}
-                    if(snapshots.isEmpty()){task.skipped();continue;}
+                    if(snapshots.isEmpty()){task.skippedCandidate();continue;}
                     start=System.nanoTime();
                     var column=ColumnConverter.convert(entry.key.x,entry.key.z,task.version,snapshots);
                     task.convertNanos.add(System.nanoTime()-start);start=System.nanoTime();
@@ -2037,10 +2109,11 @@ public final class RemoteServer {
     }
     private void scanImport(MaintenanceTask task, Map<ResourceKey<Level>,Path> regions, Map<ResourceKey<Level>,SableBridge.ChunkPredicate> plotFilters) {
         try {
+            var allRegions = new ArrayList<ImportRegion>();
             for (var dimension : regions.entrySet()) {
                 if (task.cancelled) return;
                 Path region = dimension.getValue();
-                var plotFilter=plotFilters.get(dimension.getKey());
+                var plotFilter = plotFilters.get(dimension.getKey());
                 if (!java.nio.file.Files.isDirectory(region)) continue;
                 List<Path> files;
                 try (var stream = java.nio.file.Files.list(region)) {
@@ -2051,28 +2124,60 @@ public final class RemoteServer {
                     continue;
                 }
                 for (Path file : files) {
+                    var parsed = MaintenanceSupport.parseRegionFileName(file.getFileName().toString());
+                    if (parsed.isEmpty()) continue;
+                    allRegions.add(new ImportRegion(dimension.getKey(), region, file, parsed.get().x(), parsed.get().z(), plotFilter));
+                }
+            }
+            task.regionTotal = allRegions.size();
+            task.inventorying = true;
+            byte[] headerBuffer = new byte[4096];
+            int[] estimated = new int[allRegions.size()];
+            for (int i = 0; i < allRegions.size(); i++) {
+                while (maintenancePaused && !task.cancelled) Thread.sleep(25);
+                if (task.cancelled) return;
+                var region = allRegions.get(i);
+                int cols = 0;
+                try {
+                    cols = MaintenanceSupport.inspectRegionHeader(region.file(), region.x(), region.z(), headerBuffer, region.plotFilter()::test).columns();
+                } catch (IOException ignored) {
+                    // Leave unreadable files to be counted once as scan failures in the scan pass below.
+                }
+                estimated[i] = cols;
+                task.inventoriedRegion(cols);
+            }
+            task.finishInventory(System.nanoTime());
+            for (int i = 0; i < allRegions.size(); i++) {
+                if (task.cancelled) return;
+                var region = allRegions.get(i);
+                int actualQueued = 0;
+                try (var regionFile = openRegion(region.dimension(), region.file(), region.folder())) {
+                    for (int localZ = 0; localZ < 32; localZ++) for (int localX = 0; localX < 32; localX++) {
+                        while (maintenancePaused && !task.cancelled) Thread.sleep(25);
                         if (task.cancelled) return;
-                        var parsed = MaintenanceSupport.parseRegionFileName(file.getFileName().toString());
-                        if (parsed.isEmpty()) continue;
-                        try (var regionFile = openRegion(dimension.getKey(),file,region)) {
-                            for (int localZ = 0; localZ < 32; localZ++) for (int localX = 0; localX < 32; localX++) {
-                                while (maintenancePaused && !task.cancelled) Thread.sleep(25);
-                                if (task.cancelled) return;
-                                task.scannedSlot();
-                                var pos = new ChunkPos(parsed.get().x() * 32 + localX, parsed.get().z() * 32 + localZ);
-                                if (plotFilter.test(pos.x,pos.z) || !regionFile.doesChunkExist(pos)) { task.skipped(); continue; }
-                                var entry=new MaintenanceEntry(new Key(dimension.getKey(), pos.x, pos.z), file, pos);
-                                while(!task.cancelled){
-                                    if(!maintenancePaused && task.queue.offer(entry)){task.queuedCandidate();break;}
-                                    Thread.sleep(25);
-                                }
+                        task.scannedSlot();
+                        var pos = new ChunkPos(region.x() * 32 + localX, region.z() * 32 + localZ);
+                        if (region.plotFilter().test(pos.x, pos.z) || !regionFile.doesChunkExist(pos)) { task.skipped(); continue; }
+                        var entry = new MaintenanceEntry(new Key(region.dimension(), pos.x, pos.z), region.file(), pos);
+                        while (!task.cancelled) {
+                            if (!maintenancePaused && task.queue.offer(entry)) {
+                                task.queuedCandidate();
+                                actualQueued++;
+                                break;
                             }
-                        } catch (IOException ex) { task.scanFailed();LOG.warn("Cannot scan import region {}",file,ex); }
+                            Thread.sleep(25);
+                        }
                     }
+                    task.finishRegionScan(estimated[i], actualQueued);
+                } catch (IOException ex) {
+                    task.finishRegionScan(estimated[i], actualQueued);
+                    task.scanFailed();LOG.warn("Cannot scan import region {}", region.file(), ex);
+                }
             }
         } catch (InterruptedException ex) { Thread.currentThread().interrupt();if(!task.cancelled){task.scanFailed();LOG.error("LOD import scan interrupted",ex);} }
         catch (RuntimeException ex) {task.scanFailed();LOG.error("LOD import scan failed",ex);}
         finally {
+            task.inventorying = false;
             task.scanning = false;
             if (Thread.currentThread() == maintenanceScanner) maintenanceScanner = null;
         }

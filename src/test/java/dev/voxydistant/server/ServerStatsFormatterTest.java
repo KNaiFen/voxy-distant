@@ -40,13 +40,23 @@ class ServerStatsFormatterTest {
     }
 
     @Test
-    void formatBytesCoversAllUnits() {
+    void formatBytesAndDurationCoverAllUnits() {
         assertEquals("0 B", ServerStatsFormatter.formatBytes(-5));
         assertEquals("0 B", ServerStatsFormatter.formatBytes(0));
         assertEquals("512 B", ServerStatsFormatter.formatBytes(512));
         assertEquals("1.5 KiB", ServerStatsFormatter.formatBytes(1536));
         assertEquals("12.5 MiB", ServerStatsFormatter.formatBytes(12 * 1048576L + 524288L));
         assertEquals("2.50 GiB", ServerStatsFormatter.formatBytes(2L * 1073741824L + 536870912L));
+
+        assertEquals("估算中", ServerStatsFormatter.formatDuration(-1));
+        assertEquals("估算中", ServerStatsFormatter.formatDuration(Double.NaN));
+        assertEquals("<1s", ServerStatsFormatter.formatDuration(0.4));
+        assertEquals("45s", ServerStatsFormatter.formatDuration(45.2));
+        assertEquals("1m 00s", ServerStatsFormatter.formatDuration(59.6));
+        assertEquals("3m 46s", ServerStatsFormatter.formatDuration(226.0));
+        assertEquals("2h 05m", ServerStatsFormatter.formatDuration(7500.0));
+        assertEquals("12.3s", ServerStatsFormatter.formatElapsed(12.34));
+        assertEquals("1m 06s", ServerStatsFormatter.formatElapsed(66.0));
     }
 
     @Test
@@ -142,56 +152,79 @@ class ServerStatsFormatterTest {
     }
 
     @Test
-    void importMaintenancePreservesBenchmarkMarkerAndAvoidsDuplicateFinishedLabel() {
-        var runningImport = new ServerStatsFormatter.MaintenanceSnapshot(
-                "import", "导入", true, false, false,
-                4000, 2000, 1200, 300, 2, 1502, 3004,
-                8, 8, 64L * 1048576L, 512L * 1048576L,
-                15.0, 80.0, 3);
-        var runningSnapshot = new ServerStatsFormatter.Snapshot(
-                20.0, 12.0, LoadGovernor.State.NORMAL, 1.0, DEFAULT_THROTTLE,
-                "独占导入 · 导入", "", 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 4, 0, 0, 2048,
-                0, 0.0, 0, 0,
-                0, 128L * 1048576L, 0, 64L * 1048576L,
-                0, new long[5], new long[4],
-                runningImport, List.of());
+    void importMaintenanceShowsInventoryEtaSyncAndPeriodicLogFormats() {
+        var inventoryingImport = new ServerStatsFormatter.MaintenanceSnapshot(
+                "import", "导入", true, false, true,
+                true, false, 12, 86,
+                0, 0, 0, 0, 0, 0, 8420,
+                0, 0, 0, 512L * 1048576L,
+                2.1, 0.0, -1.0, 0);
+        String invText = ServerStatsFormatter.format(baseSnapshot("独占导入 · 导入", inventoryingImport)).getString();
+        assertTrue(Pattern.compile("维护任务 import[^\\r\\n]+").matcher(invText).find());
+        assertTrue(invText.contains("> 维护任务 import (清点中) 12/86 文件"));
+        assertTrue(invText.contains("  [██░░░░░░░░░░░░░░] 14.0% · 估算中"));
+        assertTrue(invText.contains("  已发现 8,420 列 · 耗时 2.1s"));
+        assertLineWidthsFitDefaultChat(invText);
 
-        String runningText = ServerStatsFormatter.format(runningSnapshot).getString();
+        var runningImport = new ServerStatsFormatter.MaintenanceSnapshot(
+                "import", "导入", true, false, true,
+                false, true, 21, 86,
+                25000, 15000, 12300, 45, 2, 12345, 54320,
+                8, 8, 64L * 1048576L, 512L * 1048576L,
+                66.0, 185.4, 226.0, 3);
+        String runningText = ServerStatsFormatter.format(baseSnapshot("独占导入 · 导入", runningImport)).getString();
         assertTrue(Pattern.compile("维护任务 import[^\\r\\n]+").matcher(runningText).find());
-        assertTrue(runningText.contains("> 维护任务 import (导入 · 进行中) 1,502/3,004"));
-        assertTrue(runningText.contains("  [████████░░░░░░░░] 50.0%"));
-        assertTrue(runningText.contains("  完成 1,200 · 跳过 300 · 失败 2 · 活动 8"));
-        assertTrue(runningText.contains("  线程 8 · 内存 64.0 / 512.0 MiB (13%)"));
-        assertTrue(runningText.contains("  耗时 15.0s · 速率 80.0 列/秒 · 异常 3"));
+        assertTrue(runningText.contains("> 维护任务 import (导入 · 进行中) 12,345/54,320"));
+        assertTrue(runningText.contains("  [████░░░░░░░░░░░░] 22.7% · 剩余 3m 46s"));
+        assertTrue(runningText.contains("  区域 21/86 · 速率 185.4 列/秒 · 耗时 1m 06s"));
+        assertTrue(runningText.contains("  完成 12,300 · 跳过 45 · 失败 2 · 活动 8"));
+        assertTrue(runningText.contains("  线程 8 · 内存 64.0 / 512.0 MiB (13%) · 异常 3"));
         assertLineWidthsFitDefaultChat(runningText);
+
+        var syncingImport = new ServerStatsFormatter.MaintenanceSnapshot(
+                "import", "收尾", true, false, false,
+                false, true, 86, 86,
+                88064, 54320, 54200, 33864, 0, 54320, 54320,
+                0, 8, 0, 512L * 1048576L,
+                293.0, 185.4, 0.0, 0);
+        String syncText = ServerStatsFormatter.format(baseSnapshot("独占导入 · 收尾", syncingImport)).getString();
+        assertTrue(syncText.contains("  [████████████████] 100.0% · 同步落盘中"));
+        assertLineWidthsFitDefaultChat(syncText);
 
         var finishedImport = new ServerStatsFormatter.MaintenanceSnapshot(
                 "import", "已结束", false, false, false,
-                4000, 2000, 2000, 2000, 0, 4000, 4000,
+                false, true, 86, 86,
+                88064, 54320, 54200, 33864, 0, 54320, 54320,
                 0, 8, 0, 512L * 1048576L,
-                25.0, 80.0, 0);
-        var finishedSnapshot = new ServerStatsFormatter.Snapshot(
-                20.0, 12.0, LoadGovernor.State.NORMAL, 1.0, DEFAULT_THROTTLE,
-                "无远景订阅", "", 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 4, 0, 0, 2048,
-                2000, 20.0, 0, 0,
-                0, 128L * 1048576L, 0, 64L * 1048576L,
-                0, new long[5], new long[4],
-                finishedImport, List.of());
-
-        String finishedText = ServerStatsFormatter.format(finishedSnapshot).getString();
-        assertTrue(finishedText.contains("> 维护任务 import (已结束) 4,000/4,000"));
+                295.0, 183.7, -1.0, 0);
+        String finishedText = ServerStatsFormatter.format(baseSnapshot("无远景订阅", finishedImport)).getString();
+        assertTrue(finishedText.contains("> 维护任务 import (已结束) 54,320/54,320"));
+        assertTrue(finishedText.contains("  [████████████████] 100.0%\n"));
         assertFalse(finishedText.contains("已结束 · 已结束"));
+        assertFalse(finishedText.contains("剩余"));
         assertLineWidthsFitDefaultChat(finishedText);
+
+        assertEquals("Voxy Distant 导入清点中：区域 12/86 · 已发现 8,420 列",
+                ServerStatsFormatter.formatImportInventoryProgressLog(12, 86, 8420));
+        assertEquals("Voxy Distant 导入清点完成：共 86 个区域文件，预计 54,320 列待处理（8 线程）",
+                ServerStatsFormatter.formatImportInventoryLog(86, 54320, 8));
+        assertEquals("Voxy Distant 导入清点完成：共 0 个区域文件，未发现可导入区块",
+                ServerStatsFormatter.formatImportInventoryLog(0, 0, 8));
+        assertEquals("Voxy Distant 导入进度：12,345/54,320 列 (22.7%) · 区域 21/86 · 速率 185.4 列/秒 · 剩余约 3m 46s · 已耗时 1m 06s · 完成 12,300 跳过 45 失败 0",
+                ServerStatsFormatter.formatImportProgressLog(12345, 54320, 21, 86, 185.4, 226.0, 66.0, 12300, 45, 0));
+        assertTrue(ServerStatsFormatter.formatImportProgressLog(10, 54320, 1, 86, 5.0, -1.0, 1.5, 10, 0, 0)
+                .contains("剩余 估算中"));
+        assertEquals("Voxy Distant 导入数据已处理完毕（完成 54,200，跳过 33,864，失败 0，耗时 4m 53s），正在同步落盘...",
+                ServerStatsFormatter.formatImportSyncLog(54200, 33864, 0, 293.0));
     }
 
     @Test
     void pregenMaintenanceAndDefensiveInputsDoNotThrow() {
         var pregen = new ServerStatsFormatter.MaintenanceSnapshot(
                 "pregen", "准备", true, true, true,
+                false, true, 0, 0,
                 100, 100, 50, 0, 0, 50, 200,
-                4, 0, 0, 0, 10.0, 5.0, 0);
+                4, 0, 0, 0, 10.0, 5.0, 30.0, 0);
         var disabledThrottle = new LoadGovernor.Settings(false, 40, 45, 35, 19, 19.5, 20, 20, 3, 5);
         var snapshot = new ServerStatsFormatter.Snapshot(
                 Double.NaN, Double.POSITIVE_INFINITY, null, Double.NaN, disabledThrottle,
@@ -209,8 +242,20 @@ class ServerStatsFormatterTest {
         assertTrue(text.contains("  调度 未知 · 原版等待 0 · 刷盘 0"));
         assertTrue(text.contains("  快照内存 [████████] 200.0 / 128.0 MiB (156%)"));
         assertTrue(text.contains("> 维护任务 pregen (已暂停) 50/200"));
+        assertTrue(text.contains("  [████░░░░░░░░░░░░] 25.0% · 已暂停"));
         assertFalse(text.contains("  线程 "));
         assertLineWidthsFitDefaultChat(text);
+    }
+
+    private static ServerStatsFormatter.Snapshot baseSnapshot(String reason, ServerStatsFormatter.MaintenanceSnapshot maintenance) {
+        return new ServerStatsFormatter.Snapshot(
+                20.0, 12.0, LoadGovernor.State.NORMAL, 1.0, DEFAULT_THROTTLE,
+                reason, "", 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 4, 0, 0, 2048,
+                0, 0.0, 0, 0,
+                0, 128L * 1048576L, 0, 64L * 1048576L,
+                0, new long[5], new long[4],
+                maintenance, List.of());
     }
 
     private static void assertLineWidthsFitDefaultChat(String text) {

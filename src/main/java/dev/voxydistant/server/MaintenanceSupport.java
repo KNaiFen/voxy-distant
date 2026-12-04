@@ -1,14 +1,27 @@
 package dev.voxydistant.server;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Iterator;
 import java.util.Optional;
 import java.util.NoSuchElementException;
 
 /** Small, deterministic helpers shared by maintenance commands and tests. */
 public final class MaintenanceSupport {
+    private static final int REGION_HEADER_BYTES = 4096;
+
     private MaintenanceSupport() {}
 
     public record Region(int x, int z) {}
+
+    public record RegionHeader(int columns, long sectors) {}
+
+    @FunctionalInterface
+    public interface ChunkFilter {
+        boolean test(int chunkX, int chunkZ);
+    }
 
     public static Optional<Region> parseRegionFileName(String name) {
         if (name == null || !name.matches("r\\.-?[0-9]+\\.-?[0-9]+\\.mca")) return Optional.empty();
@@ -16,6 +29,47 @@ public final class MaintenanceSupport {
         if (parts.length != 2 || parts[0].isEmpty() || parts[1].isEmpty()) return Optional.empty();
         try { return Optional.of(new Region(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]))); }
         catch (NumberFormatException ignored) { return Optional.empty(); }
+    }
+
+    /**
+     * Reads only the 4 KiB Anvil location table at the start of a region file to count
+     * non-empty chunk columns without opening a full {@code RegionFile} or inflating NBT.
+     */
+    public static RegionHeader inspectRegionHeader(Path file, int regionX, int regionZ, byte[] buffer, ChunkFilter excluded) throws IOException {
+        if (buffer == null || buffer.length < REGION_HEADER_BYTES) {
+            throw new IllegalArgumentException("Header buffer must hold at least 4096 bytes");
+        }
+        int read = 0;
+        try (InputStream in = Files.newInputStream(file)) {
+            while (read < REGION_HEADER_BYTES) {
+                int n = in.read(buffer, read, REGION_HEADER_BYTES - read);
+                if (n < 0) break;
+                read += n;
+            }
+        }
+        if (read < REGION_HEADER_BYTES) return new RegionHeader(0, 0);
+        int baseX = regionX << 5;
+        int baseZ = regionZ << 5;
+        int columns = 0;
+        long sectors = 0;
+        for (int localZ = 0; localZ < 32; localZ++) {
+            int rowOffset = localZ << 5;
+            for (int localX = 0; localX < 32; localX++) {
+                int off = (rowOffset + localX) << 2;
+                int location = ((buffer[off] & 0xFF) << 24)
+                        | ((buffer[off + 1] & 0xFF) << 16)
+                        | ((buffer[off + 2] & 0xFF) << 8)
+                        | (buffer[off + 3] & 0xFF);
+                if (location == 0) continue;
+                int sectorOffset = location >>> 8;
+                int sectorCount = location & 0xFF;
+                if (sectorOffset < 2 || sectorCount == 0) continue;
+                if (excluded != null && excluded.test(baseX + localX, baseZ + localZ)) continue;
+                columns++;
+                sectors += sectorCount;
+            }
+        }
+        return new RegionHeader(columns, sectors);
     }
 
     public record Coordinate(int dx, int dz) {}
