@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /** Server-thread player directory and bounded object control/pose sender. */
 public final class ObjectServer {
@@ -53,7 +54,7 @@ public final class ObjectServer {
     private final TrainShapes trainShapes = new TrainShapes();
     private Map<CarriageData.Key,CarriageData.Pose> trains=Map.of();
     private final Map<SubLevelData.Key, SubLevelData.Pose> subLevels = new LinkedHashMap<>();
-    private static final class SubLevelKnown {
+    static final class SubLevelKnown {
         final int handle;
         SubLevelData.Pose pose;
         SubLevelKnown(int handle, SubLevelData.Pose pose) { this.handle = handle; this.pose = pose; }
@@ -117,7 +118,7 @@ public final class ObjectServer {
             this.lastAppearanceVersion = appearanceVersion; this.vehicle = vehicle;
         }
     }
-    private static final class Observer {
+    static final class Observer {
         final ServerPlayer player;
         int epoch;
         final Map<UUID, Known> known = new LinkedHashMap<>();
@@ -127,7 +128,7 @@ public final class ObjectServer {
         final Map<SableShapes.Key, ShapeSend> subLevelShapes = new LinkedHashMap<>();
         final TrackServer.View tracks = new TrackServer.View();
         boolean reset = true, enabled;
-        int radius, capacity = 1, bandwidth, nextHandle, controls, shapeCursor, subLevelShapeCursor;
+        int radius, capacity = 1, bandwidth, nextHandle, controls, shapeCursor, subLevelPoseCursor, subLevelShapeCursor;
         Observer(ServerPlayer player, int epoch) { this.player = player; this.epoch = epoch; }
         int size() { return known.size() + trains.size() + subLevels.size(); }
     }
@@ -619,19 +620,7 @@ public final class ObjectServer {
     }
 
     private void sendSubLevels(Observer observer, int radius, int capacity) {
-        var batch = new ArrayList<SubLevelPackets.PoseItem>(32);
-        for (var known : observer.subLevels.values()) {
-            var pose = subLevels.get(known.pose.key());
-            var old = known.pose;
-            boolean boundary = pose.shapeVersion() != old.shapeVersion() || pose.dormant() != old.dormant();
-            boolean moving = !pose.dormant() && (pose.x() != old.x() || pose.y() != old.y() || pose.z() != old.z()
-                    || pose.qx() != old.qx() || pose.qy() != old.qy() || pose.qz() != old.qz() || pose.qw() != old.qw()
-                    || pose.rx() != old.rx() || pose.ry() != old.ry() || pose.rz() != old.rz());
-            if (!boundary && pose.tick() - old.tick() < (moving ? 2 : 20)) continue;
-            batch.add(new SubLevelPackets.PoseItem(known.handle, pose));
-            if (batch.size() == 32) { if (!flushSubLevelPoses(observer, batch)) return; batch.clear(); }
-        }
-        if (!batch.isEmpty() && !flushSubLevelPoses(observer, batch)) return;
+        if (!sendSubLevelPoses(observer, subLevels, batch -> flushSubLevelPoses(observer, batch))) return;
         for (var pose : subLevels.values()) {
             if (observer.size() >= capacity) return;
             if (observer.subLevels.containsKey(pose.key()) || !subLevelEligible(observer, pose, radius, false)) continue;
@@ -641,12 +630,43 @@ public final class ObjectServer {
         }
     }
 
+    static boolean sendSubLevelPoses(Observer observer, Map<SubLevelData.Key, SubLevelData.Pose> subLevels,
+                                     Predicate<List<SubLevelPackets.PoseItem>> send) {
+        if (observer.subLevels.isEmpty()) return true;
+        var batch = new ArrayList<SubLevelPackets.PoseItem>(32);
+        var poses = new ArrayList<>(observer.subLevels.values());
+        int first = Math.floorMod(observer.subLevelPoseCursor, poses.size()), next = first;
+        for (int i = 0; i < poses.size(); i++) {
+            int index = (first + i) % poses.size();
+            var known = poses.get(index);
+            var pose = subLevels.get(known.pose.key());
+            var old = known.pose;
+            boolean boundary = pose.shapeVersion() != old.shapeVersion() || pose.dormant() != old.dormant();
+            boolean moving = !pose.dormant() && (pose.x() != old.x() || pose.y() != old.y() || pose.z() != old.z()
+                    || pose.qx() != old.qx() || pose.qy() != old.qy() || pose.qz() != old.qz() || pose.qw() != old.qw()
+                    || pose.rx() != old.rx() || pose.ry() != old.ry() || pose.rz() != old.rz());
+            if (!boundary && pose.tick() - old.tick() < (moving ? 2 : 20)) continue;
+            batch.add(new SubLevelPackets.PoseItem(known.handle, pose));
+            next = (index + 1) % poses.size();
+            if (batch.size() == 32 && !sendSubLevelPoseBatch(observer, batch, next, send)) return false;
+        }
+        return batch.isEmpty() || sendSubLevelPoseBatch(observer, batch, next, send);
+    }
+
+    private static boolean sendSubLevelPoseBatch(Observer observer, List<SubLevelPackets.PoseItem> batch, int next,
+                                                Predicate<List<SubLevelPackets.PoseItem>> send) {
+        if (!send.test(batch)) return false;
+        for (var item : batch) observer.subLevels.get(item.pose().key()).pose = item.pose();
+        observer.subLevelPoseCursor = next;
+        batch.clear();
+        return true;
+    }
+
     private boolean flushSubLevelPoses(Observer observer, List<SubLevelPackets.PoseItem> batch) {
         int bytes = 64;
         for (var item : batch) bytes += SubLevelPackets.poseBytes(item.pose());
         if (!RemoteServer.tryObjectSend(observer.player, bytes, observer.bandwidth)) return false;
         ObjectProtocol.send(observer.player, new SubLevelPackets.Poses(observer.epoch, List.copyOf(batch)));
-        for (var item : batch) observer.subLevels.get(item.pose().key()).pose = item.pose();
         sentPoses += batch.size();
         return true;
     }

@@ -114,8 +114,8 @@ public final class CreateSubLevelContraptions {
             this.parts = parts.iterator(); this.x = x; this.y = y; this.z = z; this.budget = budget;
         }
 
-        public boolean step(long deadline) {
-            while (System.nanoTime() < deadline) {
+        public boolean step(long deadline, java.util.function.LongSupplier nanoClock) {
+            while (nanoClock.getAsLong() < deadline) {
                 if (entries == null || !entries.hasNext()) {
                     if (part != null && !blocks.isEmpty()) {
                         var t = part.translation;

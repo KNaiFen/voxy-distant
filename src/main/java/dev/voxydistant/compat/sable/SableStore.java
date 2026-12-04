@@ -115,6 +115,12 @@ public final class SableStore {
         }
     }
 
+    public void deleteIfCurrent(SubLevelData.Key key, Generation guard, long generation) throws IOException {
+        synchronized (guard) {
+            if (generation == guard.current()) Files.deleteIfExists(path(key));
+        }
+    }
+
     private static DataInputStream input(Path path) throws IOException {
         return new DataInputStream(new BufferedInputStream(Files.newInputStream(path), HEADER_LIMIT));
     }

@@ -24,7 +24,10 @@ import java.util.concurrent.TimeoutException;
 
 /** One worker for capture extraction, shape compression and the dedicated store. */
 public final class SableShapes {
-    private static final long LIMIT = 64L << 20, JOB_BYTES = 55L << 20, QUEUED_SNAPSHOT_BYTES = 8L << 20;
+    private static final long LIMIT = 64L << 20, JOB_BYTES = 55L << 20;
+    private static final long PERSIST_QUEUE_LIMIT = 32L << 20, PERSIST_LIMIT = 96L << 20;
+    private static final long SNAPSHOT_BASE_BYTES = 256;
+    private static final int MAX_PERSIST_SNAPSHOTS = 16, MAX_PERSIST_WRITES = 32;
     public static final int MAX_PENDING = 2;
     public record Key(SubLevelData.Key object, int version) {}
     public record SectionCopy(int x, int y, int z, PalettedContainer<BlockState> states) {}
@@ -36,14 +39,19 @@ public final class SableShapes {
             blockEntities = List.copyOf(blockEntities); contraptions = List.copyOf(contraptions);
         }
     }
-    private record Result(SableStore.Body body, UnavailableReason unavailable) {}
+    public record PersistResult(Status status, UnavailableReason reason, String detail) {
+        public enum Status { WRITTEN, STRUCTURAL_UNAVAILABLE, WRITE_FAILED, QUEUE_REJECTED }
+        private static final PersistResult WRITTEN = new PersistResult(Status.WRITTEN, null, null);
+    }
+    // A detail identifies a structural failure, as opposed to a missing/unreadable file or a worker fault.
+    private record Result(SableStore.Body body, UnavailableReason unavailable, String detail) {}
     private static final class Entry {
         Future<Result> future;
         Result result;
         int pins;
         long lastUse;
     }
-    private record Write(Future<UnavailableReason> future, Entry pinned) {}
+    private record Write(Future<PersistResult> future, Entry pinned, long snapshotBytes) {}
 
     private final java.util.concurrent.ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
         var thread = new Thread(task, "Voxy Sable Shapes");
@@ -54,22 +62,41 @@ public final class SableShapes {
     private final Map<Key, Entry> entries = new LinkedHashMap<>();
     private final List<Write> writes = new ArrayList<>();
     private final SableStore store;
-    private long reserved;
+    private Set<Key> lastWanted = Set.of();
+    private long cachedBytes, queuedSnapshotBytes;
     private int pending, pendingSnapshots;
 
     public SableShapes(SableStore store) { this.store = store; }
     public Future<List<SableStore.Header>> scan() { return worker.submit(store::scan); }
 
     public void tick(Set<Key> wanted, long tick) {
-        drainWrites();
+        lastWanted = Set.copyOf(wanted);
+        reapCompleted();
         for (var it = entries.entrySet().iterator(); it.hasNext();) {
             var item = it.next(); var entry = item.getValue();
             if (wanted.contains(item.getKey())) entry.lastUse = tick;
-            if (entry.future != null && entry.future.isDone()) {
-                entry.result = result(entry.future); entry.future = null; pending--; reserved -= JOB_BYTES;
-                reserved += bodyBytes(entry);
+            if (entry.future == null && entry.pins == 0 && tick - entry.lastUse >= 40) {
+                cachedBytes -= bodyBytes(entry);
+                it.remove();
             }
-            if (entry.future == null && entry.pins == 0 && tick - entry.lastUse >= 40) { reserved -= bodyBytes(entry); it.remove(); }
+        }
+    }
+
+    public void reapCompleted() {
+        drainWrites();
+        for (var item : entries.entrySet()) {
+            var entry = item.getValue();
+            if (entry.future != null && entry.future.isDone()) {
+                var future = entry.future;
+                entry.future = null;
+                pending--;
+                try { entry.result = result(future); }
+                catch (IllegalStateException e) {
+                    LogUtils.getLogger().warn("Sable LOD worker failed for {}", item.getKey(), e);
+                    entry.result = new Result(null, UnavailableReason.MISSING, null);
+                }
+                cachedBytes += bodyBytes(entry);
+            }
         }
     }
 
@@ -78,14 +105,21 @@ public final class SableShapes {
     }
 
     public boolean canSubmit(Key key, Set<Key> wanted) {
-        if (entries.containsKey(key) || pending + pendingSnapshots >= MAX_PENDING) return false;
-        for (var it = entries.entrySet().iterator(); reserved + writeReservation(pendingSnapshots) + JOB_BYTES > LIMIT && it.hasNext();) {
+        reapCompleted();
+        return !entries.containsKey(key) && pending < MAX_PENDING && makeRoom(LIMIT - JOB_BYTES - queuedSnapshotBytes, wanted);
+    }
+
+    private boolean makeRoom(long cacheLimit, Set<Key> wanted) {
+        if (cacheLimit < 0) return false;
+        for (var it = entries.entrySet().iterator(); cachedBytes > cacheLimit && it.hasNext();) {
             var item = it.next();
-            if (item.getValue().future == null && item.getValue().pins == 0 && !wanted.contains(item.getKey())) {
-                reserved -= bodyBytes(item.getValue()); it.remove();
+            var entry = item.getValue();
+            int bytes = bodyBytes(entry);
+            if (bytes > 0 && entry.future == null && entry.pins == 0 && !wanted.contains(item.getKey())) {
+                cachedBytes -= bytes; it.remove();
             }
         }
-        return reserved + writeReservation(pendingSnapshots) + JOB_BYTES <= LIMIT;
+        return cachedBytes <= cacheLimit;
     }
 
     public void encode(Key key, Snapshot snapshot, long tick) {
@@ -95,16 +129,16 @@ public final class SableShapes {
         submit(key, tick, () -> {
             try {
                 var body = store.read(key.object(), key.version());
-                return new Result(body, body == null ? UnavailableReason.MISSING : null);
+                return new Result(body, body == null ? UnavailableReason.MISSING : null, null);
             } catch (IOException | RuntimeException e) {
                 LogUtils.getLogger().warn("Could not read Sable LOD {}", key.object(), e);
-                return new Result(null, UnavailableReason.MISSING);
+                return new Result(null, UnavailableReason.MISSING, null);
             }
         });
     }
     private void submit(Key key, long tick, Callable<Result> job) {
         var entry = new Entry(); entry.lastUse = tick; entry.future = worker.submit(job);
-        entries.put(key, entry); pending++; reserved += JOB_BYTES;
+        entries.put(key, entry); pending++;
     }
 
     private static Result encode(Key key, Snapshot snapshot) {
@@ -114,17 +148,26 @@ public final class SableShapes {
                 var state = section.states().get(x, y, z);
                 if (state.isAir()) continue;
                 long dx = (long) section.x() + x - snapshot.x(), dy = (long) section.y() + y - snapshot.y(), dz = (long) section.z() + z - snapshot.z();
-                if (blocks.size() == SubLevelShapeCodec.MAX_BLOCKS || Math.abs(dx) > 4096 || Math.abs(dy) > 2047 || Math.abs(dz) > 4096)
-                    return new Result(null, UnavailableReason.CAPTURE_LIMIT);
+                if (blocks.size() == SubLevelShapeCodec.MAX_BLOCKS)
+                    return new Result(null, UnavailableReason.CAPTURE_LIMIT, "blocks > " + SubLevelShapeCodec.MAX_BLOCKS);
+                if (Math.abs(dx) > 4096 || Math.abs(dy) > 2047 || Math.abs(dz) > 4096)
+                    return new Result(null, UnavailableReason.CAPTURE_LIMIT, "block coordinates out of range: " + dx + ", " + dy + ", " + dz);
                 blocks.add(new SubLevelData.Block((int) dx, (int) dy, (int) dz, state));
             }
         }
-        if (blocks.isEmpty() && snapshot.contraptions().stream().allMatch(part -> part.blocks().isEmpty())) return new Result(null, UnavailableReason.MISSING);
+        long totalBlocks = blocks.size();
+        for (var part : snapshot.contraptions()) totalBlocks += part.blocks().size();
+        if (totalBlocks == 0) return new Result(null, UnavailableReason.MISSING, "empty snapshot");
+        if (totalBlocks > SubLevelShapeCodec.MAX_BLOCKS)
+            return new Result(null, UnavailableReason.CAPTURE_LIMIT, "blocks including contraptions: " + totalBlocks + " > " + SubLevelShapeCodec.MAX_BLOCKS);
         try {
             var shape = new SubLevelData.Shape(key.object().id(), key.version(), snapshot.x(), snapshot.y(), snapshot.z(), blocks,
                     snapshot.emitters(), snapshot.blockEntities(), snapshot.contraptions());
-            return new Result(new SableStore.Body(SubLevelShapeCodec.encode(shape), blocks.size()), null);
-        } catch (SubLevelShapeCodec.LimitException e) { return new Result(null, UnavailableReason.ENCODE_LIMIT); }
+            return new Result(new SableStore.Body(SubLevelShapeCodec.encode(shape), blocks.size()), null, null);
+        } catch (SubLevelShapeCodec.LimitException e) {
+            return new Result(null, UnavailableReason.ENCODE_LIMIT, "ENCODE_LIMIT: " + totalBlocks + " blocks, "
+                    + snapshot.sections().size() + " sections, " + snapshot.contraptions().size() + " contraptions");
+        }
     }
 
     public SableStore.Body ready(Key key) {
@@ -142,66 +185,113 @@ public final class SableShapes {
             var write = it.next();
             if (!write.future.isDone()) continue;
             if (write.pinned != null) write.pinned.pins--;
-            else pendingSnapshots--;
+            else {
+                pendingSnapshots--;
+                queuedSnapshotBytes -= write.snapshotBytes;
+            }
             it.remove();
         }
     }
 
-    private long writeReservation(int snapshots) {
-        if (snapshots == 0) return 0;
-        return pending == 0 ? JOB_BYTES + (snapshots - 1) * QUEUED_SNAPSHOT_BYTES : snapshots * QUEUED_SNAPSHOT_BYTES;
+    private static long estimateSnapshotBytes(Snapshot snapshot) {
+        // Include the packed block states, palette and references of each copied section.
+        long bytes = SNAPSHOT_BASE_BYTES + snapshot.sections().size() * (16L << 10)
+                + snapshot.emitters().size() * 40L + tagBytes(snapshot.blockEntities());
+        for (var part : snapshot.contraptions())
+            bytes += 128 + part.blocks().size() * 40L + part.emitters().size() * 40L + tagBytes(part.blockEntities());
+        return bytes;
+    }
+
+    private static long tagBytes(List<SubLevelData.BlockEntityTag> tags) {
+        long bytes = 0;
+        for (var tag : tags) bytes += 48L + tag.tag().sizeInBytes();
+        return bytes;
+    }
+
+    private long activeJobBytes() {
+        return pending > 0 || pendingSnapshots > 0 ? JOB_BYTES : 0;
     }
 
     public boolean canPersistSnapshot() {
-        drainWrites();
-        return pending + pendingSnapshots < MAX_PENDING && reserved + writeReservation(pendingSnapshots + 1) <= LIMIT;
+        reapCompleted();
+        return hasSnapshotRoom(SNAPSHOT_BASE_BYTES);
+    }
+
+    private boolean hasSnapshotRoom(long bytes) {
+        return writes.size() < MAX_PERSIST_WRITES && pendingSnapshots < MAX_PERSIST_SNAPSHOTS
+                && queuedSnapshotBytes + bytes <= PERSIST_QUEUE_LIMIT
+                && makeRoom(PERSIST_LIMIT - JOB_BYTES - queuedSnapshotBytes - bytes, lastWanted);
     }
 
     /** During server shutdown only, make room without extending the shared flush deadline. */
-    public boolean awaitSnapshotRoom(long deadline, long tick) {
-        while (!canPersistSnapshot()) {
+    public boolean awaitSnapshotRoom(Snapshot snapshot, long deadline) {
+        long bytes = estimateSnapshotBytes(snapshot);
+        for (;;) {
+            reapCompleted();
+            if (hasSnapshotRoom(bytes)) return true;
             Future<?> next = writes.isEmpty() ? null : writes.get(0).future;
             if (next == null) for (var entry : entries.values()) if (entry.future != null) { next = entry.future; break; }
             if (next == null) return false;
             try { next.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS); }
             catch (TimeoutException e) { return false; }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
-            catch (ExecutionException e) { throw new IllegalStateException(e.getCause()); }
-            tick(Set.of(), tick);
+            catch (ExecutionException e) { /* Reaped with regular completion accounting on the next pass. */ }
         }
-        return true;
     }
 
-    public Future<UnavailableReason> persist(SubLevelData.Pose pose, Snapshot snapshot, SableStore.Generation guard, long generation) {
+    public Future<PersistResult> persist(SubLevelData.Pose pose, Snapshot snapshot, SableStore.Generation guard, long generation) {
+        if (guard.current() != generation) return CompletableFuture.completedFuture(PersistResult.WRITTEN);
+        reapCompleted();
         var key = new Key(pose.key(), pose.shapeVersion());
         var entry = entries.get(key);
         var cached = entry == null ? null : entry.result;
         var flight = entry == null ? null : entry.future;
-        if (entry == null) {
-            if (!canPersistSnapshot()) return CompletableFuture.completedFuture(UnavailableReason.CAPTURE_LIMIT);
-            pendingSnapshots++;
-        } else entry.pins++;
+        var cold = entry == null ? snapshot : null;
+        long bytes = cold == null ? 0 : estimateSnapshotBytes(cold);
+        if (writes.size() >= MAX_PERSIST_WRITES || entry == null && !hasSnapshotRoom(bytes))
+            return CompletableFuture.completedFuture(new PersistResult(PersistResult.Status.QUEUE_REJECTED, null,
+                    "persistence queue full: " + writes.size() + " writes, " + pendingSnapshots + " snapshots, "
+                            + queuedSnapshotBytes + " queued bytes, " + bytes + " new bytes, "
+                            + cachedBytes + " cached bytes"));
         var future = worker.submit(() -> {
-            if (guard.current() != generation) return null;
+            if (guard.current() != generation) return PersistResult.WRITTEN;
             try {
                 var encoded = cached != null ? cached : flight != null ? result(flight) : null;
-                if (encoded == null && snapshot != null) encoded = encode(key, snapshot);
+                if (cold != null) encoded = encode(key, cold);
+                if (encoded != null && encoded.detail != null) {
+                    String detail = encoded.detail;
+                    try { store.deleteIfCurrent(pose.key(), guard, generation); }
+                    catch (IOException | RuntimeException e) { detail += "; could not delete old snapshot: " + e; }
+                    return guard.current() != generation ? PersistResult.WRITTEN
+                            : new PersistResult(PersistResult.Status.STRUCTURAL_UNAVAILABLE, encoded.unavailable, detail);
+                }
                 SableStore.Body body = encoded != null ? encoded.body : store.read(key.object(), key.version());
-                if (body == null) return encoded == null ? UnavailableReason.MISSING : encoded.unavailable;
-                store.write(pose, body, guard, generation);
-                return null;
+                if (body == null) return new PersistResult(PersistResult.Status.WRITE_FAILED, null, "no shape body to persist");
+                if (store.write(pose, body, guard, generation) || guard.current() != generation) return PersistResult.WRITTEN;
+                return new PersistResult(PersistResult.Status.WRITE_FAILED, null, "shape write interrupted");
             } catch (IOException | RuntimeException e) {
-                LogUtils.getLogger().warn("Could not persist Sable LOD {}", pose.key(), e);
-                return UnavailableReason.MISSING;
+                return guard.current() != generation ? PersistResult.WRITTEN
+                        : new PersistResult(PersistResult.Status.WRITE_FAILED, null, e.toString());
             }
         });
-        writes.add(new Write(future, entry));
+        if (entry == null) {
+            pendingSnapshots++;
+            queuedSnapshotBytes += bytes;
+        } else entry.pins++;
+        writes.add(new Write(future, entry, bytes));
         return future;
     }
 
     public void delete(SubLevelData.Key key, SableStore.Generation guard, long generation) {
         worker.submit(() -> {
             try { store.delete(key, guard, generation); }
+            catch (IOException e) { LogUtils.getLogger().warn("Could not delete Sable LOD {}", key, e); }
+        });
+    }
+
+    public void deleteIfCurrent(SubLevelData.Key key, SableStore.Generation guard, long generation) {
+        worker.submit(() -> {
+            try { store.deleteIfCurrent(key, guard, generation); }
             catch (IOException e) { LogUtils.getLogger().warn("Could not delete Sable LOD {}", key, e); }
         });
     }
@@ -225,6 +315,7 @@ public final class SableShapes {
     }
 
     public Map<String, Object> diagnostics() {
-        return Map.of("entries", entries.size(), "pending", pending + pendingSnapshots, "reservedBytes", reserved + writeReservation(pendingSnapshots));
+        return Map.of("entries", entries.size(), "pending", pending + pendingSnapshots, "pendingSnapshots", pendingSnapshots,
+                "queuedSnapshotBytes", queuedSnapshotBytes, "reservedBytes", cachedBytes + queuedSnapshotBytes + activeJobBytes());
     }
 }

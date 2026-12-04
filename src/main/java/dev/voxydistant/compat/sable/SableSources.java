@@ -20,26 +20,33 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /** Main-thread source of Sable poses and immutable copies of its plot sections. */
 public final class SableSources {
     private static final int MAX_SECTIONS = 512;
+    private static final long DEMAND_NANOS = 500_000, UNLOAD_NANOS = 15_000_000, UNLOAD_TICK_NANOS = 30_000_000;
     private static SableSources instance;
     private static boolean warned;
     private final SableBridge.Server bridge;
     private final MinecraftServer server;
     private final SableShapes shapes;
+    private final LongSupplier nanoClock;
     private final Map<ServerLevel, Object> containers = new IdentityHashMap<>();
     private final Map<SubLevelData.Key, Source> sources = new LinkedHashMap<>();
     private final Map<SubLevelData.Key, SableStore.Generation> generations = new LinkedHashMap<>();
+    private record Warning(SubLevelData.Key key, int version, String reason) {}
+    private final Set<Warning> unloadWarnings = new LinkedHashSet<>();
     private Future<List<SableStore.Header>> scan;
     private Capture capture;
     private long tick, budgetTick = -1, captureNanos;
+    private long unloadBudgetTick = -1, unloadCaptureNanos;
 
     private static final class Source {
         Object live;
@@ -53,13 +60,17 @@ public final class SableSources {
         int version;
         long dirtyRevision, versionRevision, lastDirtyTick, versionTick;
         UnavailableReason unavailable;
-        Future<UnavailableReason> persisted;
+        String captureLimit;
+        Future<SableShapes.PersistResult> persisted;
     }
 
     private SableSources(MinecraftServer server, SableBridge.Server bridge) {
-        this.bridge = bridge; this.server = server;
-        var store = new SableStore(server.getWorldPath(LevelResource.ROOT).resolve("data/voxy-distant-sable"));
-        shapes = new SableShapes(store);
+        this(server, bridge, new SableShapes(new SableStore(server.getWorldPath(LevelResource.ROOT)
+                .resolve("data/voxy-distant-sable"))), System::nanoTime);
+    }
+
+    SableSources(MinecraftServer server, SableBridge.Server bridge, SableShapes shapes, LongSupplier nanoClock) {
+        this.bridge = bridge; this.server = server; this.shapes = shapes; this.nanoClock = nanoClock;
         scan = shapes.scan();
     }
     public static void start(MinecraftServer server) {
@@ -76,7 +87,7 @@ public final class SableSources {
     public static SableShapes shapes() { return instance == null ? null : instance.shapes; }
     public static void serverTick() {
         var active = instance;
-        if (active == null || SableBridge.serverFailed()) return;
+        if (active == null) return;
         try { active.discover(); }
         catch (RuntimeException | LinkageError e) { warn("discover", e); }
     }
@@ -87,17 +98,22 @@ public final class SableSources {
         instance = null; // The container may notify removal again as its level closes.
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2000);
         try {
-            if (!SableBridge.serverFailed()) for (var level : current.server.getAllLevels()) {
+            levels: for (var level : current.server.getAllLevels()) {
+                if (SableBridge.serverFailed()) break;
                 var container = current.bridge.container(level);
                 if (container == null) continue;
-                for (var subLevel : current.bridge.all(container)) if (!current.bridge.removed(subLevel))
-                    current.sleep(level, key(level, current.bridge.id(subLevel)), subLevel, deadline);
+                for (var subLevel : current.bridge.all(container)) {
+                    if (System.nanoTime() >= deadline || SableBridge.serverFailed()) break levels;
+                    if (!current.bridge.removed(subLevel))
+                        current.sleep(level, key(level, current.bridge.id(subLevel)), subLevel, deadline, true);
+                }
             }
         } catch (RuntimeException | LinkageError e) {
             warn("save during shutdown", e);
         } finally {
             try {
                 if (!current.shapes.stop(deadline)) LogUtils.getLogger().warn("Sable LOD store did not drain within 2000 ms");
+                current.sources.forEach(current::finishPersistence);
             } catch (RuntimeException | LinkageError e) {
                 LogUtils.getLogger().warn("Could not stop the Sable LOD store", e);
             }
@@ -145,8 +161,7 @@ public final class SableSources {
         return new SubLevelData.Key(id, level.dimension().location().toString());
     }
 
-    private void discover() {
-        tick = server.getTickCount();
+    private void mergeScan() {
         if (scan != null && scan.isDone()) {
             try {
                 for (var header : SableShapes.result(scan)) {
@@ -159,6 +174,23 @@ public final class SableSources {
             } catch (IllegalStateException e) { LogUtils.getLogger().warn("Could not scan the Sable LOD store", e); }
             scan = null;
         }
+    }
+
+    private void discover() {
+        tick = server.getTickCount();
+        mergeScan();
+        if (!SableBridge.serverFailed()) {
+            try { discoverLive(); }
+            catch (RuntimeException | LinkageError e) { warn("discover live sublevels", e); }
+        }
+        for (var item : sources.entrySet()) {
+            var source = item.getValue();
+            finishPersistence(item.getKey(), source);
+            if (source.live == null) source.pose = atTick(source.pose, tick);
+        }
+    }
+
+    private void discoverLive() {
         for (var level : server.getAllLevels()) {
             Object container = bridge.container(level);
             if (container == null) continue;
@@ -173,23 +205,37 @@ public final class SableSources {
                 }
             }
         }
-        for (var source : sources.values()) {
-            if (source.persisted != null && source.persisted.isDone()) {
-                try { source.unavailable = SableShapes.result(source.persisted); }
-                catch (IllegalStateException e) {
-                    LogUtils.getLogger().warn("Could not persist Sable LOD {}", source.pose == null ? null : source.pose.key(), e);
-                    source.unavailable = UnavailableReason.MISSING;
-                } finally { source.persisted = null; }
+    }
+
+    private void finishPersistence(SubLevelData.Key key, Source source) {
+        if (source.persisted == null || !source.persisted.isDone()) return;
+        var shape = new SableShapes.Key(key, source.version);
+        try {
+            var result = SableShapes.result(source.persisted);
+            switch (result.status()) {
+                case WRITTEN -> source.unavailable = null;
+                case STRUCTURAL_UNAVAILABLE -> {
+                    source.unavailable = result.reason();
+                    warnUnload(shape, result.detail(), "");
+                }
+                case WRITE_FAILED -> temporaryFailure(source, shape, UnavailableReason.MISSING, "write failed", result.detail());
+                case QUEUE_REJECTED -> temporaryFailure(source, shape, UnavailableReason.CAPTURE_LIMIT, "queue rejected", result.detail());
             }
-            if (source.live == null && source.pose != null) source.pose = atTick(source.pose, tick);
-        }
+        } catch (IllegalStateException e) {
+            temporaryFailure(source, shape, UnavailableReason.MISSING, "worker failed", e.toString());
+        } finally { source.persisted = null; }
     }
 
     private Source sample(ServerLevel level, SubLevelData.Key key, Object subLevel, boolean force) {
         Object plot = bridge.plot(subLevel);
         var bounds = bridge.plotBounds(plot);
         if (!bounds.nonempty()) return null;
-        var source = sources.computeIfAbsent(key, ignored -> new Source());
+        return sample(level, key, subLevel, force, plot, bounds);
+    }
+
+    private Source sample(ServerLevel level, SubLevelData.Key key, Object subLevel, boolean force, Object plot, ClientSableView.Bounds bounds) {
+        var source = sources.get(key);
+        if (source == null) source = new Source();
         boolean newInstance = source.live != subLevel;
         if (newInstance) { source.pendingBeChecks.clear(); source.capturedBeHashes.clear(); }
         else if ((force || tick % 10 == 0) && (force || capture == null || capture.live != subLevel)) checkVisualTags(source);
@@ -209,12 +255,13 @@ public final class SableSources {
                 && (force || tick - source.lastDirtyTick >= 10 || tick - source.versionTick >= 20)) {
             source.version = Math.toIntExact(generations.computeIfAbsent(key, ignored -> new SableStore.Generation()).advance());
             source.versionRevision = source.dirtyRevision; source.versionTick = tick;
-            source.unavailable = null; source.persisted = null;
+            source.unavailable = null; source.captureLimit = null; source.persisted = null;
         }
         source.live = subLevel; source.bounds = bounds; source.level = level;
         if (!newInstance && source.pose.shapeVersion() == source.version) radius = Math.max(radius, source.pose.boundingRadius());
         source.pose = new SubLevelData.Pose(key, tick, pose.x(), pose.y(), pose.z(), pose.qx(), pose.qy(), pose.qz(), pose.qw(),
                 pose.rx(), pose.ry(), pose.rz(), radius, source.version, false);
+        if (newInstance) sources.put(key, source);
         return source;
     }
 
@@ -240,47 +287,133 @@ public final class SableSources {
         if (changed) { source.dirtyRevision++; source.lastDirtyTick = tick; }
     }
 
-    private void onRemoved(ServerLevel level, Object subLevel, boolean unload) {
+    void onRemoved(ServerLevel level, Object subLevel, boolean unload) {
         if (instance != this || SableBridge.serverFailed()) return;
+        long start = unload ? nanoClock.getAsLong() : 0;
         try {
             var key = key(level, bridge.id(subLevel));
-            if (unload) { sleep(level, key, subLevel, 0); return; }
+            if (unload) {
+                tick = server.getTickCount();
+                if (unloadBudgetTick != tick) { unloadBudgetTick = tick; unloadCaptureNanos = 0; }
+                long allowance = Math.max(0, Math.min(UNLOAD_NANOS, UNLOAD_TICK_NANOS - unloadCaptureNanos));
+                try { sleep(level, key, subLevel, start + allowance, false); }
+                finally { unloadCaptureNanos += nanoClock.getAsLong() - start; }
+                return;
+            }
             sources.remove(key);
             var guard = generations.computeIfAbsent(key, ignored -> new SableStore.Generation());
             shapes.delete(key, guard, guard.advance());
         } catch (RuntimeException | LinkageError e) { warn("handle sublevel removal", e); }
     }
 
-    private void sleep(ServerLevel level, SubLevelData.Key key, Object subLevel, long stopDeadline) {
+    private void sleep(ServerLevel level, SubLevelData.Key key, Object subLevel, long deadline, boolean stopping) {
         tick = server.getTickCount();
-        var source = sample(level, key, subLevel, true);
-        if (source == null) return;
-        var p = source.pose;
-        source.pose = new SubLevelData.Pose(key, tick, p.x(), p.y(), p.z(), p.qx(), p.qy(), p.qz(), p.qw(), p.rx(), p.ry(), p.rz(), p.boundingRadius(), p.shapeVersion(), true);
-        source.live = null; source.level = null;
-        var shape = new SableShapes.Key(key, source.version);
-        SableShapes.Snapshot snapshot = null;
-        if (!shapes.contains(shape) && source.unavailable == null) {
-            boolean canCapture = stopDeadline == 0 ? shapes.canPersistSnapshot()
-                    : System.nanoTime() < stopDeadline && shapes.awaitSnapshotRoom(stopDeadline, tick);
-            if (!canCapture) source.unavailable = UnavailableReason.CAPTURE_LIMIT;
-            else {
-                var finalCapture = capture != null && capture.key.equals(shape) && capture.live == subLevel
-                        && capture.revision == source.dirtyRevision ? capture : new Capture(shape, subLevel, source);
-                if (finalCapture == capture) capture = null;
-                // This is the last occasion to copy remaining sections before Sable destroys the plot.
-                if (!captureStep(finalCapture, stopDeadline) || finalCapture.tooLarge) source.unavailable = UnavailableReason.CAPTURE_LIMIT;
-                else snapshot = finalCapture.snapshot();
+        mergeScan();
+        var existing = sources.get(key);
+        if (existing != null && existing.live != null && existing.live != subLevel) return;
+        var source = existing;
+        try {
+            try {
+                Object plot = bridge.plot(subLevel);
+                var bounds = bridge.plotBounds(plot);
+                if (!bounds.nonempty()) {
+                    if (existing != null || generations.containsKey(key) || scan != null) {
+                        var guard = generations.computeIfAbsent(key, ignored -> new SableStore.Generation());
+                        shapes.deleteIfCurrent(key, guard, guard.advance());
+                    }
+                    sources.remove(key);
+                    warnUnload(new SableShapes.Key(key, existing == null ? 0 : existing.version), "empty plot", "");
+                    return;
+                }
+                if (nanoClock.getAsLong() >= deadline) {
+                    var shape = new SableShapes.Key(key, existing == null ? 0 : existing.version);
+                    if (existing == null) warnUnload(shape, "capture budget exhausted", "before final sampling");
+                    else temporaryFailure(existing, shape, UnavailableReason.CAPTURE_LIMIT, "capture budget exhausted", "before final sampling");
+                    return;
+                }
+                source = sample(level, key, subLevel, true, plot, bounds);
+            } catch (RuntimeException | LinkageError e) {
+                warnUnload(new SableShapes.Key(key, existing == null ? 0 : existing.version), "final sample failed",
+                        e.getCause() == null ? e.toString() : e.getCause().toString());
+                return;
             }
+            if (source == null) {
+                warnUnload(new SableShapes.Key(key, existing == null ? 0 : existing.version), "final sample has no pose", "");
+                return;
+            }
+            var shape = new SableShapes.Key(key, source.version);
+            var guard = generations.get(key);
+            long generation = guard.current();
+            SableShapes.Snapshot snapshot = null;
+            if (!shapes.contains(shape)) {
+                if (source.captureLimit != null) {
+                    shapes.deleteIfCurrent(key, guard, generation);
+                    warnUnload(shape, source.captureLimit, "");
+                    return;
+                }
+                if (nanoClock.getAsLong() >= deadline) {
+                    temporaryFailure(source, shape, UnavailableReason.CAPTURE_LIMIT, "capture budget exhausted", "before copying sections");
+                    return;
+                }
+                if (!stopping && !shapes.canPersistSnapshot()) {
+                    temporaryFailure(source, shape, UnavailableReason.CAPTURE_LIMIT, "queue rejected", shapes.diagnostics().toString());
+                    return;
+                }
+                Capture finalCapture;
+                try {
+                    finalCapture = capture != null && capture.key.equals(shape) && capture.live == subLevel
+                            && capture.revision == source.dirtyRevision ? capture : new Capture(shape, subLevel, source);
+                    // This is the last occasion to copy remaining sections before Sable destroys the plot.
+                    if (!finalCapture.step(deadline)) {
+                        temporaryFailure(source, shape, UnavailableReason.CAPTURE_LIMIT, "capture budget exhausted",
+                                finalCapture.sections.size() + " sections copied");
+                        return;
+                    }
+                } catch (RuntimeException | LinkageError e) {
+                    temporaryFailure(source, shape, UnavailableReason.MISSING, "final capture failed", e.toString());
+                    return;
+                }
+                if (finalCapture.limit != null) {
+                    source.unavailable = UnavailableReason.CAPTURE_LIMIT;
+                    shapes.deleteIfCurrent(key, guard, generation);
+                    warnUnload(shape, finalCapture.limit, "");
+                    return;
+                }
+                snapshot = finalCapture.snapshot();
+                if (stopping && !shapes.awaitSnapshotRoom(snapshot, deadline)) {
+                    temporaryFailure(source, shape, UnavailableReason.CAPTURE_LIMIT, "shutdown persistence deadline or queue limit", "");
+                    return;
+                }
+            }
+            source.persisted = shapes.persist(dormant(source.pose, tick), snapshot, guard, generation);
+            finishPersistence(key, source);
+        } finally {
+            if (source == null) source = existing;
+            if (source != null && source.live == subLevel) {
+                source.live = null; source.level = null; source.parts = List.of();
+                source.pendingBeChecks.clear(); source.capturedBeHashes.clear();
+                source.pose = dormant(source.pose, tick);
+            }
+            if (capture != null && capture.live == subLevel) capture = null;
         }
-        source.parts = List.of();
-        source.pendingBeChecks.clear(); source.capturedBeHashes.clear();
-        var guard = generations.get(key);
-        if (source.unavailable == null) {
-            source.persisted = shapes.persist(source.pose, snapshot, guard, guard.current());
-        } else {
-            shapes.delete(key, guard, guard.current());
-        }
+    }
+
+    private void temporaryFailure(Source source, SableShapes.Key key, UnavailableReason unavailable, String reason, String detail) {
+        shapes.reapCompleted();
+        source.unavailable = shapes.ready(key) == null ? unavailable : null;
+        warnUnload(key, reason, detail);
+    }
+
+    private void warnUnload(SableShapes.Key key, String reason, String detail) {
+        if (!unloadWarnings.add(new Warning(key.object(), key.version(), reason))) return;
+        if (unloadWarnings.size() > 256) unloadWarnings.remove(unloadWarnings.iterator().next());
+        LogUtils.getLogger().warn("Sable LOD unload {} {} v{}: {}{}", key.object().dimension(), key.object().id(), key.version(),
+                reason, detail.isEmpty() ? "" : " (" + detail + ")");
+    }
+
+    private static SubLevelData.Pose dormant(SubLevelData.Pose p, long tick) {
+        return new SubLevelData.Pose(p.key(), tick, p.x(), p.y(), p.z(), p.qx(), p.qy(), p.qz(), p.qw(), p.rx(), p.ry(), p.rz(),
+                p.boundingRadius(), p.shapeVersion(), true);
     }
 
     private static SubLevelData.Pose atTick(SubLevelData.Pose p, long tick) {
@@ -290,23 +423,24 @@ public final class SableSources {
 
     public static Collection<SubLevelData.Pose> poses() {
         var active = instance;
-        if (active == null || SableBridge.serverFailed()) return List.of();
+        if (active == null) return List.of();
+        boolean liveAvailable = !SableBridge.serverFailed();
         var result = new ArrayList<SubLevelData.Pose>(active.sources.size());
-        for (var source : active.sources.values()) if (source.pose != null) result.add(source.pose);
+        for (var source : active.sources.values()) if (source.live == null || liveAvailable) result.add(source.pose);
         return result;
     }
 
     public static UnavailableReason unavailable(SableShapes.Key key) {
         var active = instance;
-        if (active == null || SableBridge.serverFailed()) return UnavailableReason.MISSING;
+        if (active == null) return UnavailableReason.MISSING;
         var source = active.sources.get(key.object());
-        if (source == null || source.version != key.version()) return UnavailableReason.MISSING;
+        if (source == null || source.version != key.version() || source.live != null && SableBridge.serverFailed()) return UnavailableReason.MISSING;
         return source.unavailable;
     }
 
     public static void demand(Set<SableShapes.Key> wanted) {
         var active = instance;
-        if (active == null || SableBridge.serverFailed()) return;
+        if (active == null) return;
         try { active.capture(wanted); }
         catch (RuntimeException | LinkageError e) {
             active.capture = null;
@@ -326,10 +460,14 @@ public final class SableSources {
             var source = sources.get(key.object());
             if (source == null || source.version != key.version() || source.unavailable != null || source.persisted != null) continue;
             if (source.live == null) { shapes.read(key, tick); continue; }
+            if (SableBridge.serverFailed()) continue;
             if (source.dirtyRevision != source.versionRevision || capture != null && !capture.key.equals(key)) continue;
             if (capture == null) capture = new Capture(key, source.live, source);
-            if (!captureStep(capture, 0)) break;
-            if (capture.tooLarge) source.unavailable = UnavailableReason.CAPTURE_LIMIT;
+            if (!captureStep(capture)) break;
+            if (capture.limit != null) {
+                source.captureLimit = capture.limit;
+                source.unavailable = UnavailableReason.CAPTURE_LIMIT;
+            }
             else {
                 source.capturedBeHashes = capture.beHashes;
                 shapes.encode(key, capture.snapshot(), tick);
@@ -339,12 +477,11 @@ public final class SableSources {
         }
     }
 
-    private boolean captureStep(Capture work, long stopDeadline) {
-        long start = System.nanoTime();
-        if (stopDeadline != 0) return work.step(stopDeadline);
+    private boolean captureStep(Capture work) {
+        long start = nanoClock.getAsLong();
         if (budgetTick != tick) { budgetTick = tick; captureNanos = 0; }
-        boolean finished = work.step(start + Math.max(0, 500_000 - captureNanos));
-        captureNanos += System.nanoTime() - start;
+        boolean finished = work.step(start + Math.max(0, DEMAND_NANOS - captureNanos));
+        captureNanos += nanoClock.getAsLong() - start;
         return finished;
     }
 
@@ -366,7 +503,7 @@ public final class SableSources {
         private java.util.Iterator<BlockEntity> blockEntities;
         private SableShapes.SectionCopy lights;
         private int index, lightIndex;
-        private boolean tooLarge;
+        private String limit;
 
         Capture(SableShapes.Key key, Object live, Source source) {
             this.key = key; this.live = live; revision = source.dirtyRevision;
@@ -378,7 +515,7 @@ public final class SableSources {
                     ? new CreateSubLevelContraptions.Capture(source.parts, x, y, z, tagBudget) : null;
         }
         boolean step(long deadline) {
-            while (System.nanoTime() < deadline) {
+            while (nanoClock.getAsLong() < deadline) {
                 if (lights != null) {
                     int end = Math.min(4096, lightIndex + 64);
                     while (lightIndex < end) {
@@ -407,8 +544,8 @@ public final class SableSources {
                         continue;
                     }
                     if (!holders.hasNext()) {
-                        try { return contraptions == null || contraptions.step(deadline); }
-                        catch (SubLevelShapeCodec.LimitException e) { tooLarge = true; return true; }
+                        try { return contraptions == null || contraptions.step(deadline, nanoClock); }
+                        catch (SubLevelShapeCodec.LimitException e) { limit = "contraption-limit (blocks or block coordinates)"; return true; }
                     }
                     chunk = bridge.chunk(holders.next()); index = 0;
                     if (chunk == null) continue;
@@ -416,7 +553,7 @@ public final class SableSources {
                 }
                 var section = chunk.getSections()[index++];
                 if (section.hasOnlyAir()) continue;
-                if (sections.size() == MAX_SECTIONS) { tooLarge = true; return true; }
+                if (sections.size() == MAX_SECTIONS) { limit = "sections > " + MAX_SECTIONS; return true; }
                 var copied = new SableShapes.SectionCopy(chunk.getPos().getMinBlockX(), (chunk.getMinSection() + index - 1) << 4,
                         chunk.getPos().getMinBlockZ(), section.getStates().copy());
                 sections.add(copied);

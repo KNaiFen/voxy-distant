@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static dev.voxydistant.server.ObjectSendArbiter.Lane.*;
+import static dev.voxydistant.server.objects.SableShapes.PersistResult.Status.WRITTEN;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SableStoreAndArbiterTest {
@@ -64,6 +65,25 @@ class SableStoreAndArbiterTest {
         assertNull(store.read(latest.key(), 2)); assertTrue(store.scan().isEmpty());
     }
 
+    @Test void exactGenerationCleanupKeepsOldFileUntilCurrentAndDoesNotChangeExplicitDeletion() throws IOException {
+        var store = new SableStore(directory);
+        var first = pose("a:plots", 1, 10); var guard = new SableStore.Generation();
+        long old = guard.advance(); assertTrue(store.write(first, body((byte) 1), guard, old));
+        long current = guard.advance();
+        store.deleteIfCurrent(first.key(), guard, old);
+        assertEquals(first, store.scan().getFirst().pose());
+        store.deleteIfCurrent(first.key(), guard, current);
+        assertTrue(store.scan().isEmpty());
+
+        var latest = pose("a:plots", 2, 20);
+        assertTrue(store.write(latest, body((byte) 2), guard, current));
+        store.deleteIfCurrent(latest.key(), guard, old);
+        assertEquals(latest, store.scan().getFirst().pose());
+        guard.advance();
+        store.delete(latest.key(), guard, current); // Explicit removal still accepts the last published generation.
+        assertTrue(store.scan().isEmpty());
+    }
+
     @Test void skipsTruncatedFilesAndDrainsQueuedStoreOperationsOnStop() throws IOException {
         var store = new SableStore(directory); var guard = new SableStore.Generation(); long generation = guard.advance();
         var good = pose("a:good", 1, 10); var bad = pose("a:damaged", 1, 5);
@@ -82,7 +102,7 @@ class SableStoreAndArbiterTest {
         var pending = shapes.persist(latest, null, guard, generation);
         shapes.delete(bad.key(), guard, generation);
         assertTrue(shapes.stop());
-        assertTrue(pending.isDone()); assertNull(SableShapes.result(pending));
+        assertTrue(pending.isDone()); assertEquals(WRITTEN, SableShapes.result(pending).status());
         assertFalse(Files.exists(path)); assertEquals(latest, store.scan().get(0).pose());
     }
 
