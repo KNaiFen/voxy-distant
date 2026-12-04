@@ -27,12 +27,12 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 
 | 安装位置 | 所需 Mod |
 | --- | --- |
-| Forge 1.20.1 客户端 | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.34+`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
-| NeoForge 1.21.1 客户端 | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.34+`、Sodium（实测 `0.8.13`） |
+| Forge 1.20.1 客户端 | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.37+`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
+| NeoForge 1.21.1 客户端 | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.37+`、Sodium（实测 `0.8.13`） |
 | S&R 转向架远景（客户端可选） | 独立 [Noxy Railways Compat](railways-compat/README.md)，配合已有 Create 和 Steam 'n' Rails |
 | 专用服务器 | Voxy Distant；无需安装 Noxy 或客户端渲染 Mod |
 
-把对应平台的安装版 JAR 放入游戏或服务器的 `mods/`：文件名以 `-windows.jar`、`-linux.jar` 或 `-macos-arm64.jar` 结尾。Windows 客户端配套 Noxy 推荐使用 `noxy-0.1.36+1.20.1-legacyforge-windows.jar` 或 `noxy-0.1.36+1.21.1-neoforge-windows.jar`，其他平台选择同名平台后缀；替换旧 Voxy/Noxy JAR，并移除已迁入本体的独立 Voxy SR/Shadows；开发包仅用于编译。服务器安装 Voxy Distant 不会强制客户端安装；未安装的客户端可正常进服，仅不接收服务端远景。多人远景传输需要两端安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
+把对应平台的安装版 JAR 放入游戏或服务器的 `mods/`：文件名以 `-windows.jar`、`-linux.jar` 或 `-macos-arm64.jar` 结尾。Windows 客户端配套 Noxy 推荐使用 `noxy-0.1.37+1.20.1-legacyforge-windows.jar` 或 `noxy-0.1.37+1.21.1-neoforge-windows.jar`，其他平台选择同名平台后缀；替换旧 Voxy/Noxy JAR，并移除已迁入本体的独立 Voxy SR/Shadows；开发包仅用于编译。服务器安装 Voxy Distant 不会强制客户端安装；未安装的客户端可正常进服，仅不接收服务端远景。多人远景传输需要两端安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
 
 当前源码已将 Voxy 内部的接收、网格、节点与保存修改迁入配套 Noxy，使用客户端 VD 时必须使用上述 Noxy 版本。公开发行的旧包仍按对应发行说明安装；本次迁移尚未发布。
 
@@ -53,7 +53,12 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 - 单人世界在玩家周围生成远景，复用已经保存的完整 LOD。
 - 多人服务端缓存 L0～L4，按距离选择精度并合批压缩；移动、转向和靠近时继续补齐。
 - 支持已有世界导入、预生成、带宽与内存预算、服务端负载节流，以及客户端手动重建覆盖索引。
-- 当前版本 **0.2.70**（支持 Forge 1.20.1 与 NeoForge 1.21.1），地形协议 **20**，独立对象频道 **7**。配套 Noxy（Forge 1.20.1 与 NeoForge 1.21.1 最低依赖 `0.1.34+`，推荐升级至 `0.1.36`）仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+- 当前版本 **0.2.71**（支持 Forge 1.20.1 与 NeoForge 1.21.1），地形协议 **20**，独立对象频道 **8**。配套 Noxy（Forge 1.20.1 与 NeoForge 1.21.1 最低依赖 `0.1.37+`）仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+
+`0.2.71` 新增通用 Mod 盔甲远景显示、查漏补缺导入命令并集中修复全链路高/中危稳定性与渲染缺陷：
+- **通用 Mod 盔甲与远景对象协议 `8`**：支持 4 槽 Mod 盔甲标准贴图染色与受限静态 `ModelPart` 3D 几何提取（移除 `renderType` 误拒、补齐 `protected` `headParts`/`bodyParts` 继承链校验与同帧两遍纹理收集，确保动态贴图替换不失效）；因对象协议由 `7` 升至 `8`，多人服建议双端同步升级。
+- **服务端与导入/统计能力**：新增 `/voxydistant import missing` 查漏补缺导入命令、导入预清点/剩余时间估算与 Spark 风格 `/voxydistant stats` 输出；在线导入改走原版 `IOWorker` 消除 `.mca` 并发竞态；补齐 `ServerStoppedEvent` 崩服 RocksDB 锁兜底、`RemoteServer` 全量 `LinkageError`/队列拒收回滚与 `flushDirty`/plot 限流、`ServerChunkMapMixin` 保存返回值校验、`LodDatabase` 持久版本高水位防时钟回拨、直轨卸载交接校验与瞬态重试、高维度快照内存校验及单槽公平轮转。
+- **客户端与 Sable / Create 稳定性**：修复 `RemoteClient.close()` 并发日志死锁与 `Batch.abort()`、停收远景通过 `CoverageStore.local()` 恢复本地 Voxy 采集、`GenerationController` 发现任务失败与退服释放、`TrackClient` 压力换出与模板淘汰、`TrainShapes` 异常隔离、`ObjectServer` 玩家/载具/火车/子世界三类姿态跨类与类内公平轮转；修复 Sable 飞船卸载休眠持久化预算与状态清理、五处曲率感知视锥预剔除、轨道零法线兜底与转向架层过滤、Create 装置旋转防采集饥饿、Sable 部分代理交接、火车/Sable 升版旧网格防闪隐、天光预算边界、世界边界预测钳制及弯轨覆盖清理。双版本离线单元测试全部通过（各 257/257），最低配套 `Noxy 0.1.37+`，建议同步升级 `Photon-Noxy 0.4.48`。
 
 `0.2.70` 修复远景对象网格捕获法线退化问题并加固多 Mod 兼容容错：在 `SubLevelBerCapture`、`VehicleMeshes` 与 `MeshNormals` 统一归一化有效法线并将零/过短/非有限法线回退为 `(0, 1, 0)`，阻断退化法线传播至光影与阴影着色；全面加固 Sable / Create / Steam 'n' Rails 反射桥接的空值安全、定长调用签名、异常隔离与字节码门禁，双版本 157 项离线单元测试全部通过。协议不变，与 `0.2.66`～`0.2.69` 双向兼容，推荐同步升级 Noxy `0.1.36` 与 Photon-Noxy `0.4.47`。
 
