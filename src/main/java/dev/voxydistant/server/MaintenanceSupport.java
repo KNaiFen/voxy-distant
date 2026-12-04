@@ -56,6 +56,8 @@ public final class MaintenanceSupport {
             }
             Arrays.fill(present, 0, 1024, false);
         }
+        long fileSize = Files.size(file);
+        if (fileSize < REGION_HEADER_BYTES) return new RegionHeader(0, 0);
         int read = 0;
         try (InputStream in = Files.newInputStream(file)) {
             while (read < REGION_HEADER_BYTES) {
@@ -65,6 +67,7 @@ public final class MaintenanceSupport {
             }
         }
         if (read < REGION_HEADER_BYTES) return new RegionHeader(0, 0);
+        long totalSectors = fileSize >>> 12;
         int baseX = regionX << 5;
         int baseZ = regionZ << 5;
         int columns = 0;
@@ -81,7 +84,7 @@ public final class MaintenanceSupport {
                 if (location == 0) continue;
                 int sectorOffset = location >>> 8;
                 int sectorCount = location & 0xFF;
-                if (sectorOffset < 2 || sectorCount == 0) continue;
+                if (sectorOffset < 2 || sectorCount == 0 || (long) sectorOffset + sectorCount > totalSectors) continue;
                 if (excluded != null && excluded.test(baseX + localX, baseZ + localZ)) continue;
                 if (present != null) present[slot] = true;
                 columns++;

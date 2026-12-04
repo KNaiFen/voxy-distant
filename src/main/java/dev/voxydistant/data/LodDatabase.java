@@ -37,6 +37,10 @@ public final class LodDatabase implements AutoCloseable {
         static Metadata decode(byte[] bytes){var b=ByteBuffer.wrap(bytes);return new Metadata(b.getLong(),b.getLong(),b.get()&255);}
     }
     public record CacheStats(long bytes, long columns) {}
+    @FunctionalInterface
+    public interface RevisionLookup {
+        long minimumVersion(int chunkX, int chunkZ);
+    }
     public LodDatabase(Path path, long cacheBytes) {
         this.path=path;
         long started=DebugLog.start();
@@ -123,7 +127,7 @@ public final class LodDatabase implements AutoCloseable {
     }
     public synchronized void importColumn(byte[] key,byte[] value,long version,int mask) {
         // Import owns the terrain lane. A newer live invalidation stays dirty above this snapshot.
-        var before=metadata(key);boolean absent=before.mask()==0;
+        boolean absent=!contains(key);
         try(var batch=new WriteBatch()){
             byte[] invalid=db.get(keyWithKind(key,2));
             batch.put(key,value);batch.put(metadataKey(key),new Metadata(version,invalid==null?0:ByteBuffer.wrap(invalid).getLong(),mask).encode());
@@ -218,14 +222,22 @@ public final class LodDatabase implements AutoCloseable {
         return result;
     }
 
+    public synchronized boolean[] regionCurrentColumns(String dimension, int rx, int rz, boolean[] present) {
+        return regionCurrentColumns(dimension, rx, rz, present, null);
+    }
+
     /**
      * Returns which slots in region {@code (rx, rz)} already have a complete, up-to-date
      * 5-level LOD stored in RocksDB. Scans contiguous region metadata first and falls back
-     * to legacy column checks only for present slots in unmigrated regions.
+     * to strictly read-only legacy header inspection only for present slots in unmigrated
+     * regions, isolating single-column corrupt headers as uncovered so import can heal them.
      */
-    public synchronized boolean[] regionCurrentColumns(String dimension, int rx, int rz, boolean[] present) {
+    public synchronized boolean[] regionCurrentColumns(String dimension, int rx, int rz,
+                                                       boolean[] present, RevisionLookup memoryInvalidations) {
         boolean[] covered = new boolean[1024];
         boolean[] hasMeta = new boolean[1024];
+        int baseX = rx << 5;
+        int baseZ = rz << 5;
         byte[] prefix = regionKey(dimension, rx, rz, 5);
         try (var iterator = db.newIterator()) {
             iterator.seek(prefix);
@@ -236,7 +248,11 @@ public final class LodDatabase implements AutoCloseable {
                 hasMeta[slot] = true;
                 if (present == null || present[slot]) {
                     Metadata meta = Metadata.decode(iterator.value());
-                    covered[slot] = (meta.mask() & 31) == 31 && meta.version() >= meta.invalid();
+                    long required = meta.invalid();
+                    if (memoryInvalidations != null) {
+                        required = Math.max(required, memoryInvalidations.minimumVersion(baseX + (slot & 31), baseZ + (slot >> 5)));
+                    }
+                    covered[slot] = (meta.mask() & 31) == 31 && meta.version() >= required;
                 }
                 iterator.next();
             }
@@ -252,12 +268,21 @@ public final class LodDatabase implements AutoCloseable {
         if (!regionIndexed) {
             for (int slot = 0; slot < 1024; slot++) {
                 if (hasMeta[slot] || (present != null && !present[slot])) continue;
-                int x = rx * 32 + (slot & 31);
-                int z = rz * 32 + (slot >> 5);
+                int x = baseX + (slot & 31);
+                int z = baseZ + (slot >> 5);
                 byte[] colKey = key(dimension, (x & 0xffffffffL) | ((long) z << 32), 1);
                 if (!contains(colKey)) continue;
-                Metadata meta = metadata(colKey);
-                covered[slot] = (meta.mask() & 31) == 31 && meta.version() >= meta.invalid();
+                try {
+                    Metadata meta = legacyMetadata(colKey);
+                    long required = meta.invalid();
+                    if (memoryInvalidations != null) {
+                        required = Math.max(required, memoryInvalidations.minimumVersion(x, z));
+                    }
+                    covered[slot] = (meta.mask() & 31) == 31 && meta.version() >= required;
+                } catch (RuntimeException ignored) {
+                    // Treat a corrupted legacy column header as uncovered so missing-import can overwrite it.
+                    covered[slot] = false;
+                }
             }
         }
         return covered;

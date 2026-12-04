@@ -103,6 +103,38 @@ class LodDatabaseDirectoryTest {
             negPresent[1023] = true;
             boolean[] negCovered = db.regionCurrentColumns("minecraft:overworld", -1, -1, negPresent);
             assertTrue(negCovered[1023]);
+
+            // Unflushed in-memory dirty revision invalidates slot (0, 0) without waiting for RocksDB flush.
+            boolean[] withLiveDirty = db.regionCurrentColumns("minecraft:overworld", 0, 0, present,
+                    (x, z) -> (x == 0 && z == 0) ? 11L : 0L);
+            assertFalse(withLiveDirty[0]);
+            assertTrue(withLiveDirty[4]);
+        }
+    }
+    @Test void corruptLegacyHeaderIsIsolatedReadOnlyAndHealedByImportColumn() throws Exception {
+        RocksDB.loadLibrary();
+        byte[] corruptBody = LodDatabase.pack(ColumnCodec.compress(
+                ByteBuffer.allocate(25).putInt(99).putInt(0).putInt(0).putInt(-4).putLong(5).put((byte) 31).array(), 1));
+        try (var options = new Options().setCreateIfMissing(true); var raw = RocksDB.open(options, directory.toString())) {
+            raw.put(key(0, 0), body(7));
+            raw.put(key(1, 0), corruptBody);
+        }
+        try (var db = new LodDatabase(directory, 8L << 20)) {
+            boolean[] present = new boolean[1024];
+            present[0] = true;
+            present[1] = true;
+            boolean[] covered = db.regionCurrentColumns("minecraft:overworld", 0, 0, present, null);
+            assertTrue(covered[0]);
+            assertFalse(covered[1]);
+
+            // Fallback lookup must stay strictly read-only (does not backfill kind=5 metadata).
+            assertEquals(0, db.region("minecraft:overworld", 0, 0)[0].mask());
+            assertEquals(0, db.region("minecraft:overworld", 0, 0)[1].mask());
+
+            // importColumn can overwrite and heal the corrupted legacy column without throwing.
+            db.importColumn(key(1, 0), body(12), 12, 31);
+            assertEquals(12, db.metadata(key(1, 0)).version());
+            assertTrue(db.regionCurrentColumns("minecraft:overworld", 0, 0, present, null)[1]);
         }
     }
     @Test void importColumnClearsCoveredPendingEntriesAndPreservesNewerInvalidations() {

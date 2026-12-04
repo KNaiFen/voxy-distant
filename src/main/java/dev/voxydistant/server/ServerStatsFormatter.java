@@ -160,8 +160,14 @@ final class ServerStatsFormatter {
 
         if (s.failure() != null && !s.failure().isEmpty()) {
             newline(out);
+            String fullFailure = s.failure().replace('\r', ' ').replace('\n', ' ');
+            String displayFailure = truncateForChat(fullFailure, 42);
+            MutableComponent failureText = text(displayFailure, ChatFormatting.RED);
+            if (!displayFailure.equals(fullFailure)) {
+                withHover(failureText, fullFailure);
+            }
             out.append(Component.literal("  异常 ").withStyle(ChatFormatting.RED, ChatFormatting.BOLD))
-                    .append(text(s.failure(), ChatFormatting.RED));
+                    .append(failureText);
         }
 
         // 2. Cache & generation
@@ -258,15 +264,25 @@ final class ServerStatsFormatter {
         long budgetBatches = batches != null && batches.length > 1 ? batches[1] : 0;
         long tailBatches = batches != null && batches.length > 2 ? batches[2] : 0;
         long tickBatches = batches != null && batches.length > 3 ? batches[3] : 0;
+        String fullStr = count(fullBatches);
+        String budgetStr = count(budgetBatches);
+        String tailStr = count(tailBatches);
+        String tickStr = count(tickBatches);
+        boolean wrapBatches = fullStr.length() + budgetStr.length() + tailStr.length() + tickStr.length() > 20;
         newline(out);
         out.append(text("  合批触发 ", ChatFormatting.GRAY))
-                .append(text("满 ", ChatFormatting.DARK_GRAY)).append(text(count(fullBatches), ChatFormatting.WHITE))
+                .append(text("满 ", ChatFormatting.DARK_GRAY)).append(text(fullStr, ChatFormatting.WHITE))
                 .append(dot())
-                .append(text("预算 ", ChatFormatting.DARK_GRAY)).append(text(count(budgetBatches), ChatFormatting.WHITE))
+                .append(text("预算 ", ChatFormatting.DARK_GRAY)).append(text(budgetStr, ChatFormatting.WHITE));
+        if (wrapBatches) {
+            newline(out);
+            out.append(text("           ", ChatFormatting.GRAY));
+        } else {
+            out.append(dot());
+        }
+        out.append(text("尾 ", ChatFormatting.DARK_GRAY)).append(text(tailStr, ChatFormatting.WHITE))
                 .append(dot())
-                .append(text("尾 ", ChatFormatting.DARK_GRAY)).append(text(count(tailBatches), ChatFormatting.WHITE))
-                .append(dot())
-                .append(text("tick ", ChatFormatting.DARK_GRAY)).append(text(count(tickBatches), ChatFormatting.WHITE));
+                .append(text("tick ", ChatFormatting.DARK_GRAY)).append(text(tickStr, ChatFormatting.WHITE));
 
         if (!nonZeroLevels.isEmpty()) {
             newline(out);
@@ -451,17 +467,25 @@ final class ServerStatsFormatter {
             return;
         }
 
-        String stateText = !task.running() ? "已结束"
+        boolean failedAbort = !task.running() && task.failed() > 0 && task.completed() == 0
+                && (!isImport || !task.inventoryReady());
+        String stateText = failedAbort ? "已失败"
+                : !task.running() ? "已结束"
                 : task.paused() ? "已暂停"
                 : (!isImport && task.scanning()) ? "扫描中"
                 : "进行中";
-        ChatFormatting stateColor = !task.running() ? ChatFormatting.GRAY
+        ChatFormatting stateColor = failedAbort ? ChatFormatting.RED
+                : !task.running() ? ChatFormatting.GRAY
                 : task.paused() ? ChatFormatting.YELLOW : ChatFormatting.GREEN;
         double percent;
         if (task.total() > 0) {
             percent = clamp(100.0 * task.processed() / task.total(), 0.0, 100.0);
+        } else if (failedAbort || (isImport && !task.inventoryReady())) {
+            percent = 0.0;
+        } else if (!task.running() || (isImport && "收尾".equals(task.phase()))) {
+            percent = 100.0;
         } else {
-            percent = !task.running() ? 100.0 : 0.0;
+            percent = 0.0;
         }
 
         // Keep "维护任务 <type>" on one line so benchmark scripts matching it continue working.
@@ -474,12 +498,13 @@ final class ServerStatsFormatter {
         }
         out.append(text(stateText, stateColor))
                 .append(text(")", ChatFormatting.DARK_GRAY));
-        if (!isImport || task.inventoryReady() || !task.running()) {
+        if (!isImport || task.inventoryReady()) {
             out.append(text(" " + count(task.processed()) + "/" + count(task.total()), ChatFormatting.WHITE));
         }
 
         newline(out);
-        ChatFormatting barColor = task.failed() > 0 ? ChatFormatting.YELLOW : ChatFormatting.GREEN;
+        ChatFormatting barColor = failedAbort ? ChatFormatting.RED
+                : task.failed() > 0 ? ChatFormatting.YELLOW : ChatFormatting.GREEN;
         String barTooltip = task.alreadyCovered() > 0
                 ? String.format(Locale.ROOT, "已有有效 %s · 扫描槽位 %s · 候选入队 %s",
                 count(task.alreadyCovered()), count(task.scanned()), count(task.queued()))
@@ -758,6 +783,18 @@ final class ServerStatsFormatter {
         if (ratio >= 0.85) return ChatFormatting.RED;
         if (ratio >= 0.50) return ChatFormatting.YELLOW;
         return size > 0 ? ChatFormatting.WHITE : ChatFormatting.GRAY;
+    }
+
+    private static String truncateForChat(String value, int maxUnits) {
+        int units = 0;
+        for (int i = 0; i < value.length(); i++) {
+            int step = value.charAt(i) < 128 ? 1 : 2;
+            if (units + step > maxUnits) {
+                return value.substring(0, Math.max(0, i - 2)) + "...";
+            }
+            units += step;
+        }
+        return value;
     }
 
     private static double clamp(double value, double min, double max) {

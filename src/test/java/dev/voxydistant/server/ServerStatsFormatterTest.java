@@ -228,6 +228,31 @@ class ServerStatsFormatterTest {
         assertFalse(finishedText.contains("剩余"));
         assertLineWidthsFitDefaultChat(finishedText);
 
+        // Aborted before inventory completes must report failure at 0.0%, not 100.0%.
+        var abortedImport = new ServerStatsFormatter.MaintenanceSnapshot(
+                "import", "已结束", false, false, false,
+                false, false, 0, 0,
+                0, 0, 0, 0, 1, 0, 0, 0,
+                0, 0, 0, 0,
+                1.2, 0.0, -1.0, 0);
+        Component abortedComp = ServerStatsFormatter.format(baseSnapshot("导入存储失败，远景服务暂停", abortedImport));
+        String abortedText = abortedComp.getString();
+        assertTrue(abortedText.contains("> 维护任务 import (已失败)\n"));
+        assertTrue(abortedText.contains("  [░░░░░░░░░░░░░░░░] 0.0%\n"));
+        assertEquals(TextColor.fromLegacyFormat(ChatFormatting.RED), findStyleColor(abortedComp, "已失败"));
+        assertLineWidthsFitDefaultChat(abortedText);
+
+        // Confirmed empty world shows 100.0% while syncing too.
+        var emptySyncImport = new ServerStatsFormatter.MaintenanceSnapshot(
+                "import missing", "收尾", true, false, false,
+                false, true, 10, 10,
+                10240, 0, 0, 10240, 0, 0, 0, 5000,
+                0, 8, 0, 512L * 1048576L,
+                0.8, 0.0, -1.0, 0);
+        String emptySyncText = ServerStatsFormatter.format(baseSnapshot("独占补缺 · 收尾", emptySyncImport)).getString();
+        assertTrue(emptySyncText.contains("  [████████████████] 100.0% · 同步落盘中"));
+        assertLineWidthsFitDefaultChat(emptySyncText);
+
         assertEquals("Voxy Distant 导入清点中：区域 12/86 · 已发现 8,420 列",
                 ServerStatsFormatter.formatImportInventoryProgressLog(false, 12, 86, 8420, 0));
         assertEquals("Voxy Distant 补缺导入清点中：区域 12/86 · 待补缺 3,120 列 · 已有有效 51,200 列",
@@ -278,6 +303,26 @@ class ServerStatsFormatterTest {
         assertTrue(text.contains("> 维护任务 pregen (已暂停) 50/200"));
         assertTrue(text.contains("  [████░░░░░░░░░░░░] 25.0% · 已暂停"));
         assertFalse(text.contains("  线程 "));
+        assertLineWidthsFitDefaultChat(text);
+    }
+
+    @Test
+    void longFailureAndMillionScaleBatchesStayWithinChatWidth() {
+        String longError = "java.lang.IllegalStateException: LOD invalidation write failed";
+        var snapshot = new ServerStatsFormatter.Snapshot(
+                20.0, 12.0, LoadGovernor.State.NORMAL, 1.0, DEFAULT_THROTTLE,
+                "工作中", longError, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 4, 0, 0, 2048,
+                0, 0.0, 0, 0,
+                0, 128L * 1048576L, 0, 64L * 1048576L,
+                0, new long[5], new long[]{1_000_000, 1_000_000, 1_000_000, 1_000_000},
+                null, List.of());
+
+        Component comp = ServerStatsFormatter.format(snapshot);
+        String text = comp.getString();
+        assertTrue(text.contains("  异常 java.lang.IllegalStateException: LOD inv..."));
+        assertEquals(longError, findHoverText(comp, "java.lang.IllegalStateException: LOD inv..."));
+        assertTrue(text.contains("  合批触发 满 1,000,000 · 预算 1,000,000\n           尾 1,000,000 · tick 1,000,000"));
         assertLineWidthsFitDefaultChat(text);
     }
 
