@@ -28,7 +28,7 @@ class SubLevelLightingTest {
         if (!boot.getBoolean(null)) { boot.setBoolean(null, true); net.minecraft.core.registries.BuiltInRegistries.bootStrap(); }
     }
 
-    private static final class BlocksView implements BlockGetter {
+    private static class BlocksView implements BlockGetter {
         final Map<BlockPos, BlockState> blocks = new HashMap<>();
         public BlockState getBlockState(BlockPos pos) { return blocks.getOrDefault(pos, Blocks.AIR.defaultBlockState()); }
         public FluidState getFluidState(BlockPos pos) { return getBlockState(pos).getFluidState(); }
@@ -52,8 +52,56 @@ class SubLevelLightingTest {
         assertEquals(12, light.brightness(LightLayer.BLOCK, lamp.offset(-1, 1, 1)));
         assertEquals(0, light.brightness(LightLayer.BLOCK, lamp.offset(3, 0, 0)));
         assertEquals(0, light.brightness(LightLayer.BLOCK, lamp.west(15)));
+        assertEquals(1, light.brightness(LightLayer.BLOCK, lamp.west(14)));
         assertEquals(15, light.sample(lamp, Direction.EAST, light.emission(lamp)));
         assertEquals(15, light.sample(lamp.above(), null, 0));
+    }
+
+    @Test void cappedSkyScanKeepsUnscannedCellsBrightAndScannedDarkCellsDark() {
+        var view = new BlocksView() {
+            @Override public BlockState getBlockState(BlockPos pos) { return Blocks.STONE.defaultBlockState(); }
+        };
+        var light = new SubLevelLighting(true);
+        // 8 separated 3x3 columns spanning packed Y exhaust the 262144-cell scan.
+        for (int x = 0; x <= 80; x += 10) {
+            light.addBlock(new BlockPos(x, -2048, 0));
+            light.addBlock(new BlockPos(x, 2047, 0));
+        }
+        assertTrue(light.step(view, Long.MAX_VALUE));
+        assertEquals(0, light.brightness(LightLayer.SKY, BlockPos.ZERO));
+        assertEquals(15, light.brightness(LightLayer.SKY, new BlockPos(80, 0, 0)));
+        for (int y : new int[]{-2049, 2048}) {
+            var outside = new BlockPos(80, y, 0);
+            assertEquals(0, light.brightness(LightLayer.SKY, outside));
+            assertEquals(0, light.brightness(LightLayer.BLOCK, outside));
+        }
+    }
+
+    @Test void lowestColumnStopsAtThePackedYBoundary() {
+        var view = new BlocksView() {
+            @Override public BlockState getBlockState(BlockPos pos) {
+                assertTrue(pos.getY() >= -2048 && pos.getY() <= 2047, () -> "out-of-range scan " + pos);
+                return Blocks.STONE.defaultBlockState();
+            }
+        };
+        var light = new SubLevelLighting(true);
+        var bottom = new BlockPos(0, -2048, 0);
+        light.addBlock(bottom);
+        assertTrue(light.step(view, Long.MAX_VALUE));
+        assertEquals(0, light.brightness(LightLayer.SKY, bottom));
+        assertEquals(15, light.brightness(LightLayer.SKY, new BlockPos(0, 2047, 0)));
+    }
+
+    @Test void zeroLightFromAnOpaqueNeighborDoesNotMarkUnscannedSkyAsDark() {
+        var view = new BlocksView() {
+            @Override public BlockState getBlockState(BlockPos pos) {
+                return (pos.getY() <= -2 ? Blocks.STONE : Blocks.AIR).defaultBlockState();
+            }
+        };
+        var light = new SubLevelLighting(true);
+        light.addBlock(BlockPos.ZERO);
+        assertTrue(light.step(view, Long.MAX_VALUE));
+        assertEquals(15, light.brightness(LightLayer.SKY, BlockPos.ZERO.below(2)));
     }
 
     @Test void skylightDiffusesUnderCanopyAndStaysOffInSkylessDimensions() {

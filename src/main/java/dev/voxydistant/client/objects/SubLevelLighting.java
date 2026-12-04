@@ -29,7 +29,10 @@ final class SubLevelLighting {
     private int x, y, z, direct, scanned;
     private boolean skyScanned;
 
-    SubLevelLighting(boolean hasSky) { this.hasSky = hasSky; }
+    SubLevelLighting(boolean hasSky) {
+        this.hasSky = hasSky;
+        sky.defaultReturnValue((byte) -1);
+    }
 
     void addBlock(BlockPos pos) {
         if (!hasSky) return;
@@ -70,7 +73,7 @@ final class SubLevelLighting {
         sky.put(pos.asLong(), (byte) direct);
         if (direct > 1) daylight.enqueue(pos.asLong());
         scanned++;
-        if (--y < column.min - 1) column = null;
+        if (--y < Math.max(-2048, column.min - 1)) column = null;
     }
 
     private void spread(BlockGetter view, Long2ByteOpenHashMap levels, LongArrayFIFOQueue pending, boolean sun) {
@@ -90,9 +93,9 @@ final class SubLevelLighting {
     }
 
     private static void offer(Long2ByteOpenHashMap levels, LongArrayFIFOQueue pending, long key, int value) {
-        if (value <= levels.get(key) || levels.size() >= MAX_CELLS && !levels.containsKey(key)) return;
+        if (value <= 0 || value <= levels.get(key) || levels.size() >= MAX_CELLS && !levels.containsKey(key)) return;
         levels.put(key, (byte) value);
-        pending.enqueue(key);
+        if (value > 1) pending.enqueue(key);
     }
 
     private static int opacity(BlockGetter view, BlockPos pos) { return view.getBlockState(pos).getLightBlock(view, pos); }
@@ -101,10 +104,11 @@ final class SubLevelLighting {
     int emission(BlockPos pos) { return validY(pos.getY()) ? emissions.get(pos.asLong()) : 0; }
     int brightness(LightLayer layer, BlockPos pos) {
         if (layer == LightLayer.BLOCK) return validY(pos.getY()) ? block.get(pos.asLong()) : 0;
-        if (!hasSky) return 0;
+        if (!hasSky || !validY(pos.getY())) return 0;
         Column column = columns.get(ChunkPos.asLong(pos.getX(), pos.getZ()));
         if (column == null || pos.getY() > column.max) return 15;
-        return validY(pos.getY()) ? sky.get(pos.asLong()) : 0;
+        int value = sky.get(pos.asLong());
+        return value < 0 ? 15 : value;
     }
 
     int sample(BlockPos pos, Direction face, int emission) {

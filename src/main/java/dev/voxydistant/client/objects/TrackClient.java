@@ -249,7 +249,7 @@ final class TrackClient {
             entry.history = reserveHistory();
         }
     }
-    static boolean render(Viewport<?> view, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
+    static boolean render(Viewport<?> view, ObjectFrustum frustum, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
         visible = vanilla = visibleSections = vanillaSections = visibleCoarse = uploads = waitingTemplates = 0; captureNanos = uploadNanos = 0;
         if (!enabled() || entries.isEmpty()) return false;
         boolean pressure = underPressure();
@@ -274,13 +274,13 @@ final class TrackClient {
                     : mc.level.hasChunkAt(entry.origin) && mc.levelRenderer.isSectionCompiled(entry.origin)
                         && inNearRange(entry.origin, terrainCamera, nearDistance);
             if (pressure) entry.demanded = !near && !entry.ready && entry.future == null
-                    && entry.failure == null && visibleSource(entry, view);
+                    && entry.failure == null && visibleSource(entry, view, frustum);
             if (near) { entry.near = true; if (entry.curve != null) vanilla++; else vanillaSections++; continue; }
             if (entry.near) { entry.near = false; entry.history = reserveHistory(); }
             if (!entry.ready || entry.meshes.isEmpty()) continue;
             var origin = entry.origin;
             float dx = (float)(origin.getX() - view.cameraX), dy = (float)(origin.getY() - view.cameraY), dz = (float)(origin.getZ() - view.cameraZ);
-            if (!view.frustum.testSphere(dx, dy, dz, entry.radius)) continue;
+            if (!frustum.sphere(dx, dy, dz, entry.radius)) continue;
             if (pressure) entry.demanded = true;
             entry.lastDraw = now;
             // Nearest sphere depth bounds the projected size, including off-centre and long curves.
@@ -300,16 +300,18 @@ final class TrackClient {
         }
         return captured;
     }
-    private static boolean visibleSource(Entry entry, Viewport<?> view) {
+    private static boolean visibleSource(Entry entry, Viewport<?> view, ObjectFrustum frustum) {
         if (entry.sourceBounds == null) entry.sourceBounds = entry.curve != null ? CreateTrackModels.sourceBounds(entry.curve)
                 : new AABB(entry.origin).expandTowards(16, 16, 16).inflate(2);
-        var bounds = entry.sourceBounds;
-        double x = Math.max(bounds.minX-view.cameraX, Math.max(0, view.cameraX-bounds.maxX));
-        double y = Math.max(bounds.minY-view.cameraY, Math.max(0, view.cameraY-bounds.maxY));
-        double z = Math.max(bounds.minZ-view.cameraZ, Math.max(0, view.cameraZ-bounds.maxZ));
-        return x*x + y*y + z*z <= (double)subscription.radius()*subscription.radius()
-                && view.frustum.testAab((float)(bounds.minX-view.cameraX), (float)(bounds.minY-view.cameraY), (float)(bounds.minZ-view.cameraZ),
-                        (float)(bounds.maxX-view.cameraX), (float)(bounds.maxY-view.cameraY), (float)(bounds.maxZ-view.cameraZ));
+        return visibleSource(entry.sourceBounds, view.cameraX, view.cameraY, view.cameraZ, subscription.radius(), frustum);
+    }
+    static boolean visibleSource(AABB bounds, double cameraX, double cameraY, double cameraZ, int radius, ObjectFrustum frustum) {
+        double x = Math.max(bounds.minX-cameraX, Math.max(0, cameraX-bounds.maxX));
+        double y = Math.max(bounds.minY-cameraY, Math.max(0, cameraY-bounds.maxY));
+        double z = Math.max(bounds.minZ-cameraZ, Math.max(0, cameraZ-bounds.maxZ));
+        return x*x + y*y + z*z <= (double)radius*radius
+                && frustum.box((float)(bounds.minX-cameraX), (float)(bounds.minY-cameraY), (float)(bounds.minZ-cameraZ),
+                        (float)(bounds.maxX-cameraX), (float)(bounds.maxY-cameraY), (float)(bounds.maxZ-cameraZ));
     }
     private static boolean renderWork(boolean pressure, long now) {
         if (uploadFirst && upload(pressure, now)) { uploadFirst = false; return true; }

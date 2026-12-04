@@ -35,6 +35,7 @@ final class BogeyMeshes implements AutoCloseable {
     private int part, face, firstPart;
     private final List<Chunk> meshes = new ArrayList<>();
     private boolean complete;
+    private boolean skippedLayer;
     private String failure;
     private int bytes;
     private long stepNanos, maxItemNanos;
@@ -81,7 +82,12 @@ final class BogeyMeshes implements AutoCloseable {
                 this.layers = this.model.model(this.part).getRenderTypes(this.model.state(this.part), this.random, this.model.data()).iterator();
                 this.layer = null;
             } else if (this.layer == null || this.face == FACES.length) {
-                if (this.layers.hasNext()) { this.layer = this.layers.next(); this.face = 0; }
+                if (this.layers.hasNext()) {
+                    this.layer = this.layers.next(); this.face = 0; this.quads = null;
+                    if (this.layer != RenderType.solid() && this.layer != RenderType.cutout() && this.layer != RenderType.cutoutMipped()) {
+                        this.skippedLayer = true; this.layer = null;
+                    }
+                }
                 else { this.part++; this.layers = null; this.quads = null; }
             } else {
                 this.random.setSeed(42);
@@ -103,6 +109,7 @@ final class BogeyMeshes implements AutoCloseable {
             this.vertices.clear();
         }
         if (groupFinished) this.firstPart = this.part;
+        if (finished && this.skippedLayer && this.meshes.isEmpty()) { this.fail("unsupported-bogey-layer"); return; }
         this.complete = this.failure == null && finished;
         if (this.complete) this.vertices = null;
         this.stepNanos = System.nanoTime() - start;

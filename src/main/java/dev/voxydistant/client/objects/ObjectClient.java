@@ -16,6 +16,7 @@ import dev.voxydistant.objects.PlayerArmor;
 import me.cortex.voxy.client.core.AbstractRenderPipeline;
 import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.client.core.rendering.objects.DistantObjectRenderer;
+import me.cortex.voxy.client.core.rendering.objects.ObjectMesh;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.resources.DefaultPlayerSkin;
@@ -56,6 +57,10 @@ public final class ObjectClient {
     private static final Map<Integer, Vehicle> vehicles = new LinkedHashMap<>();
     private static final Map<Integer, Long> retirements = new HashMap<>();
     private static final ArrayList<DistantObjectRenderer.Instance> instances = new ArrayList<>();
+    private record RetiredShapeMeshes(List<ObjectMesh> meshes, Runnable releaseBudget) {
+        void free() { for (var mesh : meshes) mesh.free(); releaseBudget.run(); }
+    }
+    private static final ArrayList<RetiredShapeMeshes> retiredShapeMeshes = new ArrayList<>();
     private static final ArrayList<Player> framePlayers = new ArrayList<>();
     private static final Vector4f WHITE = new Vector4f(1);
     private static final PlayerMeshes.Part[] PARTS = PlayerMeshes.Part.values();
@@ -527,7 +532,7 @@ public final class ObjectClient {
             clearDraws(); pipeline = current; SubLevelClient.reload();
             if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
         }
-        instances.clear(); visible = 0; vanilla = 0;
+        instances.clear(); freeRetiredShapeMeshes(); visible = 0; vanilla = 0;
         visibleVehicles = vanillaVehicles = 0;
         textureUploads = 0;
         if (view == null || mc.level == null || mc.player == null || epoch != wireEpoch || subscription == null || wireDesynced
@@ -539,11 +544,12 @@ public final class ObjectClient {
         lastDisplayTick = displayTick;
         retireObjects(displayTick);
         SubLevelClient.beginFrame();
+        var frustum = new ObjectFrustum(view.frustum, current.worldCurvature());
         boolean captured = false;
         for (int n = 0; n < 3; n++) {
             switch ((captureLane + n) % 3) {
-                case 0 -> captured |= TrackClient.render(view, instances, !captured);
-                case 1 -> captured |= dynamic && renderObjects(view, displayTick, !captured);
+                case 0 -> captured |= TrackClient.render(view, frustum, instances, !captured);
+                case 1 -> captured |= dynamic && renderObjects(view, frustum, displayTick, !captured);
                 case 2 -> captured |= subscription.enabled() && SubLevelClient.render(current, view, displayTick, localTick, instances, !captured);
             }
         }
@@ -559,7 +565,7 @@ public final class ObjectClient {
 
     static long localTick() { return localTick; }
 
-    private static boolean renderObjects(Viewport<?> view, double displayTick, boolean allowCapture) {
+    private static boolean renderObjects(Viewport<?> view, ObjectFrustum frustum, double displayTick, boolean allowCapture) {
         var mc = Minecraft.getInstance();
         if (meshes == null && !players.isEmpty()) meshes = new PlayerMeshes();
         for (var vehicle : vehicles.values()) { vehicle.needed = false; vehicle.vanillaChild = false; }
@@ -576,17 +582,17 @@ public final class ObjectClient {
             else TrainClient.need(player.frame.parentHandle(), player.vanillaReady);
         }
         if (vehicleMeshes != null) vehicleMeshes.beginFrame();
-        for (var vehicle : vehicles.values()) renderVehicle(vehicle, displayTick, view);
-        boolean captured = TrainClient.render(view, displayTick, localTick, instances, allowCapture);
-        captured |= renderPlayers(mc, view, displayTick, allowCapture && !captured,
+        for (var vehicle : vehicles.values()) renderVehicle(vehicle, displayTick, view, frustum);
+        boolean captured = TrainClient.render(view, frustum, displayTick, localTick, instances, allowCapture);
+        captured |= renderPlayers(mc, view, frustum, displayTick, allowCapture && !captured,
                 (slot, piece) -> armorModels.probe(mc, slot, piece));
         return captured;
     }
 
-    static boolean renderPlayers(Minecraft mc, Viewport<?> view, double displayTick, boolean allowCapture,
+    static boolean renderPlayers(Minecraft mc, Viewport<?> view, ObjectFrustum frustum, double displayTick, boolean allowCapture,
                                  BiFunction<PlayerArmor.Slot, PlayerArmor.Piece, ArmorModels.Appearance> probe) {
         try {
-            boolean captured = collectPlayers(view, displayTick, allowCapture, probe);
+            boolean captured = collectPlayers(view, frustum, displayTick, allowCapture, probe);
             // An armor hook can replace a texture and release its ID. Resolve IDs only after the last hook.
             drawPlayers(mc, displayTick);
             return captured;
@@ -599,7 +605,7 @@ public final class ObjectClient {
         }
     }
 
-    private static boolean collectPlayers(Viewport<?> view, double displayTick, boolean allowCapture,
+    private static boolean collectPlayers(Viewport<?> view, ObjectFrustum frustum, double displayTick, boolean allowCapture,
                                           BiFunction<PlayerArmor.Slot, PlayerArmor.Piece, ArmorModels.Appearance> probe) {
         boolean captured = false;
         var armor = new ArmorModels.Appearance[ARMOR_SLOTS.length];
@@ -635,8 +641,8 @@ public final class ObjectClient {
             double pixelHeight = view.height * .9 * Math.abs(view.projection.m11()) / Math.max(1, distance);
             if (distance > subscription.radius() + 64 || pixelHeight < 1) continue;
             player.armorDetail = pixelHeight >= (player.armorDetail ? 6.4 : 8);
-            boolean bodyVisible = view.frustum.testSphere(x, y, z, 1.2f);
-            if (!bodyVisible && (!player.armorDetail || !view.frustum.testSphere(x, y, z, ArmorModelExtractor.MAX_ENVELOPE))) continue;
+            boolean bodyVisible = frustum.sphere(x, y, z, 1.2f);
+            if (!bodyVisible && (!player.armorDetail || !frustum.sphere(x, y, z, ArmorModelExtractor.MAX_ENVELOPE))) continue;
             if (player.armorDetail) {
                 float radius = 1.2f;
                 for (var slot : ARMOR_SLOTS) {
@@ -649,7 +655,7 @@ public final class ObjectClient {
                     armor[slot.ordinal()] = appearance;
                     if (appearance != null) radius = Math.max(radius, appearance.radius());
                 }
-                if (!bodyVisible && !view.frustum.testSphere(x, y, z, radius)) continue;
+                if (!bodyVisible && !frustum.sphere(x, y, z, radius)) continue;
                 // A later probe can evict this appearance; the mesh remains live through submission.
                 System.arraycopy(armor, 0, player.frameArmor, 0, armor.length);
             }
@@ -737,7 +743,7 @@ public final class ObjectClient {
                     || entity instanceof net.minecraft.world.entity.LivingEntity living && living.isSleeping());
     }
 
-    private static void renderVehicle(Vehicle vehicle, double displayTick, Viewport<?> view) {
+    private static void renderVehicle(Vehicle vehicle, double displayTick, Viewport<?> view, ObjectFrustum frustum) {
         vehicle.drawable = false; vehicle.anchor = null; vehicle.vanillaReady = false;
         if (!vehicle.needed || displayTick < vehicle.activeTick || localTick - vehicle.lastArrivalTick > 100) return;
         var mc = Minecraft.getInstance();
@@ -766,7 +772,7 @@ public final class ObjectClient {
         if (texture == 0) return;
         vehicle.drawable = true;
         float x = (float)(anchor.x() - view.cameraX), y = (float)(anchor.y() - view.cameraY), z = (float)(anchor.z() - view.cameraZ);
-        if (!view.frustum.testSphere(x, y, z, 2) || x*x + y*y + z*z > Math.pow(subscription.radius() + 64, 2)) return;
+        if (!frustum.sphere(x, y, z, 2) || x*x + y*y + z*z > Math.pow(subscription.radius() + 64, 2)) return;
         var transform = vehicle.transform.identity();
         if (vehicle.kind == ObjectPackets.VehicleKind.MINECART) {
             var body = vehicle.visual.sample(displayTick);
@@ -828,6 +834,17 @@ public final class ObjectClient {
         if (submitted && pipeline != null && !pipeline.isFreed()) pipeline.getObjectRenderer().setInstances(List.of());
         submitted = false;
         instances.clear();
+        freeRetiredShapeMeshes();
+    }
+    // Tick can detach a shape before the previous render list is replaced.
+    static void releaseShapeMeshes(List<ObjectMesh> meshes, boolean beforeDraw, Runnable releaseBudget) {
+        if (submitted && !beforeDraw) retiredShapeMeshes.add(new RetiredShapeMeshes(new ArrayList<>(meshes), releaseBudget));
+        else new RetiredShapeMeshes(meshes, releaseBudget).free();
+        meshes.clear();
+    }
+    private static void freeRetiredShapeMeshes() {
+        for (var retired : retiredShapeMeshes) retired.free();
+        retiredShapeMeshes.clear();
     }
     private static void closeScene() {
         clearDraws(); players.clear(); vehicles.clear(); retirements.clear(); if (meshes != null) { meshes.close(); meshes = null; }

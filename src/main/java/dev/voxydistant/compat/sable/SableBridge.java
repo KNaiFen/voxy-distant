@@ -10,6 +10,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.AABB;
 import org.joml.Quaterniondc;
 import org.joml.Vector3dc;
+import org.joml.Vector3d;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -357,6 +358,11 @@ public final class SableBridge {
         private final MethodHandle getRenderData = method(client, "getRenderData", renderData);
         private final MethodHandle compiled = method(renderData, "isSectionCompiled", boolean.class, int.class, int.class, int.class);
         private final MethodHandle renderSubLevel = method(renderData, "getSubLevel", client);
+        private final Class<?> pose = sable("companion.math.Pose3dc");
+        private final MethodHandle renderPose = method(client, "renderPose", pose);
+        private final MethodHandle position = method(pose, "position", Vector3dc.class);
+        private final MethodHandle rotationPoint = method(pose, "rotationPoint", Vector3dc.class);
+        private final MethodHandle orientation = method(pose, "orientation", Quaterniondc.class);
         private Client() throws ReflectiveOperationException {}
 
         private ClientSableView.Tracked tracked(Object container, UUID id) {
@@ -380,6 +386,33 @@ public final class SableBridge {
                     public boolean compiled(int x, int y, int z) {
                         try { return !clientFailed() && data != null && (boolean) compiled.invokeExact(data, x, y, z); }
                         catch (Throwable e) { Capability.CLIENT.fail(e); return false; }
+                    }
+                    public boolean canSuppressStaticLayers() {
+                        String type = data.getClass().getName();
+                        return type.equals(SABLE + "sublevel.render.vanilla.VanillaSingleSubLevelRenderData")
+                                || type.equals(SABLE + "sublevel.render.vanilla.VanillaChunkedSubLevelRenderData");
+                    }
+                    public AABB renderBounds() {
+                        try {
+                            var box = bounds();
+                            if (!box.nonempty()) return null;
+                            Object rendered = (Object) renderPose.invokeExact(subLevel);
+                            var center = (Vector3dc) position.invokeExact(rendered);
+                            var pivot = (Vector3dc) rotationPoint.invokeExact(rendered);
+                            var rotation = (Quaterniondc) orientation.invokeExact(rendered);
+                            // Include a section of padding for static models extending beyond their host blocks.
+                            var min = new Vector3d(Double.POSITIVE_INFINITY);
+                            var max = new Vector3d(Double.NEGATIVE_INFINITY);
+                            var corner = new Vector3d();
+                            for (int i = 0; i < 8; i++) {
+                                corner.set((i & 1) == 0 ? box.minX() - 16.0 : box.maxX() + 17.0,
+                                        (i & 2) == 0 ? box.minY() - 16.0 : box.maxY() + 17.0,
+                                        (i & 4) == 0 ? box.minZ() - 16.0 : box.maxZ() + 17.0).sub(pivot);
+                                rotation.transform(corner).add(center);
+                                min.min(corner); max.max(corner);
+                            }
+                            return new AABB(min.x, min.y, min.z, max.x, max.y, max.z);
+                        } catch (Throwable e) { Capability.CLIENT.fail(e); return null; }
                     }
                 };
             } catch (Throwable e) {

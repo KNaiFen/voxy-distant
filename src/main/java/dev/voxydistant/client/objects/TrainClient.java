@@ -45,7 +45,19 @@ final class TrainClient {
         final long activeTick;
         long history, arrival;
         boolean vanilla;
+        ShapeKey selected;
         Train(CarriageData.Pose pose, long tick) { this.state = pose; this.activeTick = pose.tick(); this.arrival = tick; this.poses.add(sample(pose)); this.history = reserveHistory(); this.bogeys(pose); }
+        ShapeKey target() {
+            return state.shapeVersion() == 0 ? null : new ShapeKey(state.key().carriage(), state.shapeVersion());
+        }
+        Resource selectShape() {
+            var target = target();
+            var next = ShapeVersions.select(resources, target, selected, Resource::ready, Resource::hasGeometry);
+            if (!Objects.equals(selected, next)) { selected = next; history = reserveHistory(); lastDraw = null; }
+            // A complete empty carriage can still render the separate animated bogeys.
+            var resource = resources.get(selected != null ? selected : target);
+            return resource != null && resource.ready() ? resource : null;
+        }
         void bogeys(CarriageData.Pose pose) {
             for (int i = 0; i < pose.bogeys().size(); i++) {
                 var bogey = pose.bogeys().get(i);
@@ -80,6 +92,8 @@ final class TrainClient {
         String failure;
         long gpuReserved;
         Resource(ShapeKey key) { this.key = key; }
+        boolean ready() { return meshes != null && meshes.complete() && failure == null; }
+        boolean hasGeometry() { return !meshes.meshes().isEmpty(); }
     }
     private static final Map<Integer, Train> trains = new LinkedHashMap<>();
     private static final Map<ShapeKey, Resource> resources = new LinkedHashMap<>();
@@ -110,11 +124,12 @@ final class TrainClient {
         }
         train.bogeys(update.pose());
         double dx = pose.x() - previous.x(), dy = pose.y() - previous.y(), dz = pose.z() - previous.z();
-        if (dx*dx + dy*dy + dz*dz > 256 || train.state.shapeVersion() != update.pose().shapeVersion()
+        if (dx*dx + dy*dy + dz*dz > 256 || (train.state.shapeVersion() != 0 && update.pose().shapeVersion() == 0)
                 || train.state.initialYaw() != update.pose().initialYaw()
                 || train.state.cutoffMin() != update.pose().cutoffMin() || train.state.cutoffMax() != update.pose().cutoffMax()
                 || train.state.entityId() != update.pose().entityId() || !Objects.equals(train.state.entityUuid(), update.pose().entityUuid())) { train.history = reserveHistory(); train.lastDraw = null; }
         train.state = update.pose(); train.arrival = tick;
+        if (train.state.shapeVersion() == 0) train.selected = null;
     }
     static void remove(int handle) { trains.remove(handle); }
     static boolean contains(int handle) { return trains.containsKey(handle); }
@@ -158,6 +173,7 @@ final class TrainClient {
         if (resource == null || !resource.requested || resource.requestId != offer.requestId() || resource.offer != null) return;
         long bytes = 2L * offer.rawBytes() + offer.encodedBytes() + offer.blocks() * 96L;
         resource.expectedBytes = bytes;
+        if (bytes <= RECEIVE_LIMIT && reservation + bytes > RECEIVE_LIMIT) reclaimReceive(bytes, targets());
         boolean accept = reservation + bytes <= RECEIVE_LIMIT;
         ObjectProtocol.sendToServer(new TrainPackets.ShapeCredit(epoch, offer.key(), offer.version(), offer.requestId(), accept));
         if (!accept) { resource.requested = false; if (bytes > RECEIVE_LIMIT) resource.failure = "receive-budget"; return; }
@@ -187,7 +203,10 @@ final class TrainClient {
 
     static void tick(boolean enabled) {
         drainRetired();
-        if (!enabled) { clearResources(); clearBogeyMeshes(); visible = vanilla = visibleBogeys = unsupportedBogeys = fallbackBogeys = 0; return; }
+        if (!enabled) {
+            for (var train : trains.values()) train.selected = null;
+            clearResources(); clearBogeyMeshes(); visible = vanilla = visibleBogeys = unsupportedBogeys = fallbackBogeys = 0; return;
+        }
         var usedBogeys = new HashSet<BogeyModels.Entry>();
         for (var train : trains.values()) for (int i = 0; i < train.state.bogeys().size(); i++) usedBogeys.add(train.models[i]);
         for (var iterator = bogeyMeshes.entrySet().iterator(); iterator.hasNext();) {
@@ -198,12 +217,12 @@ final class TrainClient {
                 asset.close(); iterator.remove();
             }
         }
-        var used = new HashSet<ShapeKey>();
-        for (var train : trains.values()) if (train.state.shapeVersion() > 0)
-            used.add(new ShapeKey(train.state.key().carriage(), train.state.shapeVersion()));
+        var targets = targets();
+        var used = new HashSet<>(targets);
+        for (var train : trains.values()) if (train.selected != null) used.add(train.selected);
         for (var iterator = resources.entrySet().iterator(); iterator.hasNext();) {
             var entry = iterator.next();
-            if (!used.contains(entry.getKey())) { release(entry.getValue()); iterator.remove(); }
+            if (!used.contains(entry.getKey())) { release(entry.getValue(), false); iterator.remove(); }
         }
         int pending = retiredDecodes.size();
         for (var resource : resources.values()) {
@@ -220,14 +239,29 @@ final class TrainClient {
             }
             if (resource.requested && resource.shape == null && resource.failure == null) pending++;
         }
-        for (var key : used) {
-            var resource = resources.computeIfAbsent(key, Resource::new);
+        for (var key : targets) {
             if (pending >= 2) break;
-            if (resource.requested || resource.failure != null || reservation + (resource.expectedBytes == 0 ? 32L << 20 : resource.expectedBytes) > RECEIVE_LIMIT) continue;
+            var resource = resources.computeIfAbsent(key, Resource::new);
+            if (resource.requested || resource.failure != null) continue;
+            long bytes = resource.expectedBytes == 0 ? 32L << 20 : resource.expectedBytes;
+            if (reservation + bytes > RECEIVE_LIMIT) reclaimReceive(bytes, targets);
+            if (reservation + bytes > RECEIVE_LIMIT) continue;
             resource.requestId = nextRequestId = Math.incrementExact(nextRequestId);
             ObjectProtocol.sendToServer(new TrainPackets.ShapeRequest(epoch, key.key, key.version, resource.requestId));
             resource.requested = true; pending++;
         }
+    }
+    private static Set<ShapeKey> targets() {
+        var targets = new LinkedHashSet<ShapeKey>();
+        for (var train : trains.values()) {
+            var target = train.target();
+            if (target != null) targets.add(target);
+        }
+        return targets;
+    }
+    private static void reclaimReceive(long bytes, Set<ShapeKey> targets) {
+        ShapeVersions.reclaim(resources, targets, reservation + bytes - RECEIVE_LIMIT,
+                resource -> resource.ready() ? resource.reserved : 0, resource -> release(resource, false));
     }
     static void drainRetired() {
         for (var iterator = retiredDecodes.iterator(); iterator.hasNext();) {
@@ -251,18 +285,18 @@ final class TrainClient {
         return null;
     }
 
-    static boolean render(Viewport<?> view, double displayTick, long localTick, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
+    static boolean render(Viewport<?> view, ObjectFrustum frustum, double displayTick, long localTick, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
         visible = vanilla = visibleBogeys = unsupportedBogeys = fallbackBogeys = 0;
         if (trains.isEmpty()) return false;
         boolean captured = false;
-        if (allowCapture) for (var resource : resources.values()) if (resource.shape != null && resource.failure == null) {
+        var candidate = allowCapture ? captureCandidate() : null;
+        if (candidate != null) {
+            var resource = candidate;
             try {
                 if (resource.meshes == null) {
-                    if (gpuReservation + TrainMeshes.MAX_BYTES > GPU_LIMIT) continue;
                     resource.meshes = new TrainMeshes(resource.shape);
                     resource.gpuReserved = TrainMeshes.MAX_BYTES; gpuReservation += resource.gpuReserved;
                 }
-                if (resource.meshes.complete()) continue;
                 resource.meshes.step(); resource.failure = resource.meshes.failure();
                 if (resource.meshes.complete() || resource.failure != null) {
                     long retained = resource.meshes.bytes();
@@ -275,11 +309,11 @@ final class TrainClient {
                 gpuReservation -= resource.gpuReserved; resource.gpuReserved = 0;
             }
             captured = true;
-            break; // One owner-model capture/upload job per frame, shared across all carriages.
         }
         var mc = Minecraft.getInstance(); var camera = mc.gameRenderer.getMainCamera().getPosition();
         int atlas = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
         for (var train : trains.values()) {
+            var resource = train.selectShape();
             if (displayTick < train.activeTick || localTick - train.arrival > 100) continue;
             var entity = train.state.entityId() < 0 ? null : mc.level.getEntity(train.state.entityId());
             boolean tracked = false;
@@ -303,8 +337,7 @@ final class TrainClient {
                     .rotateZ((float)Math.toRadians(pose.pitch())).rotateY((float)Math.toRadians(train.state.initialYaw())).translate(-.5f, -.5f, -.5f);
             if (owned) { train.drawable = true; train.vanilla = true; train.lastDraw = null; vanilla++; continue; }
             if (train.vanilla) { train.vanilla = false; train.history = reserveHistory(); }
-            var resource = resources.get(new ShapeKey(train.state.key().carriage(), train.state.shapeVersion()));
-            if (resource == null || resource.meshes == null || !resource.meshes.complete() || resource.failure != null) continue;
+            if (resource == null) continue;
             // Portal clipping needs per-block geometry ranges; never draw a full duplicated carriage in both dimensions.
             if (train.state.cutoffMin() != Integer.MIN_VALUE || train.state.cutoffMax() != Integer.MAX_VALUE) continue;
             train.drawable = true;
@@ -325,7 +358,7 @@ final class TrainClient {
                 if (asset == null || asset.failure() == null)
                     radius = Math.max(radius, (i == 0 ? 0 : train.state.bogeySpacing()) + (asset == null ? 16 : asset.radius) + 2);
             }
-            if (!view.frustum.testSphere(x, y, z, radius)) continue;
+            if (!frustum.sphere(x, y, z, radius)) continue;
             var root = train.root;
             int before = output.size();
             int part = 0;
@@ -409,6 +442,19 @@ final class TrainClient {
         }
         return captured;
     }
+    private static Resource captureCandidate() {
+        Resource waiting = null;
+        for (var resource : resources.values()) {
+            if (resource.shape == null || resource.failure != null || resource.ready()) continue;
+            if (resource.meshes != null || gpuReservation + TrainMeshes.MAX_BYTES <= GPU_LIMIT) return resource;
+            if (waiting == null) waiting = resource;
+        }
+        if (waiting == null) return null;
+        // This runs before any carriage queues an instance in this frame.
+        ShapeVersions.reclaim(resources, targets(), gpuReservation + TrainMeshes.MAX_BYTES - GPU_LIMIT,
+                resource -> resource.ready() ? resource.gpuReserved : 0, resource -> release(resource, true));
+        return gpuReservation + TrainMeshes.MAX_BYTES <= GPU_LIMIT ? waiting : null;
+    }
     private static void warnCreate(Throwable e) {
         if (!createWarning) {
             createWarning = true;
@@ -428,22 +474,26 @@ final class TrainClient {
         return asset;
     }
     static void reload() {
+        for (var train : trains.values()) train.selected = null;
         for (var resource : resources.values()) {
             if (resource.meshes != null) { resource.meshes.close(); resource.meshes = null; resource.failure = null; }
             gpuReservation -= resource.gpuReserved; resource.gpuReserved = 0;
         }
         clearBogeyMeshes(); resetHistory();
     }
-    private static void release(Resource resource) {
+    private static void release(Resource resource, boolean beforeDraw) {
         var connection = Minecraft.getInstance().getConnection();
         if (epoch != 0 && resource.requested && resource.shape == null && connection != null && connection.getConnection().isConnected())
             ObjectProtocol.sendToServer(new TrainPackets.ShapeCredit(epoch, resource.key.key, resource.key.version, resource.requestId, false));
-        if (resource.meshes != null) resource.meshes.close();
-        gpuReservation -= resource.gpuReserved;
+        if (resource.meshes != null) {
+            long bytes = resource.gpuReserved;
+            ObjectClient.releaseShapeMeshes(resource.meshes.meshes(), beforeDraw, () -> gpuReservation -= bytes);
+            resource.meshes.close();
+        }
         if (resource.decode != null) retiredDecodes.add(resource);
         else reservation -= resource.reserved;
     }
-    private static void clearResources() { for (var resource : resources.values()) release(resource); resources.clear(); }
+    private static void clearResources() { for (var resource : resources.values()) release(resource, false); resources.clear(); }
     private static void clearBogeyMeshes() { for (var asset : bogeyMeshes.values()) asset.close(); bogeyMeshes.clear(); bogeyReservation = 0; }
     static void close() { epoch = 0; clearResources(); clearBogeyMeshes(); trains.clear(); visible = vanilla = visibleBogeys = 0; }
     static Map<String, Object> diagnostics(long localTick) {

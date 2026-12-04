@@ -35,11 +35,14 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.client.resources.DefaultPlayerSkin;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.Holder;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.IdMapper;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -78,6 +81,7 @@ import sun.misc.Unsafe;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.*;
@@ -225,7 +229,8 @@ class ClientIsolationTest {
             set(limited.getClass(), "stride", limited, .3f);
 
             var probes = new ArrayList<PlayerArmor.Piece>();
-            assertTrue(ObjectClient.renderPlayers(mc, view, 10, true, (probedSlot, piece) -> {
+            assertTrue(ObjectClient.renderPlayers(mc, view, new ObjectFrustum(view.frustum,
+                    me.cortex.voxy.client.iris.IrisShaderPatch.WorldCurvature.OFF), 10, true, (probedSlot, piece) -> {
                 assertEquals(slot, probedSlot);
                 probes.add(piece);
                 cache.clear(); // A subsequent capture can evict a previously selected appearance.
@@ -518,6 +523,115 @@ class ClientIsolationTest {
         assertEquals(0L, TrainClient.diagnostics(0).get("bogeyGpuReservedBytes"));
     }
 
+    @Test void straightTrackCaptureBuildsFiniteFallbackNormalsAndPreservesPackedNormals() throws Exception {
+        var state = Blocks.STONE.defaultBlockState();
+        var capture = new CreateTrackModels.Capture(state);
+        set(capture.getClass(), "quads", capture, List.of(quad(0xff000000, 0), quad(0x00810000, 0)).iterator());
+        set(capture.getClass(), "layers", capture, Collections.emptyIterator());
+        for (int i = 0; i < 100 && !capture.ready(); i++) capture.step();
+        assertTrue(capture.ready(), capture.failure());
+        var straight = CreateTrackModels.buildStraight(List.of(new TrackData.Block(2048 << 8, state)), 0, Map.of(state, capture.models()[0]));
+        assertNull(straight.failure());
+        var vertices = straight.chunks().getFirst();
+        for (int offset = 0; offset < 96; offset += 8) {
+            assertEquals(offset < 48 ? 1f : 0f, vertices[offset + 3], 0f);
+            assertEquals(0f, vertices[offset + 4], 0f);
+            assertEquals(offset < 48 ? 0f : -1f, vertices[offset + 5], 0f);
+        }
+    }
+
+    @Test void bogeyCaptureSkipsTranslucentWithoutRenumberingPartsAndKeepsZeroPartsLegal() throws Exception {
+        //? if >=1.21.1 {
+        var mixedLayers = net.neoforged.neoforge.client.ChunkRenderTypeSet.of(RenderType.solid(), RenderType.translucent());
+        var translucent = net.neoforged.neoforge.client.ChunkRenderTypeSet.of(RenderType.translucent());
+        //?} else {
+        /*var mixedLayers = net.minecraftforge.client.ChunkRenderTypeSet.of(RenderType.solid(), RenderType.translucent());
+        var translucent = net.minecraftforge.client.ChunkRenderTypeSet.of(RenderType.translucent());
+        *///?}
+        var requested = new ArrayList<RenderType>();
+        var mixedModel = (BakedModel) Proxy.newProxyInstance(BakedModel.class.getClassLoader(), new Class<?>[]{BakedModel.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getRenderTypes" -> mixedLayers;
+                    case "getQuads" -> {
+                        requested.add((RenderType) args[4]);
+                        yield args[1] == null ? List.of(quad(0, 0)) : List.of();
+                    }
+                    default -> throw new AssertionError(method);
+                });
+        var translucentModel = (BakedModel) Proxy.newProxyInstance(BakedModel.class.getClassLoader(), new Class<?>[]{BakedModel.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("getRenderTypes")) return translucent;
+                    throw new AssertionError(method);
+                });
+        var nextPart = new AssertionError("stop before upload");
+        try (var mixed = bogeyFixture(3, part -> {
+            if (part == 0) return translucentModel;
+            if (part == 1) return mixedModel;
+            throw nextPart;
+        }); var unsupported = bogeyFixture(1, part -> translucentModel); var empty = bogeyFixture(0, part -> { throw nextPart; })) {
+            assertSame(nextPart, assertThrows(AssertionError.class, () -> {
+                for (int i = 0; i < 100; i++) mixed.step();
+            }));
+            assertEquals(Collections.nCopies(7, RenderType.solid()), requested);
+            var vertices = (it.unimi.dsi.fastutil.floats.FloatArrayList) read(BogeyMeshes.class, "vertices", mixed);
+            assertEquals(54, vertices.size());
+            for (int p = 8; p < vertices.size(); p += 9) assertEquals(1f, vertices.getFloat(p));
+            assertNull(mixed.failure());
+            for (int i = 0; i < 100 && unsupported.failure() == null; i++) unsupported.step();
+            assertEquals("unsupported-bogey-layer", unsupported.failure());
+            assertFalse(unsupported.complete());
+            empty.step();
+            assertTrue(empty.complete());
+            assertNull(empty.failure());
+        }
+    }
+
+    @Test void sableStaticCoverageDistinguishesSkippedGeometryFromInvisibleAndTranslucentLayers() throws Exception {
+        var block = new SubLevelData.Block(0, 0, 0, Blocks.STONE.defaultBlockState());
+        var water = new SubLevelData.Block(1, 0, 0, Blocks.WATER.defaultBlockState());
+        var meshes = new SubLevelMeshes(new SubLevelData.Shape(UUID.randomUUID(), 1, 0, 0, 0, List.of(block, water)), false);
+        var quadType = Class.forName(SubLevelMeshes.class.getName() + "$Quad");
+        var constructor = quadType.getDeclaredConstructor(BakedQuad.class, Direction.class);
+        constructor.setAccessible(true);
+        var emit = method(SubLevelMeshes.class, "emitQuad", VirtualShapeLevel.class, quadType);
+        try (meshes) {
+            set(SubLevelMeshes.class, "block", meshes, block);
+            emit.invoke(meshes, null, constructor.newInstance(quad(0, 0), null));
+            assertTrue(meshes.coversStaticLayers());
+            method(SubLevelMeshes.class, "beginBlock", VirtualShapeLevel.class, AbstractRenderPipeline.class, SubLevelData.Block.class)
+                    .invoke(meshes, null, null, water);
+            assertTrue(meshes.coversStaticLayers());
+            var collect = method(SubLevelMeshes.class, "collectQuad");
+            set(SubLevelMeshes.class, "building", meshes, new ArrayList<>());
+            set(SubLevelMeshes.class, "layers", meshes, List.of(RenderType.translucent()).iterator());
+            collect.invoke(meshes);
+            collect.invoke(meshes);
+            assertTrue(meshes.coversStaticLayers());
+            set(SubLevelMeshes.class, "block", meshes, block);
+            emit.invoke(meshes, null, constructor.newInstance(quad(0, Float.NaN), null));
+            assertFalse(meshes.coversStaticLayers());
+        }
+    }
+
+    private static BogeyMeshes bogeyFixture(int count, java.util.function.IntFunction<BakedModel> model) {
+        return new BogeyMeshes(new BogeyModels.Entry(new BogeyModels.Key("test:type", "test:style", "test:size"), () -> new BogeyModel() {
+            public int parts() { return count; }
+            public float radius() { return 1; }
+            public BakedModel model(int part) { return model.apply(part); }
+            public Pose pose(double radians) { throw new AssertionError("capture must not animate"); }
+        }));
+    }
+
+    private static BakedQuad quad(int normal, float u) {
+        int[] vertices = new int[32];
+        for (int i = 0; i < vertices.length; i += 8) {
+            vertices[i + 3] = -1;
+            vertices[i + 4] = Float.floatToRawIntBits(u);
+            vertices[i + 7] = normal;
+        }
+        return new BakedQuad(vertices, -1, Direction.EAST, null, true);
+    }
+
     @Test void trackTickReturnsOnlyTheFailedBuildsCpuAndGpuReservations() throws Exception {
         var bad = curve(OVERWORLD, 0);
         var overBudget = curve(OVERWORLD, 1);
@@ -672,6 +786,181 @@ class ClientIsolationTest {
         assertEquals(0L, read(resource.getClass(), "request", resource));
         assertDoesNotThrow(() -> SubLevelClient.chunk(badFragment));
         assertEquals(0L, SubLevelClient.diagnostics(0).get("subLevelReceiveBytes"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void trainAndSableKeepOneSharedFallbackAcrossSkippedVersionsUntilActualSwap(boolean sable) throws Exception {
+        var fixture = new ShapeFixture(sable);
+        fixture.add(1, 1);
+        fixture.add(2, 1);
+        var old = fixture.resource(1, true);
+        var oldMeshes = fixture.meshes(old);
+        oldMeshes.add(allocate(ObjectMesh.class));
+        try {
+            assertSame(old, fixture.select(1));
+            assertSame(old, fixture.select(2));
+            long initialHistory = fixture.history(1), sharedHistory = fixture.history(2);
+            fixture.update(1, 2, 2);
+            fixture.update(1, 3, 3);
+            var latest = fixture.resource(3, false);
+            fixture.tick();
+            assertEquals(2, map(fixture.owner, "resources").size());
+            assertSame(old, fixture.select(1));
+            assertEquals(initialHistory, fixture.history(1));
+
+            fixture.complete(latest);
+            // An empty successful result ends the old draw; a train may still have a separate bogey.
+            assertSame(sable ? null : latest, fixture.select(1));
+            assertNull(read(fixture.object(1).getClass(), "selected", fixture.object(1)));
+            assertNotEquals(initialHistory, fixture.history(1));
+            assertSame(old, fixture.select(2));
+            assertEquals(sharedHistory, fixture.history(2));
+            fixture.tick();
+            assertEquals(2, map(fixture.owner, "resources").size());
+
+            fixture.update(1, 4, 4);
+            var replacement = fixture.resource(4, true);
+            var newMeshes = fixture.meshes(replacement);
+            newMeshes.add(allocate(ObjectMesh.class));
+            try {
+                long before = fixture.history(1);
+                assertSame(replacement, fixture.select(1));
+                assertNotEquals(before, fixture.history(1));
+            } finally { newMeshes.clear(); }
+            fixture.remove(1);
+            fixture.add(1, 5);
+            fixture.resource(5, false);
+            assertNull(fixture.select(1));
+            if (!sable) {
+                fixture.update(2, 0, 5);
+                assertNull(fixture.select(2));
+                assertNotEquals(sharedHistory, fixture.history(2));
+            }
+        } finally { oldMeshes.clear(); }
+        fixture.remove(2);
+        fixture.tick();
+        assertEquals(1, map(fixture.owner, "resources").size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void trainAndSableReclaimOnlyFallbacksUnderReceiveOrGpuPressure(boolean sable) throws Exception {
+        var fixture = new ShapeFixture(sable);
+        fixture.add(1, 3);
+        fixture.add(2, 1);
+        fixture.add(3, 4);
+        var target1 = fixture.resource(1, true);
+        var cpuFallback = fixture.resource(2, true);
+        var target3 = fixture.resource(3, false);
+        var target4 = fixture.resource(4, true);
+        String gpuBytes = sable ? "gpuBytes" : "gpuReserved";
+        String receiveBytes = sable ? "receiveBytes" : "reserved";
+        String gpuTotal = sable ? "gpu" : "gpuReservation";
+        String receiveTotal = sable ? "reserved" : "reservation";
+        long mib = 1L << 20;
+        set(target1.getClass(), gpuBytes, target1, 16 * mib);
+        set(target4.getClass(), gpuBytes, target4, 16 * mib);
+        set(cpuFallback.getClass(), gpuBytes, cpuFallback, 16 * mib);
+        set(cpuFallback.getClass(), receiveBytes, cpuFallback, 10 * mib);
+        set(target1.getClass(), receiveBytes, target1, 54 * mib);
+        set(fixture.owner, receiveTotal, null, 64 * mib);
+        set(fixture.owner, gpuTotal, null, 48 * mib);
+        var targets = method(fixture.owner, "targets");
+
+        var fallbackMeshes = fixture.meshes(cpuFallback);
+        var dummy = allocate(ObjectMesh.class);
+        fallbackMeshes.add(dummy);
+        var submitted = (List<?>) read(ObjectClient.class, "retiredShapeMeshes", null);
+        set(ObjectClient.class, "submitted", null, true);
+        try {
+            method(fixture.owner, "reclaimReceive", long.class, Set.class).invoke(null, 8 * mib, targets.invoke(null));
+            assertFalse(map(fixture.owner, "resources").containsValue(cpuFallback));
+            assertTrue(map(fixture.owner, "resources").containsValue(target1));
+            assertEquals(54 * mib, read(fixture.owner, receiveTotal, null));
+            assertEquals(48 * mib, read(fixture.owner, gpuTotal, null));
+            assertTrue(fallbackMeshes.isEmpty());
+            assertEquals(1, submitted.size());
+            var pending = submitted.getFirst();
+            assertEquals(List.of(dummy), read(pending.getClass(), "meshes", pending));
+        } finally {
+            for (var pending : submitted) ((List<?>) read(pending.getClass(), "meshes", pending)).clear(); // No GL context.
+            method(ObjectClient.class, "clearDraws").invoke(null);
+        }
+        assertEquals(32 * mib, read(fixture.owner, gpuTotal, null));
+
+        var gpuFallback1 = fixture.resource(5, true);
+        var gpuFallback2 = fixture.resource(6, true);
+        set(gpuFallback1.getClass(), gpuBytes, gpuFallback1, 16 * mib);
+        set(gpuFallback2.getClass(), gpuBytes, gpuFallback2, 16 * mib);
+        set(fixture.owner, gpuTotal, null, 64 * mib);
+        assertSame(target3, method(fixture.owner, "captureCandidate").invoke(null));
+        var resources = map(fixture.owner, "resources");
+        assertFalse(resources.containsValue(gpuFallback1));
+        assertTrue(resources.containsValue(gpuFallback2));
+        assertTrue(resources.containsValue(target1));
+        assertTrue(resources.containsValue(target4));
+        assertEquals(48 * mib, read(fixture.owner, gpuTotal, null));
+    }
+
+    private static final class ShapeFixture {
+        final boolean sable;
+        final Class<?> owner;
+        final UUID id = UUID.randomUUID();
+        final CarriageData.CarriageKey carriage = new CarriageData.CarriageKey(id, 1);
+        ShapeFixture(boolean sable) { this.sable = sable; owner = sable ? SubLevelClient.class : TrainClient.class; }
+        SubLevelData.Pose subPose(int version, long tick) {
+            return new SubLevelData.Pose(new SubLevelData.Key(id, DIMENSION), tick, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 5, version, false);
+        }
+        CarriageData.Pose trainPose(int version, long tick) {
+            return new CarriageData.Pose(new CarriageData.Key(carriage, DIMENSION), tick, 0, 0, 0, 0, 0, 0,
+                    Integer.MIN_VALUE, Integer.MAX_VALUE, -1, null, version);
+        }
+        void add(int handle, int version) {
+            if (sable) SubLevelClient.add(new SubLevelPackets.Added(EPOCH, handle, subPose(version, 1)), 1);
+            else TrainClient.add(new TrainPackets.Added(EPOCH, handle, trainPose(version, 1)), 1);
+        }
+        void update(int handle, int version, long tick) {
+            if (sable) assertTrue(SubLevelClient.pose(new SubLevelPackets.PoseItem(handle, subPose(version, tick)), tick));
+            else TrainClient.pose(new TrainPackets.PoseItem(handle, trainPose(version, tick)), tick);
+        }
+        void remove(int handle) { if (sable) SubLevelClient.remove(handle); else TrainClient.remove(handle); }
+        void tick() { if (sable) SubLevelClient.tick(true); else TrainClient.tick(true); }
+        Object object(int handle) throws Exception { return map(owner, sable ? "vehicles" : "trains").get(handle); }
+        Object select(int handle) throws Exception {
+            var object = object(handle);
+            var type = object.getClass();
+            if (!sable) return method(type, "selectShape").invoke(object);
+            var target = method(type, "target");
+            return method(type, "selectShape", target.getReturnType()).invoke(object, target.invoke(object));
+        }
+        long history(int handle) throws Exception {
+            return sable ? ((SableHandoff.Ownership) read(object(handle).getClass(), "owner", object(handle))).history()
+                    : TrainClient.parentHistory(handle);
+        }
+        Object resource(int version, boolean complete) throws Exception {
+            var resource = addResource(owner, sable ? "Key" : "ShapeKey", sable ? UUID.class : CarriageData.CarriageKey.class,
+                    sable ? id : carriage, version);
+            if (sable) {
+                set(resource.getClass(), "request", resource, 1L);
+                set(resource.getClass(), "shape", resource, new SubLevelData.Shape(id, version, 10 * version, 0, 0, List.of()));
+            } else {
+                set(resource.getClass(), "requested", resource, true);
+                set(resource.getClass(), "shape", resource, new TrainMeshes.ShapeView(new CarriageData.Shape(carriage, version, List.of(), 0)));
+            }
+            if (complete) complete(resource);
+            return resource;
+        }
+        void complete(Object resource) throws Exception {
+            var shape = read(resource.getClass(), "shape", resource);
+            Object meshes = sable ? new SubLevelMeshes((SubLevelData.Shape) shape, false) : new TrainMeshes((TrainMeshes.ShapeView) shape);
+            set(meshes.getClass(), "complete", meshes, true);
+            set(resource.getClass(), "meshes", resource, meshes);
+        }
+        List<ObjectMesh> meshes(Object resource) throws Exception {
+            var meshes = read(resource.getClass(), "meshes", resource);
+            return sable ? ((SubLevelMeshes) meshes).meshes() : ((TrainMeshes) meshes).meshes();
+        }
     }
 
     @Test void sableSuppressesOnlyMeshedLayersAndClearsDrawsAfterLookupFailure() throws Exception {
@@ -864,11 +1153,14 @@ class ClientIsolationTest {
     private static Object subResource(UUID id) throws Exception { return addResource(SubLevelClient.class, "Key", UUID.class, id); }
 
     private static Object addResource(Class<?> owner, String keyName, Class<?> idType, Object id) throws Exception {
+        return addResource(owner, keyName, idType, id, 1);
+    }
+    private static Object addResource(Class<?> owner, String keyName, Class<?> idType, Object id, int version) throws Exception {
         var keyType = Class.forName(owner.getName() + "$" + keyName);
         var resourceType = Class.forName(owner.getName() + "$Resource");
         var keyCtor = keyType.getDeclaredConstructor(idType, int.class);
         keyCtor.setAccessible(true);
-        var key = keyCtor.newInstance(id, 1);
+        var key = keyCtor.newInstance(id, version);
         var ctor = resourceType.getDeclaredConstructor(keyType);
         ctor.setAccessible(true);
         var resource = ctor.newInstance(key);

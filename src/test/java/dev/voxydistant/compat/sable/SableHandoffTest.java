@@ -1,5 +1,8 @@
 package dev.voxydistant.compat.sable;
 
+import net.minecraft.world.phys.AABB;
+import org.joml.FrustumIntersection;
+import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
 
 import java.util.Set;
@@ -13,21 +16,23 @@ class SableHandoffTest {
     private static final double FAR = 128;
     private static final class Tracked implements ClientSableView.Tracked {
         ClientSableView.Bounds bounds = new ClientSableView.Bounds(20_742_144, 64, -32, 20_742_160, 64, -32);
-        boolean secondCompiled, finalized = true, renderData = true, removed;
+        AABB rendered;
+        boolean firstCompiled = true, secondCompiled, finalized = true, renderData = true, removed;
         public boolean removed() { return removed; }
         public boolean finalized() { return finalized; }
         public boolean hasRenderData() { return renderData; }
         public ClientSableView.Bounds bounds() { return bounds; }
+        public AABB renderBounds() { return rendered; }
         public boolean compiled(int x, int y, int z) {
             assertEquals(4, y); assertEquals(-2, z);
             int first = 20_742_144 >> 4;
             assertTrue(x == first || x == first + 1);
-            return x == first || secondCompiled;
+            return x == first ? firstCompiled : secondCompiled;
         }
     }
 
     private static SableHandoff.Decision decide(ClientSableView view, double distance, boolean submitted) {
-        return SableHandoff.inspect(view, ID, distance * distance, FAR).decide(submitted);
+        return SableHandoff.inspect(view, ID, distance * distance, FAR).decide(submitted, true, null, 0, 0, 0);
     }
 
     @Test void chunkedABUseWholeLodOnlyWhenSubmittedUntilBothSectionsCompile() {
@@ -73,7 +78,7 @@ class SableHandoffTest {
         tracked.finalized = false;
         assertTrue(decide(id -> tracked, 4, true).suppressVanilla());
         tracked.finalized = true; tracked.renderData = false;
-        assertTrue(decide(id -> tracked, 4, true).suppressVanilla());
+        assertFalse(decide(id -> tracked, 4, true).suppressVanilla());
         tracked.renderData = true; tracked.removed = true;
         assertTrue(decide(id -> tracked, 4, true).lodRendered());
         tracked.removed = false;
@@ -81,6 +86,23 @@ class SableHandoffTest {
         assertTrue(decide(id -> tracked, 4, true).lodRendered());
         long before = ownership.history(); ownership.reset();
         assertEquals(before + 1024, ownership.history());
+    }
+
+    @Test void partialProxyPreservesCompiledNativeLayersButDrawsPastTheNativeProjection() {
+        var tracked = new Tracked();
+        var projection = new FrustumIntersection(new Matrix4f().perspective(1f, 1f, 1f, 128f), false);
+        var owner = SableHandoff.inspect(id -> tracked, ID, 128 * 128, FAR);
+        tracked.rendered = new AABB(-2, -2, -130, 2, 2, -126);
+        assertEquals(new SableHandoff.Decision(false, false), owner.decide(true, false, projection, 0, 0, 0));
+        assertEquals(new SableHandoff.Decision(true, true), owner.decide(true, true, projection, 0, 0, 0));
+        tracked.rendered = tracked.rendered.move(0, 0, -32);
+        assertEquals(new SableHandoff.Decision(true, false), owner.decide(true, false, projection, 0, 0, 0));
+        tracked.rendered = null;
+        tracked.firstCompiled = false;
+        assertEquals(new SableHandoff.Decision(true, false), owner.decide(true, false, projection, 0, 0, 0));
+        tracked.renderData = false;
+        assertEquals(new SableHandoff.Decision(true, false),
+                SableHandoff.inspect(id -> tracked, ID, 128 * 128, FAR).decide(true, false, projection, 0, 0, 0));
     }
 
     @Test void suppressionExpiresAfterOneTickAndClearsImmediately() {

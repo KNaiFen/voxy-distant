@@ -58,7 +58,7 @@ public final class SableSources {
         SubLevelData.Pose pose;
         ClientSableView.Bounds bounds;
         int version;
-        long dirtyRevision, versionRevision, lastDirtyTick, versionTick;
+        long dirtyRevision, versionRevision, lastDirtyTick, versionTick, lastCaptureTick;
         UnavailableReason unavailable;
         String captureLimit;
         Future<SableShapes.PersistResult> persisted;
@@ -242,19 +242,25 @@ public final class SableSources {
         var pose = bridge.pose(subLevel, key, tick, source.version, false, bounds);
         if (pose == null) return null;
         float radius = pose.boundingRadius();
+        var parts = source.parts;
+        boolean moved = false;
         if (Platform.isLoaded("create")) {
-            var parts = CreateSubLevelContraptions.sample(level, bridge.contraptions(plot), bridge.plotChunkBounds(plot, bounds), pose);
-            if (source.fingerprint != parts.fingerprint()) {
+            var sampled = CreateSubLevelContraptions.sample(level, bridge.contraptions(plot), bridge.plotChunkBounds(plot, bounds), pose);
+            if (source.fingerprint != sampled.fingerprint()) {
                 source.dirtyRevision++; source.lastDirtyTick = tick;
-                source.fingerprint = parts.fingerprint();
+                source.fingerprint = sampled.fingerprint();
             }
-            source.parts = parts.parts(); radius = parts.radius();
+            parts = sampled.parts(); radius = sampled.radius();
+            moved = CreateSubLevelContraptions.moved(source.parts, parts);
         }
         if (!bounds.equals(source.bounds)) { source.dirtyRevision++; source.lastDirtyTick = tick; }
-        if (newInstance || source.dirtyRevision != source.versionRevision
-                && (force || tick - source.lastDirtyTick >= 10 || tick - source.versionTick >= 20)) {
+        boolean capturing = capture != null && capture.key.object().equals(key) && capture.live == subLevel
+                && capture.revision == source.dirtyRevision && capture.key.version() == source.version;
+        if (newInstance || advanceVersion(source.dirtyRevision != source.versionRevision, moved, capturing, force,
+                tick - source.lastDirtyTick, tick - source.versionTick, tick - source.lastCaptureTick)) {
             source.version = Math.toIntExact(generations.computeIfAbsent(key, ignored -> new SableStore.Generation()).advance());
             source.versionRevision = source.dirtyRevision; source.versionTick = tick;
+            source.parts = parts;
             source.unavailable = null; source.captureLimit = null; source.persisted = null;
         }
         source.live = subLevel; source.bounds = bounds; source.level = level;
@@ -263,6 +269,13 @@ public final class SableSources {
                 pose.rx(), pose.ry(), pose.rz(), radius, source.version, false);
         if (newInstance) sources.put(key, source);
         return source;
+    }
+
+    static boolean advanceVersion(boolean structural, boolean moved, boolean capturing, boolean force,
+                                  long sinceDirty, long sinceVersion, long sinceCapture) {
+        if (structural) return force || sinceDirty >= 10 || sinceVersion >= 20;
+        // A moving part keeps its accepted transform throughout capture and gives the resulting version time to transfer.
+        return moved && (force || !capturing && sinceVersion >= 10 && sinceCapture >= 10);
     }
 
     private void checkVisualTags(Source source) {
@@ -471,6 +484,7 @@ public final class SableSources {
             else {
                 source.capturedBeHashes = capture.beHashes;
                 shapes.encode(key, capture.snapshot(), tick);
+                source.lastCaptureTick = tick;
             }
             capture = null;
             break;

@@ -1,6 +1,7 @@
 package dev.voxydistant.compat.create;
 
 import dev.voxydistant.DebugLog;
+import dev.voxydistant.client.objects.MeshNormals;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.simibubi.create.AllPartialModels;
 import com.simibubi.create.content.trains.track.BezierConnection;
@@ -46,6 +47,7 @@ public final class CreateTrackModels {
         private final float[][] models;
         private final int limit;
         private FloatArrayList vertices = new FloatArrayList();
+        private final Vector3f normal = new Vector3f();
         private final RandomSource random = RandomSource.create(42);
         private Iterator<BakedQuad> quads;
         private Iterator<RenderType> layers;
@@ -106,8 +108,8 @@ public final class CreateTrackModels {
                     for (int vertex : TRIANGLE) {
                         int offset = vertex * stride;
                         for (int i = 0; i < 3; i++) this.vertices.add(Float.intBitsToFloat(data[offset + i]));
-                        int normal = data[offset + 7];
-                        this.vertices.add((byte)normal / 127f); this.vertices.add((byte)(normal >> 8) / 127f); this.vertices.add((byte)(normal >> 16) / 127f);
+                        MeshNormals.unpack(data[offset + 7], quad.getDirection(), this.normal);
+                        this.vertices.add(this.normal.x); this.vertices.add(this.normal.y); this.vertices.add(this.normal.z);
                         this.vertices.add(Float.intBitsToFloat(data[offset + 4])); this.vertices.add(Float.intBitsToFloat(data[offset + 5]));
                     }
                 } else if (this.layers == null) {

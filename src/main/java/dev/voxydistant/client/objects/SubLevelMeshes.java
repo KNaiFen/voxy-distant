@@ -11,6 +11,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import me.cortex.voxy.client.core.AbstractRenderPipeline;
 import me.cortex.voxy.client.core.rendering.objects.ObjectMesh;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.ItemBlockRenderTypes;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.model.BakedQuad;
@@ -98,6 +99,8 @@ final class SubLevelMeshes implements AutoCloseable {
     private int index, partIndex, seedPart, seedIndex, bytes, cachedQuads;
     private Quaternionf seedRotation;
     private boolean complete;
+    private boolean missingStatic, emittedStatic;
+    private double radiusSquared;
     private String failure;
 
     private SubLevelData.Block block;
@@ -108,7 +111,7 @@ final class SubLevelMeshes implements AutoCloseable {
     private int face;
     private Iterator<BakedQuad> quads;
     private List<Quad> building;
-    private boolean cacheable;
+    private boolean cacheable, supportedLayer;
     private Iterator<Quad> drawing;
     private List<SubLevelBerCapture.Vertex> ber;
     private int berIndex, material, emission;
@@ -199,11 +202,12 @@ final class SubLevelMeshes implements AutoCloseable {
             var entity = factory.newBlockEntity(BlockPos.of(block.pos()), block.state());
             if (entity != null) { entity.setLevel(level); view.entities.put(block.pos(), entity); }
         } catch (RuntimeException | LinkageError e) {
+            if (block.state().getRenderShape() == RenderShape.MODEL) missStatic();
             if (WARNED_ENTITIES.add(factory.getClass())) LogUtils.getLogger().warn("Could not create offline block entity for {}", block.state(), e);
         }
     }
 
-    private static void restoreTag(VirtualShapeLevel level, BlockEntity entity, SubLevelData.BlockEntityTag tag) {
+    private void restoreTag(VirtualShapeLevel level, BlockEntity entity, SubLevelData.BlockEntityTag tag) {
         try {
             //? if >=1.21.1 {
             entity.handleUpdateTag(tag.tag().copy(), level.registryAccess());
@@ -211,6 +215,7 @@ final class SubLevelMeshes implements AutoCloseable {
             /*entity.handleUpdateTag(tag.tag().copy());
             *///?}
         } catch (RuntimeException | LinkageError e) {
+            if (entity.getBlockState().getRenderShape() == RenderShape.MODEL) missStatic();
             if (WARNED_ENTITIES.add(entity.getClass())) LogUtils.getLogger().warn("Could not restore offline block entity {}", entity.getType(), e);
         }
     }
@@ -222,15 +227,24 @@ final class SubLevelMeshes implements AutoCloseable {
         material = pipeline == null ? 0 : pipeline.blockMaterialId(state);
         var entity = view.entities.get(item.pos());
         checkBer = entity != null;
+        var fluid = state.getFluidState();
+        if (!fluid.isEmpty() && isStaticLayer(ItemBlockRenderTypes.getRenderLayer(fluid))) missStatic();
         if (state.getRenderShape() != RenderShape.MODEL) return;
         try {
             model = Minecraft.getInstance().getBlockRenderer().getBlockModel(state);
-            data = safeModelData(level, state, entity == null ? ModelDataAccess.EMPTY : safeBeModelData(entity));
+            ModelData initial = ModelDataAccess.EMPTY;
+            if (entity != null) {
+                try { initial = entity.getModelData(); }
+                catch (RuntimeException | LinkageError e) { missStatic(); warnModel(state, e); }
+            }
+            try { data = model.getModelData(level, pos, state, initial); }
+            catch (RuntimeException | LinkageError e) { missStatic(); warnModel(state, e); data = initial; }
             cacheable = entity == null && data == ModelDataAccess.EMPTY;
             var cached = cacheable ? geometry.get(state) : null;
             if (cached != null) drawing = cached.iterator();
             else {
                 building = new ArrayList<>();
+                supportedLayer = false;
                 random.setSeed(state.getSeed(pos));
                 layers = model.getRenderTypes(state, random, data).iterator();
             }
@@ -242,14 +256,6 @@ final class SubLevelMeshes implements AutoCloseable {
         catch (RuntimeException | LinkageError e) {
             warnModel(state, e);
             return state.getLightEmission();
-        }
-    }
-
-    private ModelData safeModelData(VirtualShapeLevel level, BlockState state, ModelData initial) {
-        try { return model.getModelData(level, pos, state, initial); }
-        catch (RuntimeException | LinkageError e) {
-            warnModel(state, e);
-            return initial;
         }
     }
 
@@ -291,7 +297,14 @@ final class SubLevelMeshes implements AutoCloseable {
 
     private void rejectModel(Throwable error) {
         warnModel(block.state(), error);
+        missStatic();
         building = null; drawing = null; model = null; data = null; layers = null; layer = null; quads = null;
+    }
+
+    private void missStatic() { if (view.rotation == null) missingStatic = true; }
+
+    static boolean isStaticLayer(RenderType layer) {
+        return layer == RenderType.solid() || layer == RenderType.cutout() || layer == RenderType.cutoutMipped();
     }
 
     private void collectQuad() {
@@ -303,8 +316,10 @@ final class SubLevelMeshes implements AutoCloseable {
             quads = model.getQuads(block.state(), FACES[face++], random, data, layer).iterator();
         } else if (layers.hasNext()) {
             layer = layers.next(); face = 0; quads = null;
-            if (layer != RenderType.solid() && layer != RenderType.cutout() && layer != RenderType.cutoutMipped()) layer = null;
+            if (isStaticLayer(layer)) supportedLayer = true;
+            else layer = null;
         } else {
+            if (supportedLayer && building.isEmpty()) missStatic();
             if (cacheable && cachedQuads + building.size() <= MAX_BYTES / (6 * STRIDE)) {
                 geometry.put(block.state(), building); cachedQuads += building.size();
             }
@@ -347,10 +362,12 @@ final class SubLevelMeshes implements AutoCloseable {
                 if (!put(vertex.x, vertex.y, vertex.z, normal.x, normal.y, normal.z,
                         Float.intBitsToFloat(packed[p + 4]), Float.intBitsToFloat(packed[p + 5]), r << 24 | g << 16 | b << 8 | color >>> 24, light)) {
                     staging.position(start);
+                    missStatic();
                     return;
                 }
             }
         } catch (RuntimeException | LinkageError e) { staging.position(start); throw e; }
+        if (view.rotation == null) emittedStatic = true;
     }
 
     private void captureBer(BlockEntity entity) {
@@ -394,6 +411,7 @@ final class SubLevelMeshes implements AutoCloseable {
             return false;
         }
         if (!MeshNormals.isUsable(nx, ny, nz)) { nx = 0f; ny = 1f; nz = 0f; }
+        radiusSquared = Math.max(radiusSquared, (double) x * x + (double) y * y + (double) z * z);
         staging.putFloat(x).putFloat(y).putFloat(z).putFloat(nx).putFloat(ny).putFloat(nz).putFloat(u).putFloat(v);
         staging.put((byte) (color >> 24)).put((byte) (color >> 16)).put((byte) (color >> 8)).put((byte) color);
         staging.put((byte) SubLevelLighting.unorm(light & 15)).put((byte) SubLevelLighting.unorm(light >> 4)).putShort((short) 0).putInt(material);
@@ -412,6 +430,8 @@ final class SubLevelMeshes implements AutoCloseable {
     List<ObjectMesh> meshes() { return meshes; }
     int bytes() { return bytes; }
     boolean complete() { return complete; }
+    boolean coversStaticLayers() { return emittedStatic && !missingStatic; }
+    double radius() { return Math.sqrt(radiusSquared); }
     String failure() { return failure; }
     static void reload() { WARNED_MODELS.clear(); WARNED_ENTITIES.clear(); FAILED_BERS.clear(); OVERSIZED_BERS.clear(); }
     private void clearCapture() {

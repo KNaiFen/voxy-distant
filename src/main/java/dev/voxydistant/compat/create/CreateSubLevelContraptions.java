@@ -35,7 +35,9 @@ public final class CreateSubLevelContraptions {
     private static final ClassValue<Tilt> TILTS = new ClassValue<>() {
         protected Tilt computeValue(Class<?> type) { return new Tilt(field(type, "tiltQuat", Quaternionfc.class), field(type, "direction", Direction.class)); }
     };
-    private record Part(Contraption contraption, Vec3 anchor, Quaterniond rotation, Vector3d translation) {}
+    private static final double MIN_POSE_DOT = Math.cos(Math.toRadians(1) / 2);
+    private static final double MIN_TRANSLATION_SQUARED = .25 * .25;
+    private record Part(Contraption contraption, Quaterniond rotation, Vector3d translation) {}
     public record Sample(List<?> parts, long fingerprint, float radius) {}
     private CreateSubLevelContraptions() {}
 
@@ -62,9 +64,6 @@ public final class CreateSubLevelContraptions {
             fingerprint = 31 * fingerprint + entity.getId();
             fingerprint = 31 * fingerprint + ((ContraptionShapeAccess) contraption).voxyDistant$shapeRevision();
             fingerprint = 31 * fingerprint + contraption.getBlocks().size();
-            fingerprint = 31 * fingerprint + (long) Math.floor(part.anchor.x * 2);
-            fingerprint = 31 * fingerprint + (long) Math.floor(part.anchor.y * 2);
-            fingerprint = 31 * fingerprint + (long) Math.floor(part.anchor.z * 2);
             AABB bounds = contraption.bounds;
             if (bounds == null) continue;
             var corner = new Vector3d();
@@ -75,6 +74,20 @@ public final class CreateSubLevelContraptions {
             }
         }
         return new Sample(List.copyOf(parts), fingerprint, (float) Math.min(4096, Math.sqrt(radiusSquared)));
+    }
+
+    public static boolean moved(List<?> accepted, List<?> sampled) {
+        if (accepted.size() != sampled.size()) return true;
+        for (int i = 0; i < accepted.size(); i++) {
+            var a = (Part) accepted.get(i);
+            var b = (Part) sampled.get(i);
+            if (moved(a.rotation, a.translation, b.rotation, b.translation)) return true;
+        }
+        return false;
+    }
+
+    static boolean moved(Quaterniond a, Vector3d at, Quaterniond b, Vector3d bt) {
+        return Math.abs(a.dot(b)) < MIN_POSE_DOT || at.distanceSquared(bt) >= MIN_TRANSLATION_SQUARED;
     }
 
     private static void add(Map<Integer, AbstractContraptionEntity> candidates, AbstractContraptionEntity entity) {
@@ -96,7 +109,7 @@ public final class CreateSubLevelContraptions {
                 pivot.set(direction.getStepX(), direction.getStepY(), direction.getStepZ()).mul(.75f);
             }
         } catch (IllegalAccessException e) { throw new IllegalStateException(e); }
-        return new Part(contraption, anchor, rotation, SubLevelData.contraptionTranslation(new Vector3d(anchor.x, anchor.y, anchor.z), rotation, tilt, pivot));
+        return new Part(contraption, rotation, SubLevelData.contraptionTranslation(new Vector3d(anchor.x, anchor.y, anchor.z), rotation, tilt, pivot));
     }
 
     public static final class Capture {

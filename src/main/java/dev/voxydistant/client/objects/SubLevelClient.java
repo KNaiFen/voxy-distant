@@ -19,6 +19,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.world.inventory.InventoryMenu;
+import org.joml.FrustumIntersection;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3d;
@@ -30,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -60,7 +62,17 @@ public final class SubLevelClient {
         final SableHandoff.Ownership owner = new SableHandoff.Ownership(SubLevelClient::history);
         final Matrix4f root = new Matrix4f();
         long arrival;
+        Key selected;
         Vehicle(SubLevelData.Pose pose, long arrival) { activeTick = pose.tick(); timeline.add(pose); this.arrival = arrival; }
+        Key target() {
+            var pose = timeline.latest();
+            return pose.shapeVersion() == 0 ? null : Key.of(pose);
+        }
+        Resource selectShape(Key target) {
+            var next = ShapeVersions.select(resources, target, selected, Resource::ready, Resource::hasGeometry);
+            if (!Objects.equals(selected, next)) { selected = next; owner.reset(); }
+            return resources.get(selected);
+        }
     }
     private static final class Resource {
         final Key key;
@@ -73,6 +85,8 @@ public final class SubLevelClient {
         SubLevelMeshes meshes;
         String failure;
         Resource(Key key) { this.key = key; }
+        boolean ready() { return meshes != null && meshes.complete() && failure == null; }
+        boolean hasGeometry() { return !meshes.meshes().isEmpty(); }
     }
 
     private static long history() { long key = nextHistory; nextHistory += 1024; return key; }
@@ -81,10 +95,12 @@ public final class SubLevelClient {
     static boolean pose(SubLevelPackets.PoseItem item, long localTick) {
         var vehicle = vehicles.get(item.handle());
         if (vehicle == null) return false;
-        var previous = vehicle.timeline.latest();
         var update = vehicle.timeline.add(item.pose());
         if (update == QuaternionPoseTimeline.Update.OLD) return false;
-        if (update == QuaternionPoseTimeline.Update.JUMP || previous.shapeVersion() != item.pose().shapeVersion()) vehicle.owner.reset();
+        if (update == QuaternionPoseTimeline.Update.JUMP) vehicle.owner.reset();
+        if (item.pose().shapeVersion() == 0 && vehicle.selected != null) {
+            vehicle.selected = null; vehicle.owner.reset();
+        }
         vehicle.arrival = localTick;
         return true;
     }
@@ -95,6 +111,7 @@ public final class SubLevelClient {
         var resource = resources.get(new Key(offer.id(), offer.version()));
         if (resource == null || resource.request != offer.requestId() || resource.offer != null) return;
         resource.expected = 2L * offer.rawBytes() + offer.encodedBytes() + Math.min(SubLevelShapeCodec.MAX_BLOCKS, offer.rawBytes() / 4) * 96L;
+        if (resource.expected <= RECEIVE_LIMIT && reserved + resource.expected > RECEIVE_LIMIT) reclaimReceive(resource.expected, targets());
         boolean accept = reserved + resource.expected <= RECEIVE_LIMIT;
         ObjectProtocol.sendToServer(new SubLevelPackets.ShapeCredit(epoch, offer.id(), offer.version(), offer.requestId(), accept));
         if (!accept) { resource.request = 0; if (resource.expected > RECEIVE_LIMIT) resource.failure = "receive-budget"; return; }
@@ -128,15 +145,16 @@ public final class SubLevelClient {
     }
 
     static void tick(boolean enabled) {
-        if (!enabled) { clearResources(); clearDraws(); return; }
-        var required = new LinkedHashSet<Key>();
-        for (var vehicle : vehicles.values()) {
-            var pose = vehicle.timeline.latest();
-            if (pose.shapeVersion() != 0) required.add(Key.of(pose));
+        if (!enabled) {
+            for (var vehicle : vehicles.values()) vehicle.selected = null;
+            clearResources(); clearDraws(); return;
         }
+        var targets = targets();
+        var required = new HashSet<>(targets);
+        for (var vehicle : vehicles.values()) if (vehicle.selected != null) required.add(vehicle.selected);
         for (var it = resources.values().iterator(); it.hasNext();) {
             var resource = it.next();
-            if (!required.contains(resource.key)) { release(resource); it.remove(); }
+            if (!required.contains(resource.key)) { release(resource, false); it.remove(); }
         }
         int pending = retired.size();
         for (var resource : resources.values()) {
@@ -153,14 +171,29 @@ public final class SubLevelClient {
             }
             if (resource.request != 0 && resource.shape == null && resource.failure == null) pending++;
         }
-        for (var key : required) {
+        for (var key : targets) {
             if (pending >= 2) break;
             var resource = resources.computeIfAbsent(key, Resource::new);
-            if (resource.request != 0 || resource.failure != null || reserved + (resource.expected == 0 ? 32L << 20 : resource.expected) > RECEIVE_LIMIT) continue;
+            if (resource.request != 0 || resource.failure != null) continue;
+            long bytes = resource.expected == 0 ? 32L << 20 : resource.expected;
+            if (reserved + bytes > RECEIVE_LIMIT) reclaimReceive(bytes, targets);
+            if (reserved + bytes > RECEIVE_LIMIT) continue;
             resource.request = nextRequest = Math.incrementExact(nextRequest);
             ObjectProtocol.sendToServer(new SubLevelPackets.ShapeRequest(epoch, key.id(), key.version(), resource.request));
             pending++;
         }
+    }
+    private static Set<Key> targets() {
+        var targets = new LinkedHashSet<Key>();
+        for (var vehicle : vehicles.values()) {
+            var target = vehicle.target();
+            if (target != null) targets.add(target);
+        }
+        return targets;
+    }
+    private static void reclaimReceive(long bytes, Set<Key> targets) {
+        ShapeVersions.reclaim(resources, targets, reserved + bytes - RECEIVE_LIMIT,
+                resource -> resource.ready() ? resource.receiveBytes : 0, resource -> release(resource, false));
     }
 
     private static SubLevelData.Shape decoded(Resource resource) {
@@ -193,21 +226,21 @@ public final class SubLevelClient {
         try { sable = client.apply(mc.level); }
         catch (RuntimeException | LinkageError e) { handoffFailed(e); return false; }
         if (sable == null) { clearDraws(); return false; }
-        boolean captured = false;
-        if (allowCapture) for (var resource : resources.values()) {
-            if (resource.shape == null || resource.failure != null) continue;
-            if (resource.meshes == null ? gpu + SubLevelMeshes.MAX_BYTES > GPU_LIMIT : resource.meshes.complete()) continue;
-            captureMesh(resource, mc.level, pipeline); captured = true;
-            break;
-        }
+        var candidate = allowCapture ? captureCandidate() : null;
+        if (candidate != null) captureMesh(candidate, mc.level, pipeline);
+        boolean captured = candidate != null;
 
         double depthFar = mc.gameRenderer.getDepthFar();
+        var frustum = new ObjectFrustum(view.frustum, pipeline.worldCurvature());
+        var nativeFrustum = new FrustumIntersection(view.vanillaProjection.mul(view.modelView, new Matrix4f()), false);
         int atlas = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
         var anchor = new Vector3d();
         var rotation = new Quaternionf();
         int initialSize = output.size();
         for (var vehicle : vehicles.values()) {
             var current = vehicle.timeline.latest();
+            var target = vehicle.target();
+            var resource = vehicle.selectShape(target);
             if (displayTick < vehicle.activeTick || localTick - vehicle.arrival > (current.dormant() ? 400 : 100)) continue;
             var pose = vehicle.timeline.sample(current.dormant() ? Math.min(displayTick, current.tick()) : displayTick);
             UUID id = current.key().id();
@@ -226,21 +259,50 @@ public final class SubLevelClient {
             }
             vehicle.owner.update(owner.vanilla());
             if (owner.vanilla()) { vanilla++; continue; }
-            var resource = resources.get(Key.of(current));
-            if (resource == null || resource.meshes == null || !resource.meshes.complete() || resource.meshes.meshes().isEmpty()) continue;
-            if (!view.frustum.testSphere((float) x, (float) y, (float) z, Math.max(pose.boundingRadius(), current.boundingRadius()))) continue;
+            if (resource == null) continue;
             var shape = resource.shape;
             SubLevelData.anchorWorld(pose.x(), pose.y(), pose.z(), pose.qx(), pose.qy(), pose.qz(), pose.qw(), pose.rx(), pose.ry(), pose.rz(),
                     shape.originX(), shape.originY(), shape.originZ(), anchor);
+            double radius = Math.max(pose.boundingRadius(), current.boundingRadius());
+            if (!resource.key.equals(target))
+                radius = Math.max(radius, Math.nextUp((float) (resource.meshes.radius() + anchor.distance(pose.x(), pose.y(), pose.z()))));
+            if (!frustum.sphere((float) x, (float) y, (float) z, (float) radius)) continue;
+            SableHandoff.Decision decision;
+            try {
+                decision = owner.decide(true, resource.meshes.coversStaticLayers(), nativeFrustum, view.cameraX, view.cameraY, view.cameraZ);
+            } catch (RuntimeException | LinkageError e) {
+                handoffFailed(e);
+                output.subList(initialSize, output.size()).clear();
+                return captured;
+            }
+            if (SableBridge.clientFailed()) {
+                clearDraws();
+                output.subList(initialSize, output.size()).clear();
+                return captured;
+            }
+            if (!decision.lodRendered()) continue;
             vehicle.root.identity().rotate(rotation.set(pose.qx(), pose.qy(), pose.qz(), pose.qw()).normalize());
-            int before = output.size(), part = 0;
+            int part = 0;
             for (var mesh : resource.meshes.meshes())
                 output.add(new DistantObjectRenderer.Instance(mesh, anchor.x, anchor.y, anchor.z, vehicle.root, WHITE, atlas, 0, 1, 10000, vehicle.owner.history() + part++));
-            var decision = owner.decide(output.size() > before);
-            if (decision.lodRendered()) visible++;
+            visible++;
             if (decision.suppressVanilla()) stage.add(id);
         }
         return captured;
+    }
+
+    private static Resource captureCandidate() {
+        Resource waiting = null;
+        for (var resource : resources.values()) {
+            if (resource.shape == null || resource.failure != null || resource.ready()) continue;
+            if (resource.meshes != null || gpu + SubLevelMeshes.MAX_BYTES <= GPU_LIMIT) return resource;
+            if (waiting == null) waiting = resource;
+        }
+        if (waiting == null) return null;
+        // This runs before any Sable vehicle queues an instance in this frame.
+        ShapeVersions.reclaim(resources, targets(), gpu + SubLevelMeshes.MAX_BYTES - GPU_LIMIT,
+                resource -> resource.ready() ? resource.gpuBytes : 0, resource -> release(resource, true));
+        return gpu + SubLevelMeshes.MAX_BYTES <= GPU_LIMIT ? waiting : null;
     }
 
     private static void captureMesh(Resource resource, ClientLevel level, AbstractRenderPipeline pipeline) {
@@ -270,7 +332,7 @@ public final class SubLevelClient {
     }
 
     static boolean isVanillaRenderDataSuppressed(Object renderData, RenderType layer, Function<Object, UUID> resolveId) {
-        return (layer == RenderType.solid() || layer == RenderType.cutout() || layer == RenderType.cutoutMipped())
+        return SubLevelMeshes.isStaticLayer(layer)
                 && isVanillaRenderDataSuppressed(renderData, resolveId);
     }
 
@@ -302,21 +364,25 @@ public final class SubLevelClient {
 
     static void reload() {
         clearDraws(); SubLevelMeshes.reload(); resetHistory();
+        for (var vehicle : vehicles.values()) vehicle.selected = null;
         for (var resource : resources.values()) if (resource.meshes != null) {
             resource.meshes.close(); resource.meshes = null; resource.failure = null; resource.gpuBytes = 0;
         }
         gpu = 0;
     }
-    private static void release(Resource resource) {
+    private static void release(Resource resource, boolean beforeDraw) {
         var connection = Minecraft.getInstance().getConnection();
         if (epoch != 0 && resource.request != 0 && resource.shape == null && connection != null && connection.getConnection().isConnected())
             ObjectProtocol.sendToServer(new SubLevelPackets.ShapeCredit(epoch, resource.key.id(), resource.key.version(), resource.request, false));
-        if (resource.meshes != null) resource.meshes.close();
-        gpu -= resource.gpuBytes;
+        if (resource.meshes != null) {
+            long bytes = resource.gpuBytes;
+            ObjectClient.releaseShapeMeshes(resource.meshes.meshes(), beforeDraw, () -> gpu -= bytes);
+            resource.meshes.close();
+        }
         if (resource.decode == null) reserved -= resource.receiveBytes;
         else retired.add(resource);
     }
-    private static void clearResources() { for (var resource : resources.values()) release(resource); resources.clear(); }
+    private static void clearResources() { for (var resource : resources.values()) release(resource, false); resources.clear(); }
     static void close() { clearDraws(); epoch = 0; clearResources(); vehicles.clear(); VirtualShapeLevel.clearCache(); }
     static Map<String, Object> diagnostics(long tick) {
         int dormant = 0, stale = 0;
