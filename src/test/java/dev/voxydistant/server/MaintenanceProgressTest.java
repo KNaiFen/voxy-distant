@@ -33,15 +33,22 @@ class MaintenanceProgressTest {
         assertEquals(3, unfiltered.columns());
         assertEquals(3 + 4 + 255, unfiltered.sectors());
 
-        var filtered = MaintenanceSupport.inspectRegionHeader(mca, -1, 2, scratch, (x, z) -> x == -27 && z == 71);
+        boolean[] present = new boolean[1024];
+        var filtered = MaintenanceSupport.inspectRegionSlots(mca, -1, 2, scratch, (x, z) -> x == -27 && z == 71, present);
         assertEquals(2, filtered.columns());
         assertEquals(3 + 255, filtered.sectors());
+        assertTrue(present[0]);                 // local (0, 0)
+        assertFalse(present[(7 << 5) | 5]);     // local (5, 7) excluded
+        assertFalse(present[1]);                // invalid offset
+        assertFalse(present[2]);                // invalid sectorCount
+        assertTrue(present[(31 << 5) | 31]);    // local (31, 31)
 
         Path truncated = dir.resolve("r.0.0.mca");
         Files.write(truncated, new byte[1024]);
-        var empty = MaintenanceSupport.inspectRegionHeader(truncated, 0, 0, scratch, null);
+        var empty = MaintenanceSupport.inspectRegionSlots(truncated, 0, 0, scratch, null, present);
         assertEquals(0, empty.columns());
         assertEquals(0, empty.sectors());
+        assertFalse(present[0]);
     }
 
     @Test

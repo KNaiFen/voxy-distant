@@ -156,7 +156,7 @@ class ServerStatsFormatterTest {
         var inventoryingImport = new ServerStatsFormatter.MaintenanceSnapshot(
                 "import", "导入", true, false, true,
                 true, false, 12, 86,
-                0, 0, 0, 0, 0, 0, 8420,
+                0, 0, 0, 0, 0, 0, 8420, 0,
                 0, 0, 0, 512L * 1048576L,
                 2.1, 0.0, -1.0, 0);
         String invText = ServerStatsFormatter.format(baseSnapshot("独占导入 · 导入", inventoryingImport)).getString();
@@ -169,7 +169,7 @@ class ServerStatsFormatterTest {
         var runningImport = new ServerStatsFormatter.MaintenanceSnapshot(
                 "import", "导入", true, false, true,
                 false, true, 21, 86,
-                25000, 15000, 12300, 45, 2, 12345, 54320,
+                25000, 15000, 12300, 45, 2, 12345, 54320, 0,
                 8, 8, 64L * 1048576L, 512L * 1048576L,
                 66.0, 185.4, 226.0, 3);
         String runningText = ServerStatsFormatter.format(baseSnapshot("独占导入 · 导入", runningImport)).getString();
@@ -181,10 +181,34 @@ class ServerStatsFormatterTest {
         assertTrue(runningText.contains("  线程 8 · 内存 64.0 / 512.0 MiB (13%) · 异常 3"));
         assertLineWidthsFitDefaultChat(runningText);
 
+        var missingInventory = new ServerStatsFormatter.MaintenanceSnapshot(
+                "import missing", "导入", true, false, true,
+                true, false, 12, 86,
+                0, 0, 0, 0, 0, 0, 3120, 51200,
+                0, 0, 0, 512L * 1048576L,
+                2.1, 0.0, -1.0, 0);
+        String missingInvText = ServerStatsFormatter.format(baseSnapshot("独占补缺 · 导入", missingInventory)).getString();
+        assertTrue(missingInvText.contains("> 维护任务 import missing (清点中) 12/86 文件"));
+        assertTrue(missingInvText.contains("  待补 3,120 · 已有 51,200 · 耗时 2.1s"));
+        assertLineWidthsFitDefaultChat(missingInvText);
+
+        var runningMissing = new ServerStatsFormatter.MaintenanceSnapshot(
+                "import missing", "导入", true, false, true,
+                false, true, 54, 86,
+                55296, 2000, 1230, 51204, 0, 1234, 3120, 51200,
+                8, 8, 64L * 1048576L, 512L * 1048576L,
+                6.7, 185.4, 10.2, 0);
+        Component missingComp = ServerStatsFormatter.format(baseSnapshot("独占补缺 · 导入", runningMissing));
+        String missingText = missingComp.getString();
+        assertTrue(missingText.contains("> 维护任务 import missing (导入 · 进行中) 1,234/3,120"));
+        assertTrue(missingText.contains("  [██████░░░░░░░░░░] 39.6% · 剩余 10s"));
+        assertEquals(TextColor.fromLegacyFormat(ChatFormatting.AQUA), findStyleColor(missingComp, "独占补缺 · 导入"));
+        assertLineWidthsFitDefaultChat(missingText);
+
         var syncingImport = new ServerStatsFormatter.MaintenanceSnapshot(
                 "import", "收尾", true, false, false,
                 false, true, 86, 86,
-                88064, 54320, 54200, 33864, 0, 54320, 54320,
+                88064, 54320, 54200, 33864, 0, 54320, 54320, 0,
                 0, 8, 0, 512L * 1048576L,
                 293.0, 185.4, 0.0, 0);
         String syncText = ServerStatsFormatter.format(baseSnapshot("独占导入 · 收尾", syncingImport)).getString();
@@ -194,7 +218,7 @@ class ServerStatsFormatterTest {
         var finishedImport = new ServerStatsFormatter.MaintenanceSnapshot(
                 "import", "已结束", false, false, false,
                 false, true, 86, 86,
-                88064, 54320, 54200, 33864, 0, 54320, 54320,
+                88064, 54320, 54200, 33864, 0, 54320, 54320, 0,
                 0, 8, 0, 512L * 1048576L,
                 295.0, 183.7, -1.0, 0);
         String finishedText = ServerStatsFormatter.format(baseSnapshot("无远景订阅", finishedImport)).getString();
@@ -205,17 +229,27 @@ class ServerStatsFormatterTest {
         assertLineWidthsFitDefaultChat(finishedText);
 
         assertEquals("Voxy Distant 导入清点中：区域 12/86 · 已发现 8,420 列",
-                ServerStatsFormatter.formatImportInventoryProgressLog(12, 86, 8420));
+                ServerStatsFormatter.formatImportInventoryProgressLog(false, 12, 86, 8420, 0));
+        assertEquals("Voxy Distant 补缺导入清点中：区域 12/86 · 待补缺 3,120 列 · 已有有效 51,200 列",
+                ServerStatsFormatter.formatImportInventoryProgressLog(true, 12, 86, 3120, 51200));
         assertEquals("Voxy Distant 导入清点完成：共 86 个区域文件，预计 54,320 列待处理（8 线程）",
-                ServerStatsFormatter.formatImportInventoryLog(86, 54320, 8));
+                ServerStatsFormatter.formatImportInventoryLog(false, 86, 54320, 0, 8));
         assertEquals("Voxy Distant 导入清点完成：共 0 个区域文件，未发现可导入区块",
-                ServerStatsFormatter.formatImportInventoryLog(0, 0, 8));
+                ServerStatsFormatter.formatImportInventoryLog(false, 0, 0, 0, 8));
+        assertEquals("Voxy Distant 补缺导入清点完成：共 86 个区域文件，已有有效 LOD 51,200 列，待补缺 3,120 列（8 线程）",
+                ServerStatsFormatter.formatImportInventoryLog(true, 86, 3120, 51200, 8));
+        assertEquals("Voxy Distant 补缺导入清点完成：共 86 个区域文件，已有有效 LOD 54,320 列，无需补缺",
+                ServerStatsFormatter.formatImportInventoryLog(true, 86, 0, 54320, 8));
         assertEquals("Voxy Distant 导入进度：12,345/54,320 列 (22.7%) · 区域 21/86 · 速率 185.4 列/秒 · 剩余约 3m 46s · 已耗时 1m 06s · 完成 12,300 跳过 45 失败 0",
-                ServerStatsFormatter.formatImportProgressLog(12345, 54320, 21, 86, 185.4, 226.0, 66.0, 12300, 45, 0));
-        assertTrue(ServerStatsFormatter.formatImportProgressLog(10, 54320, 1, 86, 5.0, -1.0, 1.5, 10, 0, 0)
+                ServerStatsFormatter.formatImportProgressLog(false, 12345, 54320, 21, 86, 185.4, 226.0, 66.0, 12300, 45, 0));
+        assertTrue(ServerStatsFormatter.formatImportProgressLog(true, 10, 3120, 1, 86, 5.0, -1.0, 1.5, 10, 0, 0)
+                .startsWith("Voxy Distant 补缺导入进度："));
+        assertTrue(ServerStatsFormatter.formatImportProgressLog(true, 10, 3120, 1, 86, 5.0, -1.0, 1.5, 10, 0, 0)
                 .contains("剩余 估算中"));
         assertEquals("Voxy Distant 导入数据已处理完毕（完成 54,200，跳过 33,864，失败 0，耗时 4m 53s），正在同步落盘...",
-                ServerStatsFormatter.formatImportSyncLog(54200, 33864, 0, 293.0));
+                ServerStatsFormatter.formatImportSyncLog(false, 54200, 33864, 0, 293.0));
+        assertEquals("Voxy Distant 补缺导入数据已处理完毕（完成 3,100，跳过 51,220，失败 0，耗时 17.2s），正在同步落盘...",
+                ServerStatsFormatter.formatImportSyncLog(true, 3100, 51220, 0, 17.2));
     }
 
     @Test
@@ -223,7 +257,7 @@ class ServerStatsFormatterTest {
         var pregen = new ServerStatsFormatter.MaintenanceSnapshot(
                 "pregen", "准备", true, true, true,
                 false, true, 0, 0,
-                100, 100, 50, 0, 0, 50, 200,
+                100, 100, 50, 0, 0, 50, 200, 0,
                 4, 0, 0, 0, 10.0, 5.0, 30.0, 0);
         var disabledThrottle = new LoadGovernor.Settings(false, 40, 45, 35, 19, 19.5, 20, 20, 3, 5);
         var snapshot = new ServerStatsFormatter.Snapshot(

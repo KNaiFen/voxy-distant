@@ -140,11 +140,13 @@ public final class RemoteServer {
         }
     }
     private static final class MaintenanceTask {
-        final MaintenanceType type; final ArrayBlockingQueue<MaintenanceEntry> queue = new ArrayBlockingQueue<>(4096);
+        final MaintenanceType type;
+        final boolean missingOnly;
+        final ArrayBlockingQueue<MaintenanceEntry> queue = new ArrayBlockingQueue<>(4096);
         final ArrayDeque<MaintenanceEntry> pending = new ArrayDeque<>();
-        volatile boolean scanning, cancelled, inventorying, inventoryReady;
+        volatile boolean scanning, cancelled, inventorying, inventoryReady, scannerReadingDb;
         volatile long scanned, queued, completed, skipped, failed, total, scanFailures, unreadable;
-        volatile long expectedColumns, candidateDone;
+        volatile long expectedColumns, candidateDone, alreadyCovered;
         volatile int regionTotal, inventoriedRegions, regionsScanned;
         int radius, centerX, centerZ;
         volatile int active;
@@ -162,12 +164,20 @@ public final class RemoteServer {
         ResourceKey<Level> dimension;
         Iterator<MaintenanceSupport.Coordinate> coordinates;
         CommandSourceStack source;
-        MaintenanceTask(MaintenanceType type) { this.type = type; }
+        MaintenanceTask(MaintenanceType type) { this(type, false); }
+        MaintenanceTask(MaintenanceType type, boolean missingOnly) { this.type = type; this.missingOnly = missingOnly; }
+        String commandLabel() { return type == MaintenanceType.PREGEN ? "pregen" : (missingOnly ? "import missing" : "import"); }
         boolean done() { return cancelled || (!scanning && queue.isEmpty() && pending.isEmpty() && active == 0); }
         synchronized void scannedSlot() { scanned++; total++; }
         synchronized void queuedCandidate() { queued++; }
         synchronized void skipped() { skipped++; }
         synchronized void skippedCandidate() { skipped++; candidateDone++; }
+        synchronized void skipCoveredRegion(int slots) {
+            scanned += slots;
+            total += slots;
+            skipped += slots;
+            regionsScanned++;
+        }
         synchronized void unreadable(MaintenanceEntry entry, Exception error) {
             skipped++; unreadable++; candidateDone++;
             if (unreadable <= 3) LOG.warn("Skipping unreadable import chunk {} from {}",entry.position,entry.regionFile,error);
@@ -176,7 +186,11 @@ public final class RemoteServer {
         synchronized void failed() { failed++; }
         synchronized void scanFailed() { failed++; scanFailures++; }
         synchronized void completed() { completed++; candidateDone++; }
-        synchronized void inventoriedRegion(int columns) { inventoriedRegions++; expectedColumns += columns; }
+        synchronized void inventoriedRegion(int missingColumns, int coveredColumns) {
+            inventoriedRegions++;
+            expectedColumns += missingColumns;
+            alreadyCovered += coveredColumns;
+        }
         synchronized void finishInventory(long nowNanos) {
             inventorying = false;
             inventoryReady = true;
@@ -677,7 +691,7 @@ public final class RemoteServer {
         processMaintenance(limits);
         scanBackground();
         scheduleBackground(limits);
-        if(exclusiveImport())reason="独占导入 · "+maintenance.phase;
+        if(exclusiveImport())reason=(maintenance.missingOnly?"独占补缺 · ":"独占导入 · ")+maintenance.phase;
         else if(importStorageFailed)reason="导入存储失败，远景服务暂停";
         if(configChange!=null){
             reason="正在应用服务端配置";
@@ -1619,7 +1633,7 @@ public final class RemoteServer {
             if(task.unreadable!=0)LOG.warn("IMPORT skipped {} unreadable chunks",task.unreadable);
         }
         if (task.source != null && !stopping) {
-            String result=task.type.name().toLowerCase(Locale.ROOT)+" 维护任务已结束：完成 "+task.completed+"，跳过 "+task.skipped+"，失败 "+task.failed;
+            String result=task.commandLabel()+" 维护任务已结束：完成 "+task.completed+"，跳过 "+task.skipped+"，失败 "+task.failed;
             if (task.failed != 0) task.source.sendFailure(Component.literal(result+" "+task.error));
             else task.source.sendSuccess(() -> Component.literal(result), false);
         }
@@ -1770,7 +1784,7 @@ public final class RemoteServer {
                     ?progress.etaSeconds(total,true,s.maintenancePaused)
                     :-1.0;
             maintenanceSnapshot=new ServerStatsFormatter.MaintenanceSnapshot(
-                    isImport?"import":"pregen",
+                    task.commandLabel(),
                     task.phase,
                     running,
                     s.maintenancePaused,
@@ -1786,6 +1800,7 @@ public final class RemoteServer {
                     task.failed,
                     processed,
                     total,
+                    task.alreadyCovered,
                     task.active,
                     task.importThreads,
                     task.importMemory,
@@ -1887,7 +1902,7 @@ public final class RemoteServer {
         if(maintenance==null&&!importStorageFailed&&next.get(DistantConfig.SERVER_CACHE_MIB).equals(before.get(DistantConfig.SERVER_CACHE_MIB)))finishConfigChange(null);
     }
     private void advanceConfigChange() {
-        if(exclusiveImport() && maintenance.importWorkers!=null && !maintenance.importWorkers.isTerminated())return;
+        if(exclusiveImport() && (maintenance.scannerReadingDb || maintenance.importWorkers!=null && !maintenance.importWorkers.isTerminated()))return;
         if(trackQuery!=null||!work.isEmpty()||dirtyWrites.get()!=0||workers.getActiveCount()!=0||!workers.getQueue().isEmpty()||batchMemory!=0||!completions.isEmpty())return;
         var change=configChange;
         if(!change.allowed.getAsBoolean()){finishConfigChange("权限已撤销或连接已断开");return;}
@@ -1948,18 +1963,21 @@ public final class RemoteServer {
         var task = new MaintenanceTask(MaintenanceType.PREGEN); task.radius = radius; task.centerX = Math.floorDiv(blockX, 16); task.centerZ = Math.floorDiv(blockZ, 16); task.dimension = level.dimension(); task.coordinates = MaintenanceSupport.circularCoordinates(radius).iterator(); task.total = MaintenanceSupport.circularCoordinateCount(radius); task.scanning=true; task.source = source;
         maintenance = task; source.sendSuccess(() -> Component.literal("已开始预生成：中心区块 " + task.centerX + "," + task.centerZ + "，半径 " + radius), false);
     }
-    private void startImport(CommandSourceStack source) {
+    private void startImport(CommandSourceStack source, boolean missingOnly) {
         if (maintenance != null) { source.sendFailure(Component.literal("已有维护任务正在运行")); return; }
         if(configChange!=null||database==null){source.sendFailure(Component.literal("正在初始化或应用配置，请稍后导入"));return;}
         if(importStorageFailed){source.sendFailure(Component.literal("LOD 数据库不可用，请先重开缓存"));return;}
-        var task = new MaintenanceTask(MaintenanceType.IMPORT); task.source = source; maintenance = task;
+        var task = new MaintenanceTask(MaintenanceType.IMPORT, missingOnly); task.source = source; maintenance = task;
         dev.voxydistant.server.objects.StraightTrackSources.reset();
         for(Session s:players.values()){
             Protocol.send(s.player,new Protocol.Maintenance(true));
             s.pending.clear();s.latestRequestIds.clear();
         }
         for(Work w:work.values()){for(Demand d:w.demands)detach(w,d);w.demands.clear();}
-        source.sendSuccess(() -> Component.literal("已进入独占导入：远景服务暂停，正在排空后台工作"), false);
+        String message = missingOnly
+                ? "已进入独占补缺导入：远景服务暂停，仅导入缺失或已过期的 LOD，正在排空后台工作"
+                : "已进入独占导入：远景服务暂停，正在排空后台工作";
+        source.sendSuccess(() -> Component.literal(message), false);
     }
     private void processImport(MaintenanceTask task) {
         long now=System.nanoTime();
@@ -1969,6 +1987,9 @@ public final class RemoteServer {
         if(task.cancelled&&task.phase.equals("准备")){completeMaintenance(task);return;}
         if(task.phase.equals("准备")){
             if(trackQuery!=null||!work.isEmpty()||workers.getActiveCount()!=0||!workers.getQueue().isEmpty()||batchMemory!=0||!completions.isEmpty())return;
+            if(!importStorageFailed&&!dirty.isEmpty()){flushDirty();return;}
+            if(dirtyInFlight!=null)return;
+            refreshPending.clear();missingPending.clear();refreshCursor=null;missingCursor=null;
             for(Session s:players.values()){
                 clearDirectories(s);
                 s.pending.clear();s.latestRequestIds.clear();s.ready.clear();s.send.clear();s.sendOrder=null;s.inflight.clear();
@@ -1995,7 +2016,7 @@ public final class RemoteServer {
             task.phase="收尾";
             if(!task.cancelled&&!task.syncLogged){
                 task.syncLogged=true;
-                LOG.info(ServerStatsFormatter.formatImportSyncLog(task.completed,task.skipped,task.failed,(now-task.started)/1e9));
+                LOG.info(ServerStatsFormatter.formatImportSyncLog(task.missingOnly,task.completed,task.skipped,task.failed,(now-task.started)/1e9));
             }
             if(database==null){completeMaintenance(task);return;}
             workers.execute(()->{
@@ -2018,21 +2039,21 @@ public final class RemoteServer {
             if(task.expectedColumns==0||task.importThreads>0){
                 task.inventoryLogged=true;
                 task.lastProgressLogAt=now;
-                LOG.info(ServerStatsFormatter.formatImportInventoryLog(task.regionTotal,task.expectedColumns,task.importThreads));
+                LOG.info(ServerStatsFormatter.formatImportInventoryLog(task.missingOnly,task.regionTotal,task.expectedColumns,task.alreadyCovered,task.importThreads));
             }
             return;
         }
         if(now-task.lastProgressLogAt<IMPORT_LOG_INTERVAL_NANOS)return;
         task.lastProgressLogAt=now;
         if(task.inventorying){
-            LOG.info(ServerStatsFormatter.formatImportInventoryProgressLog(task.inventoriedRegions,task.regionTotal,task.expectedColumns));
+            LOG.info(ServerStatsFormatter.formatImportInventoryProgressLog(task.missingOnly,task.inventoriedRegions,task.regionTotal,task.expectedColumns,task.alreadyCovered));
         }else if(task.inventoryReady){
             long total=Math.max(task.expectedColumns,task.candidateDone);
             double elapsed=(now-task.started)/1e9;
             double rate=task.progress.recentRate();
             double eta=task.progress.etaSeconds(total,true,false);
             LOG.info(ServerStatsFormatter.formatImportProgressLog(
-                    task.candidateDone,total,task.regionsScanned,task.regionTotal,
+                    task.missingOnly,task.candidateDone,total,task.regionsScanned,task.regionTotal,
                     rate,eta,elapsed,task.completed,task.skipped,task.failed));
         }
     }
@@ -2107,6 +2128,23 @@ public final class RemoteServer {
         maintenanceScanner = scanner;
         scanner.start();
     }
+    private boolean[] readRegionCoverage(MaintenanceTask task, String dimension, int rx, int rz, boolean[] present) throws InterruptedException {
+        while (!task.cancelled) {
+            while (maintenancePaused && !task.cancelled) Thread.sleep(25);
+            if (task.cancelled) return null;
+            task.scannerReadingDb = true;
+            try {
+                // Sequential consistency with volatile maintenancePaused prevents racing with reopenDatabase().
+                if (maintenancePaused || reopening) continue;
+                var db = database;
+                if (db == null) return null;
+                return db.regionCurrentColumns(dimension, rx, rz, present);
+            } finally {
+                task.scannerReadingDb = false;
+            }
+        }
+        return null;
+    }
     private void scanImport(MaintenanceTask task, Map<ResourceKey<Level>,Path> regions, Map<ResourceKey<Level>,SableBridge.ChunkPredicate> plotFilters) {
         try {
             var allRegions = new ArrayList<ImportRegion>();
@@ -2132,32 +2170,67 @@ public final class RemoteServer {
             task.regionTotal = allRegions.size();
             task.inventorying = true;
             byte[] headerBuffer = new byte[4096];
+            boolean[] present = task.missingOnly ? new boolean[1024] : null;
             int[] estimated = new int[allRegions.size()];
+            boolean[] headerFailed = new boolean[allRegions.size()];
             for (int i = 0; i < allRegions.size(); i++) {
                 while (maintenancePaused && !task.cancelled) Thread.sleep(25);
                 if (task.cancelled) return;
                 var region = allRegions.get(i);
-                int cols = 0;
+                int missingCols = 0;
+                int coveredCols = 0;
                 try {
-                    cols = MaintenanceSupport.inspectRegionHeader(region.file(), region.x(), region.z(), headerBuffer, region.plotFilter()::test).columns();
+                    int presentCols = MaintenanceSupport.inspectRegionSlots(
+                            region.file(), region.x(), region.z(), headerBuffer, region.plotFilter()::test, present).columns();
+                    if (!task.missingOnly || presentCols == 0) {
+                        missingCols = presentCols;
+                    } else {
+                        boolean[] covered = readRegionCoverage(task, region.dimension().location().toString(), region.x(), region.z(), present);
+                        if (covered == null) return;
+                        for (int slot = 0; slot < 1024; slot++) {
+                            if (!present[slot]) continue;
+                            if (covered[slot]) coveredCols++;
+                            else missingCols++;
+                        }
+                    }
                 } catch (IOException ignored) {
                     // Leave unreadable files to be counted once as scan failures in the scan pass below.
+                    headerFailed[i] = true;
                 }
-                estimated[i] = cols;
-                task.inventoriedRegion(cols);
+                estimated[i] = missingCols;
+                task.inventoriedRegion(missingCols, coveredCols);
             }
             task.finishInventory(System.nanoTime());
             for (int i = 0; i < allRegions.size(); i++) {
                 if (task.cancelled) return;
                 var region = allRegions.get(i);
+                if (task.missingOnly && !headerFailed[i] && estimated[i] == 0) {
+                    task.skipCoveredRegion(1024);
+                    continue;
+                }
+                boolean[] covered = null;
+                if (task.missingOnly) {
+                    try {
+                        MaintenanceSupport.inspectRegionSlots(
+                                region.file(), region.x(), region.z(), headerBuffer, region.plotFilter()::test, present);
+                    } catch (IOException ignored) {
+                        Arrays.fill(present, true);
+                    }
+                    covered = readRegionCoverage(task, region.dimension().location().toString(), region.x(), region.z(), present);
+                    if (covered == null) return;
+                }
                 int actualQueued = 0;
                 try (var regionFile = openRegion(region.dimension(), region.file(), region.folder())) {
                     for (int localZ = 0; localZ < 32; localZ++) for (int localX = 0; localX < 32; localX++) {
                         while (maintenancePaused && !task.cancelled) Thread.sleep(25);
                         if (task.cancelled) return;
                         task.scannedSlot();
+                        int slot = (localZ << 5) | localX;
                         var pos = new ChunkPos(region.x() * 32 + localX, region.z() * 32 + localZ);
-                        if (region.plotFilter().test(pos.x, pos.z) || !regionFile.doesChunkExist(pos)) { task.skipped(); continue; }
+                        if ((covered != null && covered[slot]) || region.plotFilter().test(pos.x, pos.z) || !regionFile.doesChunkExist(pos)) {
+                            task.skipped();
+                            continue;
+                        }
                         var entry = new MaintenanceEntry(new Key(region.dimension(), pos.x, pos.z), region.file(), pos);
                         while (!task.cancelled) {
                             if (!maintenancePaused && task.queue.offer(entry)) {
@@ -2177,6 +2250,7 @@ public final class RemoteServer {
         } catch (InterruptedException ex) { Thread.currentThread().interrupt();if(!task.cancelled){task.scanFailed();LOG.error("LOD import scan interrupted",ex);} }
         catch (RuntimeException ex) {task.scanFailed();LOG.error("LOD import scan failed",ex);}
         finally {
+            task.scannerReadingDb = false;
             task.inventorying = false;
             task.scanning = false;
             if (Thread.currentThread() == maintenanceScanner) maintenanceScanner = null;
@@ -2184,7 +2258,9 @@ public final class RemoteServer {
     }
     public static void commands(com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack> dispatcher){dispatcher.register(Commands.literal("voxydistant").requires(s -> s.hasPermission(2))
             .then(Commands.literal("stats").executes(c -> {c.getSource().sendSuccess(RemoteServer::statsComponent,false);return 1;}))
-            .then(Commands.literal("import").executes(c -> { if(instance==null){c.getSource().sendFailure(Component.literal("服务端未启动"));return 0;} instance.startImport(c.getSource());return 1;}))
+            .then(Commands.literal("import")
+                    .executes(c -> { if(instance==null){c.getSource().sendFailure(Component.literal("服务端未启动"));return 0;} instance.startImport(c.getSource(),false);return 1;})
+                    .then(Commands.literal("missing").executes(c -> { if(instance==null){c.getSource().sendFailure(Component.literal("服务端未启动"));return 0;} instance.startImport(c.getSource(),true);return 1;})))
             .then(Commands.literal("pregen").then(Commands.argument("radius", IntegerArgumentType.integer(1,2048)).then(Commands.argument("x", IntegerArgumentType.integer()).then(Commands.argument("z", IntegerArgumentType.integer()).executes(c -> { if(instance==null){c.getSource().sendFailure(Component.literal("服务端未启动"));return 0;} instance.startPregen(c.getSource(), IntegerArgumentType.getInteger(c,"radius"), IntegerArgumentType.getInteger(c,"x"), IntegerArgumentType.getInteger(c,"z"));return 1;})))))
             .then(Commands.literal("reload").executes(c -> {
                 try{instance.applyConfiguration(DistantConfig.readServerFile(),()->true,error->{

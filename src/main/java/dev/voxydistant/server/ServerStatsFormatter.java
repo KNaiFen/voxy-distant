@@ -72,6 +72,7 @@ final class ServerStatsFormatter {
             long failed,
             long processed,
             long total,
+            long alreadyCovered,
             int active,
             int importThreads,
             long importMemoryBytes,
@@ -329,13 +330,35 @@ final class ServerStatsFormatter {
         return out;
     }
 
-    static String formatImportInventoryProgressLog(int regionsDone, int regionsTotal, long discoveredColumns) {
+    static String formatImportInventoryProgressLog(boolean missingOnly, int regionsDone, int regionsTotal,
+                                                   long discoveredColumns, long alreadyCovered) {
+        if (missingOnly) {
+            return String.format(Locale.ROOT,
+                    "Voxy Distant 补缺导入清点中：区域 %s/%s · 待补缺 %s 列 · 已有有效 %s 列",
+                    count(regionsDone), count(regionsTotal), count(discoveredColumns), count(alreadyCovered));
+        }
         return String.format(Locale.ROOT,
                 "Voxy Distant 导入清点中：区域 %s/%s · 已发现 %s 列",
                 count(regionsDone), count(regionsTotal), count(discoveredColumns));
     }
 
-    static String formatImportInventoryLog(int regionsTotal, long expectedColumns, int threads) {
+    static String formatImportInventoryLog(boolean missingOnly, int regionsTotal, long expectedColumns,
+                                           long alreadyCovered, int threads) {
+        if (missingOnly) {
+            if (expectedColumns <= 0) {
+                return String.format(Locale.ROOT,
+                        "Voxy Distant 补缺导入清点完成：共 %s 个区域文件，已有有效 LOD %s 列，无需补缺",
+                        count(regionsTotal), count(alreadyCovered));
+            }
+            if (threads > 0) {
+                return String.format(Locale.ROOT,
+                        "Voxy Distant 补缺导入清点完成：共 %s 个区域文件，已有有效 LOD %s 列，待补缺 %s 列（%d 线程）",
+                        count(regionsTotal), count(alreadyCovered), count(expectedColumns), threads);
+            }
+            return String.format(Locale.ROOT,
+                    "Voxy Distant 补缺导入清点完成：共 %s 个区域文件，已有有效 LOD %s 列，待补缺 %s 列",
+                    count(regionsTotal), count(alreadyCovered), count(expectedColumns));
+        }
         if (expectedColumns <= 0) {
             return String.format(Locale.ROOT,
                     "Voxy Distant 导入清点完成：共 %s 个区域文件，未发现可导入区块",
@@ -351,7 +374,7 @@ final class ServerStatsFormatter {
                 count(regionsTotal), count(expectedColumns));
     }
 
-    static String formatImportProgressLog(long done, long total, int regionsDone, int regionsTotal,
+    static String formatImportProgressLog(boolean missingOnly, long done, long total, int regionsDone, int regionsTotal,
                                           double rateColumnsPerSecond, double etaSeconds, double elapsedSeconds,
                                           long completed, long skipped, long failed) {
         double percent = total <= 0 ? 0.0 : clamp(100.0 * done / total, 0.0, 100.0);
@@ -360,7 +383,8 @@ final class ServerStatsFormatter {
                 : "剩余 估算中";
         StringBuilder out = new StringBuilder();
         out.append(String.format(Locale.ROOT,
-                "Voxy Distant 导入进度：%s/%s 列 (%.1f%%)",
+                "%s%s/%s 列 (%.1f%%)",
+                missingOnly ? "Voxy Distant 补缺导入进度：" : "Voxy Distant 导入进度：",
                 count(done), count(total), percent));
         if (regionsTotal > 0) {
             out.append(String.format(Locale.ROOT, " · 区域 %s/%s", count(regionsDone), count(regionsTotal)));
@@ -374,16 +398,18 @@ final class ServerStatsFormatter {
         return out.toString();
     }
 
-    static String formatImportSyncLog(long completed, long skipped, long failed, double elapsedSeconds) {
+    static String formatImportSyncLog(boolean missingOnly, long completed, long skipped, long failed, double elapsedSeconds) {
         return String.format(Locale.ROOT,
-                "Voxy Distant 导入数据已处理完毕（完成 %s，跳过 %s，失败 %s，耗时 %s），正在同步落盘...",
+                "%s（完成 %s，跳过 %s，失败 %s，耗时 %s），正在同步落盘...",
+                missingOnly ? "Voxy Distant 补缺导入数据已处理完毕" : "Voxy Distant 导入数据已处理完毕",
                 count(completed), count(skipped), count(failed), formatElapsed(elapsedSeconds));
     }
 
     private static void appendMaintenance(MutableComponent out, MaintenanceSnapshot task) {
         newline(out);
         String type = task.type() == null ? "task" : task.type();
-        boolean isImport = "import".equals(type);
+        boolean isImport = type.equals("import") || type.equals("import missing");
+        boolean isMissingImport = type.equals("import missing");
         if (isImport && task.running() && task.inventorying()) {
             double invPercent = task.regionsTotal() <= 0
                     ? 0.0
@@ -406,11 +432,22 @@ final class ServerStatsFormatter {
                     .append(text(task.paused() ? "已暂停" : "估算中", task.paused() ? ChatFormatting.YELLOW : ChatFormatting.DARK_GRAY));
 
             newline(out);
-            out.append(text("  已发现 ", ChatFormatting.GRAY))
-                    .append(text(count(Math.max(0L, task.total())) + " 列", ChatFormatting.WHITE))
-                    .append(dot())
-                    .append(text("耗时 ", ChatFormatting.GRAY))
-                    .append(text(formatElapsed(task.elapsedSeconds()), ChatFormatting.WHITE));
+            if (isMissingImport) {
+                out.append(text("  待补 ", ChatFormatting.GRAY))
+                        .append(text(count(Math.max(0L, task.total())), ChatFormatting.WHITE))
+                        .append(dot())
+                        .append(text("已有 ", ChatFormatting.GRAY))
+                        .append(text(count(Math.max(0L, task.alreadyCovered())), ChatFormatting.GREEN))
+                        .append(dot())
+                        .append(text("耗时 ", ChatFormatting.GRAY))
+                        .append(text(formatElapsed(task.elapsedSeconds()), ChatFormatting.WHITE));
+            } else {
+                out.append(text("  已发现 ", ChatFormatting.GRAY))
+                        .append(text(count(Math.max(0L, task.total())) + " 列", ChatFormatting.WHITE))
+                        .append(dot())
+                        .append(text("耗时 ", ChatFormatting.GRAY))
+                        .append(text(formatElapsed(task.elapsedSeconds()), ChatFormatting.WHITE));
+            }
             return;
         }
 
@@ -443,9 +480,11 @@ final class ServerStatsFormatter {
 
         newline(out);
         ChatFormatting barColor = task.failed() > 0 ? ChatFormatting.YELLOW : ChatFormatting.GREEN;
-        MutableComponent bar = withHover(
-                progressBar(percent, barColor, MAINTENANCE_BAR_WIDTH),
-                String.format(Locale.ROOT, "扫描槽位 %s · 候选入队 %s", count(task.scanned()), count(task.queued())));
+        String barTooltip = task.alreadyCovered() > 0
+                ? String.format(Locale.ROOT, "已有有效 %s · 扫描槽位 %s · 候选入队 %s",
+                count(task.alreadyCovered()), count(task.scanned()), count(task.queued()))
+                : String.format(Locale.ROOT, "扫描槽位 %s · 候选入队 %s", count(task.scanned()), count(task.queued()));
+        MutableComponent bar = withHover(progressBar(percent, barColor, MAINTENANCE_BAR_WIDTH), barTooltip);
         out.append(text("  ", ChatFormatting.GRAY))
                 .append(bar)
                 .append(text(String.format(Locale.ROOT, " %.1f%%", percent), barColor));
@@ -695,7 +734,7 @@ final class ServerStatsFormatter {
     private static ChatFormatting reasonColor(String reason) {
         if (reason == null) return ChatFormatting.GRAY;
         if (reason.equals("工作中") || reason.equals("无远景订阅")) return ChatFormatting.GREEN;
-        if (reason.startsWith("独占导入")) return ChatFormatting.AQUA;
+        if (reason.startsWith("独占导入") || reason.startsWith("独占补缺")) return ChatFormatting.AQUA;
         if (reason.equals("TPS/MSPT 节流") || reason.equals("已禁用")
                 || reason.equals("保存积压") || reason.contains("失败")) return ChatFormatting.RED;
         return ChatFormatting.YELLOW;

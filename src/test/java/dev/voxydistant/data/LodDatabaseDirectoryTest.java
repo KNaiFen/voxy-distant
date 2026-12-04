@@ -71,4 +71,55 @@ class LodDatabaseDirectoryTest {
             assertEquals(new LodDatabase.Metadata(12,11,31),reader.submit(()->db.metadata(key(0,0))).get(5,TimeUnit.SECONDS));
         }
     }
+    @Test void regionCurrentColumnsDistinguishesCurrentStaleIncompleteMissingAndLegacy() throws Exception {
+        RocksDB.loadLibrary();
+        // Write a legacy column (4, 0) directly without kind=5 metadata before opening LodDatabase.
+        try (var options = new Options().setCreateIfMissing(true); var raw = RocksDB.open(options, directory.toString())) {
+            raw.put(key(4, 0), body(7));
+        }
+        try (var db = new LodDatabase(directory, 8L << 20)) {
+            assertTrue(db.storeColumn(key(0, 0), body(10), 10, 31));      // current complete
+            assertTrue(db.storeColumn(key(1, 0), body(10), 10, 31));      // will be invalidated
+            assertTrue(db.storeColumn(key(2, 0), body(10), 10, 15));      // incomplete mask
+            assertTrue(db.storeColumn(key(-1, -1), body(10), 10, 31));    // negative region (-1, -1)
+            byte[] inv1 = LodDatabase.key("minecraft:overworld", (1L & 0xffffffffL), 2);
+            db.invalidationsAndMissing(Map.of(inv1, ByteBuffer.allocate(8).putLong(11).array()), List.of());
+
+            boolean[] present = new boolean[1024];
+            present[0] = true; // (0, 0)
+            present[1] = true; // (1, 0)
+            present[2] = true; // (2, 0)
+            present[3] = true; // (3, 0) absent
+            present[4] = true; // (4, 0) legacy
+            boolean[] covered = db.regionCurrentColumns("minecraft:overworld", 0, 0, present);
+            assertTrue(covered[0]);
+            assertFalse(covered[1]);
+            assertFalse(covered[2]);
+            assertFalse(covered[3]);
+            assertTrue(covered[4]);
+
+            // Negative region (-1, -1) slot (31, 31) -> index 1023
+            boolean[] negPresent = new boolean[1024];
+            negPresent[1023] = true;
+            boolean[] negCovered = db.regionCurrentColumns("minecraft:overworld", -1, -1, negPresent);
+            assertTrue(negCovered[1023]);
+        }
+    }
+    @Test void importColumnClearsCoveredPendingEntriesAndPreservesNewerInvalidations() {
+        try (var db = new LodDatabase(directory, 8L << 20)) {
+            byte[] missingKey = LodDatabase.key("minecraft:overworld", 10L, 4);
+            byte[] oldRefreshKey = LodDatabase.key("minecraft:overworld", 10L, 3);
+            byte[] newerRefreshKey = LodDatabase.key("minecraft:overworld", 11L, 3);
+            db.put(missingKey, LodDatabase.pendingValue(0, 0));
+            db.put(oldRefreshKey, LodDatabase.pendingValue(10, 0));
+            db.put(newerRefreshKey, LodDatabase.pendingValue(15, 0));
+
+            db.importColumn(key(10, 0), body(12), 12, 31);
+            db.importColumn(key(11, 0), body(12), 12, 31);
+
+            assertNull(db.pendingValue(missingKey));
+            assertNull(db.pendingValue(oldRefreshKey));
+            assertNotNull(db.pendingValue(newerRefreshKey));
+        }
+    }
 }

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.Optional;
 import java.util.NoSuchElementException;
@@ -36,8 +37,24 @@ public final class MaintenanceSupport {
      * non-empty chunk columns without opening a full {@code RegionFile} or inflating NBT.
      */
     public static RegionHeader inspectRegionHeader(Path file, int regionX, int regionZ, byte[] buffer, ChunkFilter excluded) throws IOException {
+        return inspectRegionSlots(file, regionX, regionZ, buffer, excluded, null);
+    }
+
+    /**
+     * Reads only the 4 KiB Anvil location table at the start of a region file, optionally
+     * populating {@code present} (indexed by {@code localX | (localZ << 5)}) for every valid,
+     * non-excluded chunk column.
+     */
+    public static RegionHeader inspectRegionSlots(Path file, int regionX, int regionZ, byte[] buffer,
+                                                  ChunkFilter excluded, boolean[] present) throws IOException {
         if (buffer == null || buffer.length < REGION_HEADER_BYTES) {
             throw new IllegalArgumentException("Header buffer must hold at least 4096 bytes");
+        }
+        if (present != null) {
+            if (present.length < 1024) {
+                throw new IllegalArgumentException("Slot presence array must hold at least 1024 entries");
+            }
+            Arrays.fill(present, 0, 1024, false);
         }
         int read = 0;
         try (InputStream in = Files.newInputStream(file)) {
@@ -55,7 +72,8 @@ public final class MaintenanceSupport {
         for (int localZ = 0; localZ < 32; localZ++) {
             int rowOffset = localZ << 5;
             for (int localX = 0; localX < 32; localX++) {
-                int off = (rowOffset + localX) << 2;
+                int slot = rowOffset + localX;
+                int off = slot << 2;
                 int location = ((buffer[off] & 0xFF) << 24)
                         | ((buffer[off + 1] & 0xFF) << 16)
                         | ((buffer[off + 2] & 0xFF) << 8)
@@ -65,6 +83,7 @@ public final class MaintenanceSupport {
                 int sectorCount = location & 0xFF;
                 if (sectorOffset < 2 || sectorCount == 0) continue;
                 if (excluded != null && excluded.test(baseX + localX, baseZ + localZ)) continue;
+                if (present != null) present[slot] = true;
                 columns++;
                 sectors += sectorCount;
             }

@@ -127,7 +127,12 @@ public final class LodDatabase implements AutoCloseable {
         try(var batch=new WriteBatch()){
             byte[] invalid=db.get(keyWithKind(key,2));
             batch.put(key,value);batch.put(metadataKey(key),new Metadata(version,invalid==null?0:ByteBuffer.wrap(invalid).getLong(),mask).encode());
-            if(absent)addColumn(batch,key);db.write(writes,batch);if(absent)columnAdded(key);
+            if(absent)addColumn(batch,key);
+            for (int kind = 3; kind <= 4; kind++) {
+                byte[] pendingKey = keyWithKind(key, kind), pending = db.get(pendingKey);
+                if (pending != null && ByteBuffer.wrap(pending).getLong() <= version) batch.delete(pendingKey);
+            }
+            db.write(writes,batch);if(absent)columnAdded(key);
         }catch(RocksDBException e){throw new IllegalStateException("LOD import write failed",e);}
     }
 
@@ -211,6 +216,51 @@ public final class LodDatabase implements AutoCloseable {
         }catch(RocksDBException e){throw new IllegalStateException("LOD directory read failed",e);}
         for(int i=0;i<result.length;i++)if(result[i]==null)result[i]=new Metadata(0,0,0);
         return result;
+    }
+
+    /**
+     * Returns which slots in region {@code (rx, rz)} already have a complete, up-to-date
+     * 5-level LOD stored in RocksDB. Scans contiguous region metadata first and falls back
+     * to legacy column checks only for present slots in unmigrated regions.
+     */
+    public synchronized boolean[] regionCurrentColumns(String dimension, int rx, int rz, boolean[] present) {
+        boolean[] covered = new boolean[1024];
+        boolean[] hasMeta = new boolean[1024];
+        byte[] prefix = regionKey(dimension, rx, rz, 5);
+        try (var iterator = db.newIterator()) {
+            iterator.seek(prefix);
+            while (iterator.isValid()) {
+                byte[] key = iterator.key();
+                if (key.length != prefix.length + 2 || !Arrays.equals(prefix, 0, prefix.length, key, 0, prefix.length)) break;
+                int slot = Short.toUnsignedInt(ByteBuffer.wrap(key, key.length - 2, 2).getShort());
+                hasMeta[slot] = true;
+                if (present == null || present[slot]) {
+                    Metadata meta = Metadata.decode(iterator.value());
+                    covered[slot] = (meta.mask() & 31) == 31 && meta.version() >= meta.invalid();
+                }
+                iterator.next();
+            }
+            iterator.status();
+        } catch (RocksDBException e) {
+            throw new IllegalStateException("LOD directory read failed", e);
+        }
+        boolean regionIndexed = indexComplete;
+        if (!regionIndexed) {
+            byte[] progress = get(regionKey(dimension, rx, rz, 6));
+            regionIndexed = progress != null && progress.length >= 4 && ByteBuffer.wrap(progress).getInt() >= 1024;
+        }
+        if (!regionIndexed) {
+            for (int slot = 0; slot < 1024; slot++) {
+                if (hasMeta[slot] || (present != null && !present[slot])) continue;
+                int x = rx * 32 + (slot & 31);
+                int z = rz * 32 + (slot >> 5);
+                byte[] colKey = key(dimension, (x & 0xffffffffL) | ((long) z << 32), 1);
+                if (!contains(colKey)) continue;
+                Metadata meta = metadata(colKey);
+                covered[slot] = (meta.mask() & 31) == 31 && meta.version() >= meta.invalid();
+            }
+        }
+        return covered;
     }
     public synchronized void batch(Map<byte[], byte[]> entries) {
         long started=DebugLog.start(),size=0;boolean success=false;
