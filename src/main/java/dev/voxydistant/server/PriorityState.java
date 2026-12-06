@@ -50,22 +50,35 @@ public final class PriorityState {
     private static final Map<ServerLevel,Context> LEVELS=new ConcurrentHashMap<>();
     private static int pending, scanPlayer, scanCell, scanPending;
     public static void attach(ServerLevel level,MapAccess map){Context c=new Context();LEVELS.put(level,c);map.distant$attach(c);}
-    public static void add(ServerLevel level,ChunkPos pos){Context c=LEVELS.get(level);c.extra.add(pos.toLong());c.publish();}
+    public static void add(ServerLevel level,ChunkPos pos){
+        Context c=LEVELS.get(level);if(c.extra.isEmpty())c.players=foreground(level,level.getServer().getPlayerList().getViewDistance());
+        c.extra.add(pos.toLong());c.publish();
+    }
     public static void remove(ServerLevel level,ChunkPos pos){Context c=LEVELS.get(level);c.extra.remove(pos.toLong());c.publish();}
-    public static void tick(MinecraftServer server) {
+    public static boolean hasExtra(){for(var c:LEVELS.values())if(!c.extra.isEmpty())return true;return false;}
+    private static List<Area> foreground(ServerLevel level,int view) {
+        var areas=new ArrayList<Area>();int radius=view+dependencyRadius()+1;
+        for(var p:level.players())areas.add(new Area(p.chunkPosition().x,p.chunkPosition().z,radius));
+        return List.copyOf(areas);
+    }
+    public static void tick(MinecraftServer server,boolean needForeground) {
+        if(!needForeground){pending=scanPlayer=scanCell=scanPending=0;return;}
         int view=server.getPlayerList().getViewDistance();
+        // Movement also restarts the pass when no distant ticket is currently active.
         for(var e:LEVELS.entrySet()) {
-            var foreground=new ArrayList<Area>();
-            for(var p:e.getKey().players())foreground.add(new Area(p.chunkPosition().x,p.chunkPosition().z,view+dependencyRadius()+1));
-            Context c=e.getValue();if(!foreground.equals(c.players)){c.players=List.copyOf(foreground);c.publish();pending=1;scanPlayer=scanCell=scanPending=0;}
+            var foreground=foreground(e.getKey(),view);
+            Context c=e.getValue();if(!foreground.equals(c.players)){c.players=foreground;if(!c.extra.isEmpty())c.publish();pending=1;scanPlayer=scanCell=scanPending=0;}
         }
         var players=server.getPlayerList().getPlayers();if(players.isEmpty()){pending=0;return;}
         int width=view*2+1;
+        ServerLevel plotLevel=null;
+        SableBridge.ChunkPredicate plotFilter=SableBridge.NO_PLOTS;
         for(int budget=0;budget<512;budget++) {
             if(scanPlayer>=players.size()){pending=scanPending;scanPlayer=scanCell=scanPending=0;break;}
             var p=players.get(scanPlayer);int x=p.chunkPosition().x+scanCell%width-view,z=p.chunkPosition().z+scanCell/width-view;
             var level=p.serverLevel();
-            if(!SableBridge.isPlotChunk(level,x,z)){
+            if(level!=plotLevel){plotLevel=level;plotFilter=SableBridge.plotFilter(level);}
+            if(!plotFilter.test(x,z)){
                 var chunk=level.getChunkSource().getChunkNow(x,z);
                 if(inVanillaRange(x,z,p.chunkPosition().x,p.chunkPosition().z,view)
                         && (chunk==null || !chunk.isLightCorrect())){scanPending++;pending=Math.max(pending,1);}

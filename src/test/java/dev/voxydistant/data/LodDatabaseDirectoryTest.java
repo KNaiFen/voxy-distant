@@ -17,6 +17,21 @@ class LodDatabaseDirectoryTest {
         byte[] raw=ByteBuffer.allocate(25).putInt(1).putInt(0).putInt(0).putInt(-4).putLong(version).put((byte)31).array();
         return LodDatabase.pack(ColumnCodec.compress(raw,1));
     }
+    @Test void missingChecksUseBodyPresenceForUnindexedAndStaleColumns() {
+        try(var db=new LodDatabase(directory,8L<<20)){
+            db.put(key(0,0),body(7));
+            assertEquals(0,db.region("minecraft:overworld",0,0)[0].mask());
+            assertTrue(db.storeColumn(key(1,0),body(8),8,31));
+            byte[] invalid=LodDatabase.key("minecraft:overworld",1,2);
+            byte[] legacy=LodDatabase.key("minecraft:overworld",0,4),stale=LodDatabase.key("minecraft:overworld",1,4),
+                    missing=LodDatabase.key("minecraft:overworld",2,4);
+            db.invalidationsAndMissing(Map.of(invalid,ByteBuffer.allocate(8).putLong(9).array()),List.of(legacy,stale,missing));
+            assertTrue(db.contains(key(0,0)));assertTrue(db.contains(key(1,0)));assertFalse(db.contains(key(2,0)));
+            assertFalse(db.metadata(key(1,0)).current());
+            assertNull(db.pendingValue(legacy));assertNull(db.pendingValue(stale));
+            assertArrayEquals(LodDatabase.pendingValue(0,0),db.pendingValue(missing));
+        }
+    }
     @Test void metadataSurvivesRestartAndRejectsStaleWrites(){
         try(var db=new LodDatabase(directory,8L<<20)){
             assertTrue(db.storeColumn(key(-1,-1),body(10),10,31));

@@ -15,6 +15,7 @@ import java.util.*;
 
 /** Owned by background workers. Separate namespace from Voxy's database. */
 public final class LodDatabase implements AutoCloseable {
+    private static final byte[] EMPTY_BYTES = new byte[0];
     static { RocksDB.loadLibrary(); }
     private static final String[] OPERATIONS={"get","put","batch","sync"};
     private final Options options;
@@ -137,7 +138,7 @@ public final class LodDatabase implements AutoCloseable {
         finally { diagnostic(0,started,value==null?0:value.length,success,success&&value==null); }
     }
     public boolean contains(byte[] key){
-        try{return db.get(key,new byte[0])!=RocksDB.NOT_FOUND;}
+        try{return db.get(key,EMPTY_BYTES)!=RocksDB.NOT_FOUND;}
         catch(RocksDBException e){throw new IllegalStateException("LOD key lookup failed",e);}
     }
     public synchronized void put(byte[] key, byte[] value) {
@@ -402,7 +403,7 @@ public final class LodDatabase implements AutoCloseable {
                 high=Math.max(high,Math.max(prior,version));
             }
             for(byte[] key:checks)if(db.get(key)==null&&db.get(keyWithKind(key,3))==null
-                    &&db.get(keyWithKind(key,1))==null)batch.put(key,pendingValue(0,0));
+                    &&db.get(keyWithKind(key,1),EMPTY_BYTES)==RocksDB.NOT_FOUND)batch.put(key,pendingValue(0,0));
             writeVersioned(batch,high);
         }catch(RocksDBException ex){throw new IllegalStateException("LOD invalidation write failed",ex);}
     }

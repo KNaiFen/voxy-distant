@@ -117,6 +117,20 @@ class SubLevelPoseRotationTest {
         assertTrue(observer.subLevels.values().stream().allMatch(known -> known.pose.tick() > 0));
     }
 
+    @Test void poseBatchesSkipUnchangedItemsWhenEmptyAcceptedOrBlocked() {
+        var handles = List.of(10, 20, 30, 40);
+        int[] cursor = {0};
+        assertEquals(ObjectServer.PoseResult.EMPTY, new ObjectServer.PoseBatches<Integer, Integer>(handles, 0, 4,
+                i -> i, i -> null, batch -> fail("unchanged batch sent"), value -> fail("empty cursor advanced")).send());
+        for (boolean accept : List.of(false, true)) {
+            assertEquals(accept ? ObjectServer.PoseResult.SENT : ObjectServer.PoseResult.BLOCKED,
+                    new ObjectServer.PoseBatches<>(handles, 0, 4, i -> i, i -> i == 20 || i == 40 ? i : null, batch -> {
+                        assertEquals(List.of(20, 40), batch); return accept;
+                    }, value -> cursor[0] = value).send());
+            assertEquals(accept ? 40 : 19, cursor[0]);
+        }
+    }
+
     @Test void stableCursorUsesTheNextHandleWhenARejectedObjectIsRemoved() {
         var seen = new ArrayList<Integer>();
         int[] cursor = {0};

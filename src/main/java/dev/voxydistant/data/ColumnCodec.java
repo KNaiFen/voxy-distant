@@ -12,15 +12,19 @@ import it.unimi.dsi.fastutil.longs.Long2IntLinkedOpenHashMap;
 
 public final class ColumnCodec {
     public static final int MAX_BYTES = 32 * 1024 * 1024;
-    private static final int RETAINED_BYTES = 1 << 20;
+    static final int RETAINED_BYTES = 1 << 20;
     private static final ThreadLocal<Encoder> ENCODER = ThreadLocal.withInitial(Encoder::new);
     private static final class Encoder {
         final Int2IntLinkedOpenHashMap states = new Int2IntLinkedOpenHashMap(), biomes = new Int2IntLinkedOpenHashMap();
         final Long2IntLinkedOpenHashMap palette = new Long2IntLinkedOpenHashMap();
         FriendlyByteBuf buffer = new FriendlyByteBuf(Unpooled.buffer());
-        byte[] compressed = new byte[0];
+        byte[] compressed = new byte[0], decompressed = new byte[0];
+        SliceReader slices;
     }
     public record Encoded(boolean compressed, int rawLength, byte[] bytes) {}
+    public record ExtractResult(long version, int mask, Encoded[] encodings) {
+        public Encoded encoding(int level) { return level >= 0 && level < encodings.length ? encodings[level] : null; }
+    }
 
     public static Encoded encode(LodColumn column, int mask) {
         return encode(column, mask, 1);
@@ -31,15 +35,24 @@ public final class ColumnCodec {
     }
 
     public static Encoded compress(byte[] raw,int compressionLevel) {
+        return compress(raw, raw.length, compressionLevel, false);
+    }
+
+    static Encoded compress(byte[] raw, int rawLength, int compressionLevel) {
+        return compress(raw, rawLength, compressionLevel, true);
+    }
+
+    private static Encoded compress(byte[] raw, int rawLength, int compressionLevel, boolean borrowed) {
         var encoder = ENCODER.get();
-        int bound = (int) Zstd.compressBound(raw.length);
+        int bound = (int) Zstd.compressBound(rawLength);
         byte[] compressed = encoder.compressed;
         if (bound > RETAINED_BYTES) compressed = new byte[bound];
         else if (bound > compressed.length) compressed = encoder.compressed = new byte[Integer.highestOneBit(Math.max(1, bound - 1)) << 1];
-        long rc = Zstd.compressByteArray(compressed, 0, compressed.length, raw, 0, raw.length, compressionLevel);
+        long rc = Zstd.compressByteArray(compressed, 0, compressed.length, raw, 0, rawLength, compressionLevel);
         if (Zstd.isError(rc)) throw new IllegalStateException("Zstd compression failed: " + Zstd.getErrorName(rc));
         int length = (int) rc;
-        return length + 16 < raw.length ? new Encoded(true, raw.length, Arrays.copyOf(compressed, length)) : new Encoded(false, raw.length, raw);
+        return length + 16 < rawLength ? new Encoded(true, rawLength, Arrays.copyOf(compressed, length))
+                : new Encoded(false, rawLength, borrowed ? Arrays.copyOf(raw, rawLength) : raw);
     }
 
     public static byte[] encodeRaw(LodColumn column,int mask) {
@@ -95,11 +108,183 @@ public final class ColumnCodec {
     }
 
     public static byte[] uncompress(Encoded encoded) {
+        byte[] raw = decompress(encoded);
+        return encoded.compressed && encoded.rawLength <= RETAINED_BYTES ? Arrays.copyOf(raw, encoded.rawLength) : raw;
+    }
+
+    private static byte[] decompress(Encoded encoded) {
         if (encoded.rawLength < 1 || encoded.rawLength > MAX_BYTES || encoded.bytes.length > MAX_BYTES)
             throw new IllegalArgumentException("LOD payload exceeds memory bound");
-        byte[] raw = encoded.compressed ? Zstd.decompress(encoded.bytes, encoded.rawLength) : encoded.bytes;
-        if (raw.length != encoded.rawLength) throw new IllegalArgumentException("LOD length mismatch");
+        if (!encoded.compressed) {
+            if (encoded.bytes.length != encoded.rawLength) throw new IllegalArgumentException("LOD length mismatch");
+            return encoded.bytes;
+        }
+        var encoder = ENCODER.get();
+        int length = encoded.rawLength;
+        byte[] raw = encoder.decompressed;
+        if (length > RETAINED_BYTES) raw = new byte[length];
+        else if (length > raw.length) raw = encoder.decompressed = new byte[Integer.highestOneBit(Math.max(1, length - 1)) << 1];
+        long rc = Zstd.decompressByteArray(raw, 0, length, encoded.bytes, 0, encoded.bytes.length);
+        if (Zstd.isError(rc)) throw new IllegalArgumentException("Zstd decompression failed: " + Zstd.getErrorName(rc));
+        if (rc != length) throw new IllegalArgumentException("LOD length mismatch");
         return raw;
+    }
+
+    /** Validate the stored column once, then remap each requested level without decoding NBT or voxels. */
+    public static ExtractResult extractLevels(Encoded stored, int wantedMask, boolean batch, int compressionLevel) {
+        var encoder = ENCODER.get();
+        var in = encoder.slices;
+        if (in == null) in = encoder.slices = new SliceReader();
+        byte[] raw = decompress(stored);
+        in.raw = raw;
+        in.end = stored.rawLength;
+        in.pos = 0;
+        var out = encoder.buffer;
+        try {
+            int schema = bounded(in.readInt(), 1, 3);
+            if (schema < 3) return null;
+            in.skip(12);
+            long version = (long)in.readInt() << 32 | Integer.toUnsignedLong(in.readInt());
+            int mask = bounded(in.readByte(), 1, 31), wanted = mask & wantedMask;
+            int states = bounded(in.varInt(), 1, 65536);
+            if (in.states.length <= states) in.states = new int[states + 1];
+            for (int i = 0; i < states; i++) {
+                in.states[i] = in.pos;
+                bounded(in.readByte(), 10, 10);
+                //? if 1.20.1 {
+                /*in.skip(in.readUnsignedShort());
+                *///?}
+                in.skipTag(10, 0);
+            }
+            in.states[states] = in.pos;
+            int biomes = bounded(in.varInt(), 1, 65536);
+            if (in.biomes.length <= biomes) in.biomes = new int[biomes + 1];
+            for (int i = 0; i < biomes; i++) {
+                in.biomes[i] = in.pos;
+                in.skip(bounded(in.varInt(), 0, 768));
+            }
+            in.biomes[biomes] = in.pos;
+            int sections = bounded(in.varInt(), 1, 256);
+            bounded(in.intAt(12), -256, 256 - sections);
+            for (int s = 0; s < sections; s++) for (int level = 0; level < 5; level++) {
+                if ((mask & (1 << level)) == 0) continue;
+                int slot = level * 256 + s, length = 4096 >> (level * 3);
+                in.palettes[slot] = in.pos;
+                int palette = bounded(in.varInt(), 1, length);
+                for (int i = 0; i < palette; i++) {
+                    bounded(in.varInt(), 0, states - 1); bounded(in.varInt(), 0, biomes - 1);
+                    in.readByte(); bounded(in.readByte(), 0, 15); bounded(in.readByte(), 0, (1 << level) + 1);
+                }
+                in.indices[slot] = in.pos;
+                if (palette > 1) for (int i = 0; i < length; i++) bounded(in.varInt(), 0, palette - 1);
+                in.ends[slot] = in.pos;
+            }
+            if (in.pos != in.end) throw new IllegalArgumentException("Trailing LOD bytes");
+            var encodings = new Encoded[5];
+            for (int level = 0; level < 5; level++) {
+                if ((wanted & (1 << level)) == 0) continue;
+                var stateMap = encoder.states; stateMap.clear(); stateMap.put(0, 0);
+                var biomeMap = encoder.biomes; biomeMap.clear();
+                // The Schema v3 writer orders section palettes by first voxel use.
+                for (int s = 0; s < sections; s++) {
+                    in.pos = in.palettes[level * 256 + s];
+                    int count = in.varInt();
+                    for (int i = 0; i < count; i++) {
+                        stateMap.putIfAbsent(in.varInt(), stateMap.size());
+                        biomeMap.putIfAbsent(in.varInt(), biomeMap.size());
+                        in.skip(3);
+                    }
+                }
+                out.writeBytes(raw, 0, 24); out.writeByte(1 << level);
+                out.writeVarInt(stateMap.size());
+                for (var it = stateMap.keySet().iterator(); it.hasNext();) {
+                    int i = it.nextInt(); out.writeBytes(raw, in.states[i], in.states[i + 1] - in.states[i]);
+                }
+                out.writeVarInt(biomeMap.size());
+                for (var it = biomeMap.keySet().iterator(); it.hasNext();) {
+                    int i = it.nextInt(); out.writeBytes(raw, in.biomes[i], in.biomes[i + 1] - in.biomes[i]);
+                }
+                out.writeVarInt(sections);
+                for (int s = 0; s < sections; s++) {
+                    int slot = level * 256 + s;
+                    in.pos = in.palettes[slot];
+                    int count = in.varInt();
+                    out.writeVarInt(count);
+                    for (int i = 0; i < count; i++) {
+                        out.writeVarInt(stateMap.get(in.varInt()));
+                        out.writeVarInt(biomeMap.get(in.varInt()));
+                        out.writeBytes(raw, in.pos, 3); in.skip(3);
+                    }
+                    out.writeBytes(raw, in.indices[slot], in.ends[slot] - in.indices[slot]);
+                }
+                int length = out.writerIndex();
+                byte[] bytes = out.array();
+                encodings[level] = batch ? new Encoded(false, length, Arrays.copyOf(bytes, length))
+                        : compress(bytes, length, compressionLevel);
+                out.clear();
+            }
+            return new ExtractResult(version, mask, encodings);
+        } finally {
+            in.raw = null;
+            if (out.capacity() > RETAINED_BYTES) {
+                out.release();
+                encoder.buffer = new FriendlyByteBuf(Unpooled.buffer());
+            } else out.clear();
+        }
+    }
+
+    private static final class SliceReader {
+        byte[] raw;
+        int pos, end;
+        int[] states = new int[0], biomes = new int[0];
+        final int[] palettes = new int[1280], indices = new int[1280], ends = new int[1280];
+
+        void skip(int count) {
+            if (count < 0 || count > end - pos) throw new IllegalArgumentException("Truncated LOD payload");
+            pos += count;
+        }
+        int readByte() { skip(1); return raw[pos - 1] & 255; }
+        int readUnsignedShort() { return readByte() << 8 | readByte(); }
+        int intAt(int i) {
+            return (raw[i] & 255) << 24 | (raw[i + 1] & 255) << 16 | (raw[i + 2] & 255) << 8 | raw[i + 3] & 255;
+        }
+        int readInt() { skip(4); return intAt(pos - 4); }
+        int varInt() {
+            int value = 0;
+            for (int shift = 0; shift < 35; shift += 7) {
+                int b = readByte();
+                if (shift == 28 && b > 7) break;
+                value |= (b & 127) << shift;
+                if (b < 128) return value;
+            }
+            throw new IllegalArgumentException("Invalid LOD VarInt");
+        }
+        void skipTag(int type, int depth) {
+            if (depth > 512) throw new IllegalArgumentException("LOD NBT too deeply nested");
+            switch (type) {
+                case 1 -> skip(1);
+                case 2 -> skip(2);
+                case 3, 5 -> skip(4);
+                case 4, 6 -> skip(8);
+                case 7 -> skip(readInt());
+                case 8 -> skip(readUnsignedShort());
+                case 9 -> {
+                    int element = bounded(readByte(), 0, 12);
+                    int count = bounded(readInt(), 0, end - pos);
+                    if (element == 0 && count != 0) throw new IllegalArgumentException("Invalid LOD NBT list");
+                    for (int i = 0; i < count; i++) skipTag(element, depth + 1);
+                }
+                case 10 -> {
+                    for (int tag; (tag = readByte()) != 0;) {
+                        skip(readUnsignedShort());
+                        skipTag(tag, depth + 1);
+                    }
+                }
+                case 11 -> skip(bounded(readInt(), 0, (end - pos) / 4) * 4);
+                case 12 -> skip(bounded(readInt(), 0, (end - pos) / 8) * 8);
+                default -> throw new IllegalArgumentException("Invalid LOD NBT tag: " + type);
+            }
+        }
     }
 
     public static LodColumn decodeRaw(byte[] raw,int wantedMask) {

@@ -55,8 +55,11 @@ public final class ObjectServer {
     private final Map<UUID, VehicleSource> vehicles = new LinkedHashMap<>();
     private final boolean create = dev.voxydistant.platform.Platform.isLoaded("create");
     private final TrainShapes trainShapes = new TrainShapes();
-    private Map<CarriageData.Key,CarriageData.Pose> trains=Map.of();
+    private final Map<CarriageData.Key, CarriageData.Pose> trains = new LinkedHashMap<>();
     private final Map<SubLevelData.Key, SubLevelData.Pose> subLevels = new LinkedHashMap<>();
+    private final Set<TrainShapes.Key> trainDemands = new HashSet<>();
+    private final Set<SableShapes.Key> subLevelDemands = new LinkedHashSet<>();
+    private final Set<UUID> retainedVehicles = new HashSet<>(), liveSourceIds = new HashSet<>();
     static final class SubLevelKnown {
         final int handle;
         SubLevelData.Pose pose;
@@ -214,22 +217,23 @@ public final class ObjectServer {
     private void tick() {
         this.tick=this.server.getTickCount();
         if(this.create){
-            var next=new LinkedHashMap<CarriageData.Key,CarriageData.Pose>();
-            for(var pose:CreateSources.samples())next.put(pose.key(),pose);
-            this.trains=next;
-            var demands=new HashSet<TrainShapes.Key>();
-            for(var observer:this.observers.values())if(observer.enabled&&DistantConfig.SERVER_OBJECTS.get())
-                demands.addAll(observer.shapes.keySet());
-            this.trainShapes.tick(demands,this.tick);
+            this.trains.clear();
+            for(var pose:CreateSources.samples())this.trains.put(pose.key(),pose);
+            try {
+                for(var observer:this.observers.values())if(observer.enabled&&DistantConfig.SERVER_OBJECTS.get())
+                    trainDemands.addAll(observer.shapes.keySet());
+                this.trainShapes.tick(trainDemands,this.tick);
+            } finally { trainDemands.clear(); }
         }
         if (SableSources.active()) {
             subLevels.clear();
-            for (var pose : SableSources.poses()) subLevels.put(pose.key(), pose);
-            var demands = new LinkedHashSet<SableShapes.Key>();
-            if (DistantConfig.SERVER_OBJECTS.get()) for (var observer : observers.values()) {
-                if (observer.enabled) demands.addAll(observer.subLevelShapes.keySet());
-            }
-            SableSources.demand(demands);
+            SableSources.copyPosesInto(subLevels);
+            try {
+                if (DistantConfig.SERVER_OBJECTS.get()) for (var observer : observers.values()) {
+                    if (observer.enabled) subLevelDemands.addAll(observer.subLevelShapes.keySet());
+                }
+                SableSources.demand(subLevelDemands);
+            } finally { subLevelDemands.clear(); }
         }
         StraightTrackSources.begin();
         if (this.observers.isEmpty()) { StraightTrackSources.tick(); return; }
@@ -282,15 +286,16 @@ public final class ObjectServer {
             }
         }
         if (sampling && samplePose) {
-            var retained = new HashSet<UUID>();
             for (var source : this.sources.values()) {
-                if (source.parent != null&&source.parent.vehicle()!=null) retained.add(source.parent.vehicle());
-                for (var boundary : source.boundaries) if (boundary.parent != null&&boundary.parent.vehicle()!=null) retained.add(boundary.parent.vehicle());
+                if (source.parent != null&&source.parent.vehicle()!=null) retainedVehicles.add(source.parent.vehicle());
+                for (var boundary : source.boundaries) if (boundary.parent != null&&boundary.parent.vehicle()!=null) retainedVehicles.add(boundary.parent.vehicle());
             }
-            for (var observer : this.observers.values()) for (var known : observer.known.values()) if (known.vehicle) retained.add(known.uuid);
-            this.vehicles.keySet().retainAll(retained);
-            var liveSources = new HashSet<>(this.sources.keySet()); liveSources.addAll(this.vehicles.keySet());
-            this.dirtyTeleport.retainAll(liveSources); this.lastTeleportSequence.keySet().retainAll(liveSources);
+            for (var observer : this.observers.values()) for (var known : observer.known.values()) if (known.vehicle) retainedVehicles.add(known.uuid);
+            this.vehicles.keySet().retainAll(retainedVehicles);
+            retainedVehicles.clear();
+            liveSourceIds.addAll(this.sources.keySet()); liveSourceIds.addAll(this.vehicles.keySet());
+            this.dirtyTeleport.retainAll(liveSourceIds); this.lastTeleportSequence.keySet().retainAll(liveSourceIds);
+            liveSourceIds.clear();
         }
         if (sampling) {
             for (UUID uuid : this.dirtyArmor) {
@@ -360,9 +365,10 @@ public final class ObjectServer {
         TrackServer.tick(observer.tracks, observer.player, observer.epoch, this.create, (message, bytes, permitted) -> this.trackControl(observer, message, bytes, permitted));
     }
     private void sendDynamic(Observer observer) {
+        String observerDimension = observer.player.level().dimension().location().toString();
         if (observer.reset) {
             if (!this.control(observer, new ObjectPackets.Reset(observer.epoch,
-                    observer.player.level().dimension().location().toString(), this.tick, DistantConfig.SERVER_OBJECT_LIMIT.get()), 320)) return;
+                    observerDimension, this.tick, DistantConfig.SERVER_OBJECT_LIMIT.get()), 320)) return;
             observer.reset = false;
         }
         boolean enabled = observer.enabled && DistantConfig.SERVER_OBJECTS.get();
@@ -383,10 +389,12 @@ public final class ObjectServer {
             desiredPlayers.add(uuid); if (source.parent != null) desiredParents.add(source.parent);
         }
         int playerSlots=desiredPlayers.size()+desiredParents.size();
-        if(!this.removeTrains(observer,enabled,radius,capacity-playerSlots,desiredParents))return;
+        if((!observer.trains.isEmpty()||!observer.shapes.isEmpty())
+                && !this.removeTrains(observer,observerDimension,enabled,radius,capacity-playerSlots,desiredParents))return;
         int otherTrains = observer.trains.size();
         for (var parent : desiredParents) if (parent.train() != null && observer.trains.containsKey(parent.train())) otherTrains--;
-        if (!removeSubLevels(observer, enabled, radius, capacity - playerSlots - otherTrains)) return;
+        if ((!observer.subLevels.isEmpty() || !observer.subLevelShapes.isEmpty())
+                && !removeSubLevels(observer, observerDimension, enabled, radius, capacity - playerSlots - otherTrains)) return;
         for (Known known : observer.known.values()) if (!known.vehicle) {
             ServerPlayer target = this.server.getPlayerList().getPlayer(known.uuid);
             if (!desiredPlayers.contains(known.uuid) || target.getId() != known.entityId) known.removing = true;
@@ -398,37 +406,39 @@ public final class ObjectServer {
             this.releasedParent(observer, known.parent, this.tick); entries.remove();
         }
         if (!this.removeVehicles(observer, desiredParents)) return;
-        for (Known known : observer.known.values()) this.relationSnapshot.add(known);
-        for (Known known : this.relationSnapshot) {
-            if (known.vehicle) continue;
-            PlayerSource source = this.sources.get(known.uuid);
-            if (known.relationVersion == source.version) continue;
-            boolean reset = source.version - known.relationVersion >= 8 || source.boundaries.isEmpty()
-                    || source.boundaries.getFirst().version > known.relationVersion + 1;
-            if (!reset) for (var boundary : source.boundaries) if (boundary.version > known.relationVersion
-                    && boundary.parent != null && (!usableParent(boundary.parent)
-                        || !this.parentKnown(observer,boundary.parent) && this.parentTick(boundary.parent) > boundary.pose.tick())) {
-                reset = true; break;
-            }
-            if (reset) {
-                int parent = this.ensureParent(observer, source.parent, capacity);
-                if (parent < 0) return;
-                if (!this.control(observer, new ObjectPackets.Relation(observer.epoch, known.handle, source.version, parent, source.pose, true), 100)) return;
-                this.releasedParent(observer, known.parent, source.pose.tick());
-                known.parent = source.parent; known.relationVersion = source.version;
-                known.lastPose = source.pose; known.lastSequence = source.pose.sequence();
-            } else for (var boundary : source.boundaries) if (boundary.version > known.relationVersion) {
-                int parent = this.ensureParent(observer, boundary.parent, capacity);
-                if (parent < 0) return;
-                if (!this.control(observer, new ObjectPackets.Relation(observer.epoch, known.handle, boundary.version, parent, boundary.pose, false), 100)) return;
-                this.releasedParent(observer, known.parent, boundary.pose.tick());
-                known.parent = boundary.parent; known.relationVersion = boundary.version;
-                known.lastPose = boundary.pose; known.lastSequence = boundary.pose.sequence();
+        if (!observer.known.isEmpty()) {
+            for (Known known : observer.known.values()) this.relationSnapshot.add(known);
+            for (Known known : this.relationSnapshot) {
+                if (known.vehicle) continue;
+                PlayerSource source = this.sources.get(known.uuid);
+                if (known.relationVersion == source.version) continue;
+                boolean reset = source.version - known.relationVersion >= 8 || source.boundaries.isEmpty()
+                        || source.boundaries.getFirst().version > known.relationVersion + 1;
+                if (!reset) for (var boundary : source.boundaries) if (boundary.version > known.relationVersion
+                        && boundary.parent != null && (!usableParent(boundary.parent)
+                            || !this.parentKnown(observer,boundary.parent) && this.parentTick(boundary.parent) > boundary.pose.tick())) {
+                    reset = true; break;
+                }
+                if (reset) {
+                    int parent = this.ensureParent(observer, source.parent, capacity);
+                    if (parent < 0) return;
+                    if (!this.control(observer, new ObjectPackets.Relation(observer.epoch, known.handle, source.version, parent, source.pose, true), 100)) return;
+                    this.releasedParent(observer, known.parent, source.pose.tick());
+                    known.parent = source.parent; known.relationVersion = source.version;
+                    known.lastPose = source.pose; known.lastSequence = source.pose.sequence();
+                } else for (var boundary : source.boundaries) if (boundary.version > known.relationVersion) {
+                    int parent = this.ensureParent(observer, boundary.parent, capacity);
+                    if (parent < 0) return;
+                    if (!this.control(observer, new ObjectPackets.Relation(observer.epoch, known.handle, boundary.version, parent, boundary.pose, false), 100)) return;
+                    this.releasedParent(observer, known.parent, boundary.pose.tick());
+                    known.parent = boundary.parent; known.relationVersion = boundary.version;
+                    known.lastPose = boundary.pose; known.lastSequence = boundary.pose.sequence();
+                }
             }
         }
         if (!this.removeVehicles(observer, desiredParents)) return;
         if (!enabled) return;
-        for (Known known : observer.known.values()) {
+        if (!observer.known.isEmpty()) for (Known known : observer.known.values()) {
             if (known.vehicle) continue;
             AppearanceState appearance = this.appearances.get(known.uuid);
             if (known.lastAppearanceVersion == appearance.version()) continue;
@@ -440,14 +450,14 @@ public final class ObjectServer {
         boolean addFirst = observer.addFirst;
         if (addFirst) {
             int before = observer.size();
-            if (!addPlayers(observer, capacity, true) || observer.size() == before && !addTrains(observer, radius, capacity, true)
-                    || observer.size() == before && !addSubLevels(observer, radius, capacity, true)) return;
+            if (!addPlayers(observer, capacity, true) || observer.size() == before && !addTrains(observer, observerDimension, radius, capacity, true)
+                    || observer.size() == before && !addSubLevels(observer, observerDimension, radius, capacity, true)) return;
             observer.addFirst = false;
         }
-        if (!sendPoseRotation(observer, playerPoses(observer, batch -> flushPoses(observer, batch)), trainPoses(observer, trains, batch -> flushTrainPoses(observer, batch)),
+        if (observer.size() != 0 && !sendPoseRotation(observer, playerPoses(observer, batch -> flushPoses(observer, batch)), trainPoses(observer, trains, batch -> flushTrainPoses(observer, batch)),
                 subLevelPoses(observer, subLevels, batch -> flushSubLevelPoses(observer, batch)), !addFirst)) return;
-        if (addPlayers(observer, capacity, false) && addTrains(observer, radius, capacity, false))
-            addSubLevels(observer, radius, capacity, false);
+        if (addPlayers(observer, capacity, false) && addTrains(observer, observerDimension, radius, capacity, false))
+            addSubLevels(observer, observerDimension, radius, capacity, false);
     }
 
     private boolean addPlayers(Observer observer, int capacity, boolean one) {
@@ -511,20 +521,22 @@ public final class ObjectServer {
         }
 
         PoseResult send() {
-            if (remaining == 0) return PoseResult.EMPTY;
-            var batch = new ArrayList<P>(limit);
+            ArrayList<P> batch = null;
             int first = 0, last = 0;
-            while (remaining > 0 && batch.size() < limit) {
+            while (remaining > 0 && (batch == null || batch.size() < limit)) {
                 var item = known.get(index);
                 if (++index == known.size()) index = 0;
                 remaining--;
                 var pose = update.apply(item);
                 if (pose == null) continue;
                 last = handle.applyAsInt(item);
-                if (batch.isEmpty()) first = last;
+                if (batch == null) {
+                    batch = new ArrayList<>(Math.min(limit, remaining + 1));
+                    first = last;
+                }
                 batch.add(pose);
             }
-            if (batch.isEmpty()) return PoseResult.EMPTY;
+            if (batch == null) return PoseResult.EMPTY;
             if (!send.test(batch)) {
                 saveCursor.accept(first - 1);
                 return PoseResult.BLOCKED;
@@ -566,18 +578,18 @@ public final class ObjectServer {
         return true;
     }
 
-    private boolean trainEligible(Observer observer,CarriageData.Pose pose,int radius,boolean known){
-        if(pose.shapeVersion()==0||!pose.key().dimension().equals(observer.player.level().dimension().location().toString()))return false;
+    private boolean trainEligible(Observer observer,String observerDimension,CarriageData.Pose pose,int radius,boolean known){
+        if(pose.shapeVersion()==0||!pose.key().dimension().equals(observerDimension))return false;
         double dx=pose.x()-observer.player.getX(),dy=pose.y()-observer.player.getY(),dz=pose.z()-observer.player.getZ();
         double range=radius+(known?64:0);return dx*dx+dy*dy+dz*dz<=range*range;
     }
-    private boolean removeTrains(Observer observer,boolean enabled,int radius,int remaining,Set<Parent> desiredParents){
+    private boolean removeTrains(Observer observer,String observerDimension,boolean enabled,int radius,int remaining,Set<Parent> desiredParents){
         int retained=0;
         for(var iterator=observer.trains.entrySet().iterator();iterator.hasNext();){
             var item=iterator.next();var current=this.trains.get(item.getKey());var known=item.getValue();
             var parent=new Parent(null,item.getKey());
             boolean required=desiredParents.contains(parent)||this.parentReferenced(observer,parent);
-            if(current!=null&&(required||enabled&&retained<remaining&&trainEligible(observer,current,radius,true))){if(!desiredParents.contains(parent))retained++;continue;}
+            if(current!=null&&(required||enabled&&retained<remaining&&trainEligible(observer,observerDimension,current,radius,true))){if(!desiredParents.contains(parent))retained++;continue;}
             if(this.parentReferenced(observer,parent))continue;
             long removed=known.removeTick!=0?known.removeTick:current==null?this.tick:current.tick();
             if(!this.control(observer,new ObjectPackets.Removed(observer.epoch,known.handle,removed),32))return false;
@@ -594,10 +606,10 @@ public final class ObjectServer {
         if (observer.shapes.keySet().removeIf(key -> !knownShape(observer, key)))
             RemoteServer.clearObjectSends(observer.player, ObjectSendArbiter.Lane.TRAIN);
     }
-    private boolean addTrains(Observer observer,int radius,int capacity,boolean one){
+    private boolean addTrains(Observer observer,String observerDimension,int radius,int capacity,boolean one){
         for(var pose:this.trains.values()){
             if(observer.size()>=capacity)break;
-            if(observer.trains.containsKey(pose.key())||!trainEligible(observer,pose,radius,false))continue;
+            if(observer.trains.containsKey(pose.key())||!trainEligible(observer,observerDimension,pose,radius,false))continue;
             int handle=observer.nextHandle=Math.incrementExact(observer.nextHandle);
             if(!this.control(observer,new TrainPackets.Added(observer.epoch,handle,pose),TrainPackets.poseBytes(pose)))return false;
             observer.trains.put(pose.key(),new TrainKnown(handle,pose));
@@ -625,8 +637,9 @@ public final class ObjectServer {
     private void sendTrainShapes(Observer observer) {
         if (!observer.enabled || !DistantConfig.SERVER_OBJECTS.get()) { observer.shapes.clear(); return; }
         pruneShapes(observer);
+        if (observer.shapes.isEmpty()) return;
         var shapeSends=new ArrayList<>(observer.shapes.entrySet());
-        int first=shapeSends.isEmpty()?0:Math.floorMod(observer.shapeCursor++,shapeSends.size());
+        int first=Math.floorMod(observer.shapeCursor++,shapeSends.size());
         boolean sent = false;
         for(int attempt=0;attempt<shapeSends.size();attempt++){
             var item=shapeSends.get((first+attempt)%shapeSends.size());
@@ -695,17 +708,17 @@ public final class ObjectServer {
     }
     public static Map<String,Object> trainDiagnostics(){return instance==null?Map.of():instance.trainShapes.diagnostics();}
 
-    private static boolean subLevelEligible(Observer observer, SubLevelData.Pose pose, int radius, boolean known) {
-        if (!pose.key().dimension().equals(observer.player.level().dimension().location().toString())) return false;
+    private static boolean subLevelEligible(Observer observer, String observerDimension, SubLevelData.Pose pose, int radius, boolean known) {
+        if (!pose.key().dimension().equals(observerDimension)) return false;
         double range = radius + (known ? 64 : 0);
         return observer.player.distanceToSqr(pose.x(), pose.y(), pose.z()) <= range * range;
     }
 
-    private boolean removeSubLevels(Observer observer, boolean enabled, int radius, int remaining) {
+    private boolean removeSubLevels(Observer observer, String observerDimension, boolean enabled, int radius, int remaining) {
         int retained = 0;
         for (var it = observer.subLevels.values().iterator(); it.hasNext();) {
             var known = it.next(); var current = subLevels.get(known.pose.key());
-            if (enabled && retained < remaining && current != null && subLevelEligible(observer, current, radius, true)) { retained++; continue; }
+            if (enabled && retained < remaining && current != null && subLevelEligible(observer, observerDimension, current, radius, true)) { retained++; continue; }
             if (!control(observer, new ObjectPackets.Removed(observer.epoch, known.handle, tick), 32)) return false;
             it.remove();
         }
@@ -713,10 +726,10 @@ public final class ObjectServer {
         return true;
     }
 
-    private boolean addSubLevels(Observer observer, int radius, int capacity, boolean one) {
+    private boolean addSubLevels(Observer observer, String observerDimension, int radius, int capacity, boolean one) {
         for (var pose : subLevels.values()) {
             if (observer.size() >= capacity) break;
-            if (observer.subLevels.containsKey(pose.key()) || !subLevelEligible(observer, pose, radius, false)) continue;
+            if (observer.subLevels.containsKey(pose.key()) || !subLevelEligible(observer, observerDimension, pose, radius, false)) continue;
             int handle = observer.nextHandle = Math.incrementExact(observer.nextHandle);
             if (!control(observer, new SubLevelPackets.Added(observer.epoch, handle, pose), SubLevelPackets.poseBytes(pose))) return false;
             observer.subLevels.put(pose.key(), new SubLevelKnown(handle, pose));
@@ -766,8 +779,9 @@ public final class ObjectServer {
         var backend = SableSources.shapes();
         if (backend == null || !observer.enabled || !DistantConfig.SERVER_OBJECTS.get()) { observer.subLevelShapes.clear(); return; }
         pruneSubLevelShapes(observer);
+        if (observer.subLevelShapes.isEmpty()) return;
         var sends = new ArrayList<>(observer.subLevelShapes.entrySet());
-        int first = sends.isEmpty() ? 0 : Math.floorMod(observer.subLevelShapeCursor++, sends.size());
+        int first = Math.floorMod(observer.subLevelShapeCursor++, sends.size());
         boolean sent = false;
         for (int i = 0; i < sends.size(); i++) {
             var item = sends.get((first + i) % sends.size());

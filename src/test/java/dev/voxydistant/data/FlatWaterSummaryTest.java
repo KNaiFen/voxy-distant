@@ -82,6 +82,60 @@ class FlatWaterSummaryTest {
         assertSame(random, uncompressed.bytes());
         assertArrayEquals(raw, ColumnCodec.uncompress(compressed));
     }
+    @Test void byteSlicesMatchDecodeAndEncodeForEveryLevelAndOwnTheirOutput() {
+        var air=net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        var water=net.minecraft.world.level.block.Blocks.WATER.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL,3);
+        var stone=net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+        var sections=new long[5][5][];
+        for(int s=0;s<sections.length;s++)for(int l=0;l<5;l++){
+            var values=sections[s][l]=new long[4096>>(3*l)];
+            for(int i=0;i<values.length;i++)values[i]=FlatWaterSummary.withCode(
+                    LodColumn.voxel((2*i+s+l)%3,(i/7+s+l)%3,i&255,(i+s)&15),i%((1<<l)+2));
+        }
+        var column=new LodColumn(-33,90,-4,0x1_0234_5678L,List.of(air,water,stone),
+                List.of("minecraft:plains","minecraft:desert","minecraft:forest"),sections);
+        byte[] raw=ColumnCodec.encodeRaw(column,31);
+        var packed=ColumnCodec.compress(raw,1);
+        assertTrue(packed.compressed());
+        byte[] expanded=ColumnCodec.uncompress(packed);
+        var decoded=ColumnCodec.decodeRaw(raw,31);
+        var small=new LodColumn(0,0,0,8,List.of(air),List.of("a"),new long[][][]{{null,null,null,null,{0}}});
+        byte[] smallRaw=ColumnCodec.encodeRaw(small,16);
+        byte[] zipped=com.github.luben.zstd.Zstd.compress(smallRaw);
+        var smallPacked=new ColumnCodec.Encoded(true,smallRaw.length,zipped);
+        for(int mask:new int[]{1,2,4,8,16,21,31}){
+            for(boolean batch:new boolean[]{true,false}){
+                var slices=ColumnCodec.extractLevels(packed,mask,batch,1);
+                assertEquals(column.version(),slices.version());assertEquals(31,slices.mask());
+                assertEquals(5,slices.encodings().length);
+                var tiny=ColumnCodec.extractLevels(smallPacked,31,false,1).encoding(4);
+                assertFalse(tiny.compressed());
+                ColumnCodec.extractLevels(packed,31,false,1);
+                assertArrayEquals(smallRaw,tiny.bytes());
+                for(int level=0;level<5;level++){
+                    var encoding=slices.encoding(level);
+                    if((mask&(1<<level))==0)assertNull(encoding);
+                    else assertArrayEquals(ColumnCodec.encodeRaw(decoded,1<<level),ColumnCodec.uncompress(encoding));
+                }
+            }
+        }
+        assertArrayEquals(raw,expanded);
+        byte[] trailing=Arrays.copyOf(smallRaw,smallRaw.length+1);
+        assertThrows(IllegalArgumentException.class,()->ColumnCodec.extractLevels(new ColumnCodec.Encoded(false,trailing.length,trailing),0,true,1));
+        byte[] truncated=Arrays.copyOf(smallRaw,smallRaw.length-1);
+        assertThrows(IllegalArgumentException.class,()->ColumnCodec.extractLevels(new ColumnCodec.Encoded(false,truncated.length,truncated),0,true,1));
+    }
+    @Test void batchRawFallbackDoesNotExposeReusableBufferOrTrailingBytes(){
+        byte[] random=new byte[257];new java.util.Random(13).nextBytes(random);
+        var first=BatchCodec.encode(List.of(random),1);
+        assertFalse(first.compressed());
+        var tiny=BatchCodec.encode(List.of(new byte[]{101}),1);
+        assertFalse(tiny.compressed());
+        BatchCodec.encode(List.of(new byte[511]),1);
+        assertArrayEquals(new byte[]{0,0,0,1,0,0,0,1,101},tiny.bytes());
+        assertArrayEquals(ByteBuffer.allocate(8+random.length).putInt(1).putInt(random.length).put(random).array(),first.bytes());
+    }
     @Test void legacyCacheUpgradesOnceAndNetworkRejectsInvalidHeight() {
         var water = net.minecraft.world.level.block.Blocks.WATER.defaultBlockState();
         var air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
@@ -117,6 +171,7 @@ class FlatWaterSummaryTest {
         } finally {input.release();output.release();}
         byte[] key=LodDatabase.key("minecraft:overworld",-1L,1);
         try(var database=new LodDatabase(directory,8L<<20)){
+            assertNull(ColumnCodec.extractLevels(ColumnCodec.compress(legacy,1),31,true,1));
             database.storeColumn(key,LodDatabase.pack(ColumnCodec.compress(legacy,1)),10,31);
             var upgraded=database.readColumn(key,database.get(key),31);
             assertEquals(9,FlatWaterSummary.code(upgraded.sections()[0][4][0]));
@@ -126,6 +181,7 @@ class FlatWaterSummaryTest {
             database.readColumn(key,first,31);
             assertArrayEquals(first,database.get(key));
             byte[] schema2=ColumnCodec.uncompress(LodDatabase.unpack(first));ByteBuffer.wrap(schema2).putInt(2);
+            assertNull(ColumnCodec.extractLevels(ColumnCodec.compress(schema2,1),16,true,1));
             database.storeColumn(key,LodDatabase.pack(ColumnCodec.compress(schema2,1)),10,31);
             assertEquals(9,FlatWaterSummary.code(database.readColumn(key,database.get(key),31).sections()[0][4][0]));
             assertEquals(3,ByteBuffer.wrap(ColumnCodec.uncompress(LodDatabase.unpack(database.get(key)))).getInt());

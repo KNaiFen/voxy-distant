@@ -14,6 +14,8 @@
     "ServerBlockMixin",
     "ServerChunkCacheBlockChangeMixin",
     "ServerLightMixin",
+    "ServerLightStorageMixin",
+    "SkyLightFillMixin",
     "VanillaSendMixin",
     "SectionPacketAccessor",
     "ConnectionReadMixin",

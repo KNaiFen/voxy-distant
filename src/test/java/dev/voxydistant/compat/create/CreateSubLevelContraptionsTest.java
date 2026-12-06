@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -29,6 +30,13 @@ class CreateSubLevelContraptionsTest {
         var boot = net.minecraft.server.Bootstrap.class.getDeclaredField("isBootstrapped");
         boot.setAccessible(true);
         if (!boot.getBoolean(null)) { boot.setBoolean(null, true); net.minecraft.core.registries.BuiltInRegistries.bootStrap(); }
+    }
+
+    @Test void emptyAttachedAndNoPlotKeepOriginalRadius() {
+        var key = new SubLevelData.Key(new UUID(0, 1), "minecraft:overworld");
+        var pose = new SubLevelData.Pose(key, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 13.25f, 1, false);
+        assertEquals(new CreateSubLevelContraptions.Sample(List.of(), 0L, pose.boundingRadius()),
+                CreateSubLevelContraptions.sample(null, List.of(), null, pose));
     }
 
     @Test void acceptedPoseIgnoresQuaternionSignAndSubthresholdMotionAcross180Degrees() {

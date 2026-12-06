@@ -175,7 +175,8 @@ public final class DistantConfig {
         return new dev.voxydistant.server.LoadGovernor.Settings(AUTO_THROTTLE.get(), SLOW_MS.get(), PAUSE_MS.get(), RESUME_MS.get(),
                 PAUSE_TPS.get(), RESUME_TPS.get(), SLOW_TICKS.get(), PAUSE_TICKS.get(), RESUME_SECONDS.get(), RECOVERY_SECONDS.get());
     }
-    public static int importThreads() { return IMPORT_THREADS.get()==0?Math.max(1,Math.min(32,Runtime.getRuntime().availableProcessors()-2)):IMPORT_THREADS.get(); }
+    private static final int AVAILABLE_PROCESSORS = Runtime.getRuntime().availableProcessors();
+    public static int importThreads() { return IMPORT_THREADS.get()==0?Math.max(1,Math.min(32,AVAILABLE_PROCESSORS-2)):IMPORT_THREADS.get(); }
     public static long importMemory() { return (IMPORT_MEMORY.get()==0?Math.max(64,Math.min(1024,Runtime.getRuntime().maxMemory()/8/1048576)):IMPORT_MEMORY.get())*1048576L; }
     public static void validateReceiveMemory(int sections,int receiveMiB) {
         long bytes=sections*dev.voxydistant.generation.ChunkSnapshot.RESERVED_BYTES;
@@ -184,7 +185,7 @@ public final class DistantConfig {
         if(snapshot<bytes)throw new IllegalArgumentException("当前维度的完整区块快照需要 "+((bytes+1048575)/1048576)+" MiB，接收缓冲至少设置 "+((bytes*4+1048575)/1048576)+" MiB");
     }
     private static Limits limits(Preset preset, Limits custom) {
-        int c = Runtime.getRuntime().availableProcessors();
+        int c = AVAILABLE_PROCESSORS;
         return switch (preset) {
             case MINIMAL -> new Limits(1, 1, 512, 0.5, 0.5);
             case LOW -> new Limits(1, 2, 1024, 1, 1);

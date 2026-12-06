@@ -25,7 +25,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
 import java.util.TreeMap;
 
 /** Only linked when Create is installed. Sable supplies opaque candidates and plot bounds. */
@@ -42,18 +41,21 @@ public final class CreateSubLevelContraptions {
     private CreateSubLevelContraptions() {}
 
     public static Sample sample(ServerLevel level, Collection<?> attached, AABB plot, SubLevelData.Pose pose) {
-        var candidates = new TreeMap<Integer, AbstractContraptionEntity>();
+        TreeMap<Integer, AbstractContraptionEntity> candidates = null;
         for (Object candidate : attached) {
-            if (candidate instanceof AbstractContraptionEntity entity) add(candidates, entity);
-            if (candidates.size() == SubLevelShapeCodec.MAX_CONTRAPTIONS) break;
+            if (candidate instanceof AbstractContraptionEntity entity) candidates = add(candidates, entity);
+            if (candidates != null && candidates.size() == SubLevelShapeCodec.MAX_CONTRAPTIONS) break;
         }
-        if (plot != null && candidates.size() < SubLevelShapeCodec.MAX_CONTRAPTIONS) {
+        if (plot != null && (candidates == null || candidates.size() < SubLevelShapeCodec.MAX_CONTRAPTIONS)) {
             for (var entity : level.getEntitiesOfClass(AbstractContraptionEntity.class, plot)) {
                 Vec3 anchor = entity.getAnchorVec();
-                if (anchor.x >= plot.minX && anchor.x < plot.maxX && anchor.z >= plot.minZ && anchor.z < plot.maxZ) add(candidates, entity);
-                if (candidates.size() == SubLevelShapeCodec.MAX_CONTRAPTIONS) break;
+                if (anchor.x >= plot.minX && anchor.x < plot.maxX && anchor.z >= plot.minZ && anchor.z < plot.maxZ) {
+                    candidates = add(candidates, entity);
+                    if (candidates != null && candidates.size() == SubLevelShapeCodec.MAX_CONTRAPTIONS) break;
+                }
             }
         }
+        if (candidates == null) return new Sample(List.of(), 0L, pose.boundingRadius());
         var parts = new ArrayList<Part>(candidates.size());
         long fingerprint = 0;
         double radiusSquared = pose.boundingRadius() * (double) pose.boundingRadius();
@@ -90,9 +92,13 @@ public final class CreateSubLevelContraptions {
         return Math.abs(a.dot(b)) < MIN_POSE_DOT || at.distanceSquared(bt) >= MIN_TRANSLATION_SQUARED;
     }
 
-    private static void add(Map<Integer, AbstractContraptionEntity> candidates, AbstractContraptionEntity entity) {
+    private static TreeMap<Integer, AbstractContraptionEntity> add(TreeMap<Integer, AbstractContraptionEntity> candidates, AbstractContraptionEntity entity) {
         if (!(entity instanceof CarriageContraptionEntity) && entity.isAlive() && entity.getContraption() != null
-                && !entity.getContraption().getBlocks().isEmpty()) candidates.putIfAbsent(entity.getId(), entity);
+                && !entity.getContraption().getBlocks().isEmpty()) {
+            if (candidates == null) candidates = new TreeMap<>();
+            candidates.putIfAbsent(entity.getId(), entity);
+        }
+        return candidates;
     }
 
     private static Part transform(AbstractContraptionEntity entity, Contraption contraption) {

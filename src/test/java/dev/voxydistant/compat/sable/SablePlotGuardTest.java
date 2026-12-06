@@ -325,6 +325,57 @@ class SablePlotGuardTest {
         }
     }
 
+    @Test void boundsChangeSamplesCreateBeforeAdvancingOnAnOffTick(@TempDir Path directory) throws Exception {
+        try (var f = new Fixture(new SableStore(directory), false)) {
+            var ship = f.ship();
+            var bridge = field(SableSources.class, "bridge").get(f.sources);
+            set(SableBridge.Server.class, bridge, "serverPlotClass", Ship.class);
+            set(SableBridge.Server.class, bridge, "getContraptions", Fixture.virtual(Ship.class, "contraptions", Collection.class));
+            var sample = SableSources.class.getDeclaredMethod("sample", ServerLevel.class, SubLevelData.Key.class,
+                    Object.class, boolean.class, boolean.class);
+            sample.setAccessible(true);
+            var source = sample.invoke(f.sources, level, ship.key(), ship, false, true);
+            var version = field(source.getClass(), "version");
+            assertEquals(1, version.getInt(source));
+            assertEquals(1, ship.contraptionSamples);
+
+            set(MinecraftServer.class, f.server, "tickCount", 11);
+            SableSources.serverTick();
+            sample.invoke(f.sources, level, ship.key(), ship, false, true);
+            assertEquals(1, ship.contraptionSamples);
+
+            set(MinecraftServer.class, f.server, "tickCount", 31);
+            SableSources.serverTick();
+            ship.bounds = new ClientSableView.Bounds(0, 0, 0, 2, 0, 0);
+            sample.invoke(f.sources, level, ship.key(), ship, false, true);
+            assertEquals(2, ship.contraptionSamples);
+            assertEquals(2, version.getInt(source));
+            assertEquals(ship.bounds, field(source.getClass(), "bounds").get(source));
+
+            sample.invoke(f.sources, level, ship.key(), ship, true, true);
+            assertEquals(3, ship.contraptionSamples);
+        }
+    }
+
+    @Test void copyPosesKeepsDormantSourcesWhenBridgeFails(@TempDir Path directory) throws Exception {
+        var store = new SableStore(directory);
+        var saved = seed(store, UUID.randomUUID(), 1);
+        try (var f = new Fixture(store, false)) {
+            var live = f.ship();
+            f.sample(live);
+            var target = new LinkedHashMap<SubLevelData.Key, SubLevelData.Pose>();
+            SableSources.copyPosesInto(target);
+            assertEquals(List.of(saved.key(), live.key()), List.copyOf(target.keySet()));
+            assertFalse(target.get(live.key()).dormant());
+
+            SableBridge.Capability.SERVER.failed.set(true);
+            target.clear();
+            SableSources.copyPosesInto(target);
+            assertEquals(Set.of(saved.key()), target.keySet());
+            assertTrue(target.get(saved.key()).dormant());
+        }
+    }
+
     @Test void forceSampleRefreshesVersionAndLateUnloadCannotPublishOverReload(@TempDir Path directory) throws Exception {
         try (var f = new Fixture(new SableStore(directory), false)) {
             var first = f.ship();
@@ -404,7 +455,7 @@ class SablePlotGuardTest {
         boolean hasPose = true;
         RuntimeException failure;
         long sampleNanos, holdersNanos;
-        int captures;
+        int captures, contraptionSamples;
         Ship(AtomicLong clock) { this.clock = clock; }
         UUID id() { return id; }
         SubLevelData.Key key() { return new SubLevelData.Key(id, "minecraft:overworld"); }
@@ -414,6 +465,7 @@ class SablePlotGuardTest {
             return hasPose ? this : null;
         }
         Collection<?> chunks() { captures++; clock.addAndGet(holdersNanos); return holders; }
+        Collection<?> contraptions() { contraptionSamples++; return List.of(); }
         Object bounds() { return bounds; }
     }
 

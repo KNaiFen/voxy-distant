@@ -191,6 +191,7 @@ public final class SableSources {
     }
 
     private void discoverLive() {
+        boolean createLoaded = Platform.isLoaded("create");
         for (var level : server.getAllLevels()) {
             Object container = bridge.container(level);
             if (container == null) continue;
@@ -198,7 +199,7 @@ public final class SableSources {
                 bridge.observe(container, (subLevel, unload) -> onRemoved(level, subLevel, unload));
             if (scan != null) continue;
             for (Object subLevel : bridge.all(container)) {
-                try { if (!bridge.removed(subLevel)) sample(level, key(level, bridge.id(subLevel)), subLevel, false); }
+                try { if (!bridge.removed(subLevel)) sample(level, key(level, bridge.id(subLevel)), subLevel, false, createLoaded); }
                 catch (RuntimeException | LinkageError e) {
                     if (SableBridge.serverFailed()) return;
                     warn("sample a sublevel", e);
@@ -227,13 +228,22 @@ public final class SableSources {
     }
 
     private Source sample(ServerLevel level, SubLevelData.Key key, Object subLevel, boolean force) {
+        return sample(level, key, subLevel, force, Platform.isLoaded("create"));
+    }
+
+    private Source sample(ServerLevel level, SubLevelData.Key key, Object subLevel, boolean force, boolean createLoaded) {
         Object plot = bridge.plot(subLevel);
         var bounds = bridge.plotBounds(plot);
         if (!bounds.nonempty()) return null;
-        return sample(level, key, subLevel, force, plot, bounds);
+        return sample(level, key, subLevel, force, plot, bounds, createLoaded);
     }
 
     private Source sample(ServerLevel level, SubLevelData.Key key, Object subLevel, boolean force, Object plot, ClientSableView.Bounds bounds) {
+        return sample(level, key, subLevel, force, plot, bounds, Platform.isLoaded("create"));
+    }
+
+    private Source sample(ServerLevel level, SubLevelData.Key key, Object subLevel, boolean force, Object plot, ClientSableView.Bounds bounds,
+                          boolean createLoaded) {
         var source = sources.get(key);
         if (source == null) source = new Source();
         boolean newInstance = source.live != subLevel;
@@ -244,7 +254,8 @@ public final class SableSources {
         float radius = pose.boundingRadius();
         var parts = source.parts;
         boolean moved = false;
-        if (Platform.isLoaded("create")) {
+        if (!bounds.equals(source.bounds)) { source.dirtyRevision++; source.lastDirtyTick = tick; }
+        if (createLoaded && (newInstance || force || (tick & 3) == 0 || source.dirtyRevision != source.versionRevision)) {
             var sampled = CreateSubLevelContraptions.sample(level, bridge.contraptions(plot), bridge.plotChunkBounds(plot, bounds), pose);
             if (source.fingerprint != sampled.fingerprint()) {
                 source.dirtyRevision++; source.lastDirtyTick = tick;
@@ -253,7 +264,6 @@ public final class SableSources {
             parts = sampled.parts(); radius = sampled.radius();
             moved = CreateSubLevelContraptions.moved(source.parts, parts);
         }
-        if (!bounds.equals(source.bounds)) { source.dirtyRevision++; source.lastDirtyTick = tick; }
         boolean capturing = capture != null && capture.key.object().equals(key) && capture.live == subLevel
                 && capture.revision == source.dirtyRevision && capture.key.version() == source.version;
         if (newInstance || advanceVersion(source.dirtyRevision != source.versionRevision, moved, capturing, force,
@@ -265,8 +275,9 @@ public final class SableSources {
         }
         source.live = subLevel; source.bounds = bounds; source.level = level;
         if (!newInstance && source.pose.shapeVersion() == source.version) radius = Math.max(radius, source.pose.boundingRadius());
-        source.pose = new SubLevelData.Pose(key, tick, pose.x(), pose.y(), pose.z(), pose.qx(), pose.qy(), pose.qz(), pose.qw(),
-                pose.rx(), pose.ry(), pose.rz(), radius, source.version, false);
+        source.pose = radius == pose.boundingRadius() && source.version == pose.shapeVersion() ? pose
+                : new SubLevelData.Pose(key, tick, pose.x(), pose.y(), pose.z(), pose.qx(), pose.qy(), pose.qz(), pose.qw(),
+                        pose.rx(), pose.ry(), pose.rz(), radius, source.version, false);
         if (newInstance) sources.put(key, source);
         return source;
     }
@@ -441,6 +452,13 @@ public final class SableSources {
         var result = new ArrayList<SubLevelData.Pose>(active.sources.size());
         for (var source : active.sources.values()) if (source.live == null || liveAvailable) result.add(source.pose);
         return result;
+    }
+
+    public static void copyPosesInto(Map<SubLevelData.Key, SubLevelData.Pose> target) {
+        var active = instance;
+        if (active == null) return;
+        boolean liveAvailable = !SableBridge.serverFailed();
+        for (var source : active.sources.values()) if (source.live == null || liveAvailable) target.put(source.pose.key(), source.pose);
     }
 
     public static UnavailableReason unavailable(SableShapes.Key key) {

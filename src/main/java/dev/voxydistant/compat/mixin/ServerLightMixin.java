@@ -1,5 +1,6 @@
 package dev.voxydistant.compat.mixin;
 
+import dev.voxydistant.compat.LightStorageChanges;
 import dev.voxydistant.server.RemoteServer;
 import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.*;
@@ -12,5 +13,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class ServerLightMixin {
     @Shadow @Final private ServerLevel level;
     @Inject(method="onLightUpdate",at=@At("HEAD"))
-    private void distant$light(LightLayer layer,SectionPos pos,CallbackInfo ci){RemoteServer.lightDirty(level,pos.x(),pos.z());}
+    private void distant$light(LightLayer layer,SectionPos pos,CallbackInfo ci){
+        if(LightStorageChanges.LOAD_NOTIFICATION.get()!=pos)RemoteServer.lightDirty(level,pos.x(),pos.z());
+    }
 }
