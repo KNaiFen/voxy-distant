@@ -54,10 +54,11 @@ public final class RemoteClient {
         Session s=session;
         if(maintenancePaused==message.paused())return;
         maintenancePaused=message.paused();
-        if(s!=null)s.receive(()->maintenance(s,message.paused()));
+        if(s!=null)s.receive(()->{try{maintenance(s,message.paused());}catch(RuntimeException e){failed(s,e);}});
     }
     private static void maintenance(Session s,boolean paused){
-        if(s.closed)return;
+        if(s.closed||s.failed.get())return;
+        s.saves.finish();
         s.epoch=sequence.incrementAndGet();s.generation++;s.pending.clear();s.checked.clear();s.invalid.clear();s.retries.clear();s.fullRetry.clear();s.budgetInsufficient.clear();
         synchronized(s.assemblies){
             for(var a:s.assemblies.values())s.memory.addAndGet(-a.reservation);s.assemblies.clear();
@@ -285,7 +286,7 @@ public final class RemoteClient {
         catch(Throwable t){engine.releaseRef();throw t;}
     }
     private static boolean ownsCoverage(Session s){
-        return session==s&&!s.closed&&DistantConfig.RECEIVE.get();
+        return session==s&&!s.closed&&!s.failed.get()&&DistantConfig.RECEIVE.get();
     }
     private static boolean configureCoverage(Session s,int indexMiB){
         var coverage=VoxyBridge.coverage(s.engine);
@@ -328,7 +329,10 @@ public final class RemoteClient {
             for(var retry:s.retries.oldest(4))DebugLog.log("CLIENT retry_wait epoch={} x={} z={} desired={} attempts={} urgent={} remaining_ms={}",s.epoch,ChunkPos.getX(retry.position()),ChunkPos.getZ(retry.position()),retry.desired(),retry.attempts(),retry.urgent(),DebugLog.millis(Math.max(0,retry.due()-now)));
         }
         s.scanning=s.discovery.busy();s.invalidCount=s.invalid.size();s.retryCount=s.retries.size();
-        if(s.ticks%20==0){long timing=DebugLog.start();VoxyBridge.coverage(s.engine).checkpointIfDue(s.engine.storage::flush);DebugLog.end(CLIENT_CHECKPOINT,timing);}
+        if(s.ticks%20==0){
+            s.saves.finish();
+            long timing=DebugLog.start();VoxyBridge.coverage(s.engine).checkpointIfDue(s.engine.storage::flush);DebugLog.end(CLIENT_CHECKPOINT,timing);
+        }
         if(maintenancePaused)return;
         int x=input.x(),z=input.z(),view=input.view(),requested=input.requested();
         boolean teleport=s.x!=Integer.MIN_VALUE&&(Math.abs((long)x-s.x)>32||Math.abs((long)z-s.z)>32);
@@ -352,7 +356,7 @@ public final class RemoteClient {
         if(s.x==Integer.MIN_VALUE||s.shape==null||teleport||s.radius!=radius||s.view!=view||s.movementRevision!=motion.revision()) {
             if(DebugLog.enabled())DebugLog.log("CLIENT move epoch={} from_x={} from_z={} x={} z={} generation={} radius={} view={}",s.epoch,s.x,s.z,x,z,s.generation+1,radius,view);
             s.x=x;s.z=z;s.radius=radius;s.view=view;s.generation++;s.preempted=0;
-            if(teleport){s.epoch=sequence.incrementAndGet();s.pending.clear();s.checked.clear();s.invalid.clear();s.retries.clear();s.fullRetry.clear();s.budgetInsufficient.clear();synchronized(s.assemblies){for(var a:s.assemblies.values())s.memory.addAndGet(-a.reservation);s.assemblies.clear();for(var a:s.batchAssemblies.values())s.memory.addAndGet(-a.reservation);s.batchAssemblies.clear();s.discardedBatches.clear();}}
+            if(teleport){s.saves.finish();s.epoch=sequence.incrementAndGet();s.pending.clear();s.checked.clear();s.invalid.clear();s.retries.clear();s.fullRetry.clear();s.budgetInsufficient.clear();synchronized(s.assemblies){for(var a:s.assemblies.values())s.memory.addAndGet(-a.reservation);s.assemblies.clear();for(var a:s.batchAssemblies.values())s.memory.addAndGet(-a.reservation);s.batchAssemblies.clear();s.discardedBatches.clear();}}
             if(teleport){s.discovery.reset();s.regionQueries.clear();}
             s.movementRevision=motion.revision();s.shape=motion.shape(radius,s.hello.radius()).precision(requested==0?1:(double)radius/requested);s.discovery.move(s.shape);
             var regionCancels=new ArrayList<Long>();for(var it=s.regionQueries.entrySet().iterator();it.hasNext();){var entry=it.next();var r=entry.getValue().region();if(s.discovery.regions.get(RegionDiscovery.key(r.x,r.z))!=r){regionCancels.add(entry.getKey());it.remove();}}
@@ -719,7 +723,7 @@ public final class RemoteClient {
         long queued=DebugLog.start();s.receive(()->{DebugLog.end(CLIENT_RECEIVE_QUEUE,queued);batchFragment(s,f);});
     }
     private static void batchFragment(Session s,Protocol.BatchFragment f){
-        if(s.closed||f.epoch()!=s.epoch)return;
+        if(s.closed||s.failed.get()||f.epoch()!=s.epoch)return;
         try {
             ColumnCodec.bounded(f.totalLength(),1,ColumnCodec.MAX_BYTES);ColumnCodec.bounded(f.rawLength(),1,ColumnCodec.MAX_BYTES);
             ColumnCodec.bounded(f.offset(),0,f.totalLength());if(f.bytes().length==0||f.bytes().length>f.totalLength()-f.offset())throw new IllegalArgumentException("Invalid batch fragment range");
@@ -813,23 +817,29 @@ public final class RemoteClient {
                                 if(column!=null){
                                     prepared[i-start]=null;
                                     boolean applied=CoarseLodReceiver.applyPrepared(s.engine,column,true,s.saves,
-                                            ()->canApply(s,f.epoch(),p,m.requestId(),column.column().version()),complete.trace);
+                                            ()->canApply(s,f.epoch(),p,m.requestId(),column.column().version()),complete.trace,true);
                                     if(applied)s.applied++;
                                     if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} raw_bytes={} applied={}",f.epoch(),f.transfer(),m.x(),m.z(),m.requestId(),m.level(),m.version(),s.versions.getOrDefault(p,0L),m.rawLength(),applied);
                                 }
                                 completed(s,f.epoch(),p,m.requestId(),m.version(),"batch");
                             }
+                            s.saves.flushIfFull();
                         }
                     }
                     result="ok";
                 }catch(RuntimeException e){
                     result="failed";
                     for(var member:complete.header.members())failedRequest(s,f.epoch(),member.x(),member.z(),member.requestId());
-                    failed(s,e);
+                    failBatch(s,e);
                 }
                 finally{long paced=System.nanoTime();pace(s,started+complete.trace.lockWait);complete.trace.applied(started,paced,result);s.memory.addAndGet(-complete.reservation);if(session==s&&s.epoch==f.epoch()){complete.trace.receipt();sendToServer(s,new Protocol.Receipt(f.epoch(),f.transfer()));}}
             }
-        }catch(RuntimeException e){failed(s,e);}
+        }catch(RuntimeException e){failBatch(s,e);}
+    }
+    private static void failBatch(Session s,RuntimeException e){
+        try{s.saves.finish();}
+        catch(RuntimeException sup){e.addSuppressed(sup);}
+        failed(s,e);
     }
     public static void abort(Protocol.Abort a){Session s=session;if(s!=null)s.receive(()->{try{abort(s,a);}catch(RuntimeException e){failed(s,e);}});}
     private static void abort(Session s,Protocol.Abort a){if(s.closed||s.epoch!=a.epoch())return;synchronized(s.assemblies){s.discardedBatches.remove(a.transfer());Assembly removed=s.assemblies.remove(a.transfer());if(removed!=null){s.memory.addAndGet(-removed.reservation);long p=ChunkPos.asLong(removed.header.x(),removed.header.z());if(currentRequest(s,p,removed.header.requestId())){s.pending.remove(p);s.invalid.add(p);}}BatchAssembly batch=s.batchAssemblies.remove(a.transfer());if(batch!=null){s.memory.addAndGet(-batch.reservation);for(var m:batch.header.members()){long p=ChunkPos.asLong(m.x(),m.z());if(currentRequest(s,p,m.requestId())){s.pending.remove(p);s.invalid.add(p);}}}}sendToServer(s,new Protocol.Receipt(a.epoch(),a.transfer()));}
@@ -1041,7 +1051,7 @@ public final class RemoteClient {
         // Retire only a queued predecessor after the new immutable capture exists.
         DebugLog.count(CLIENT_SNAPSHOT_CAPTURE);s.latestSnapshots.put(key,snapshot);
         if(!s.offer(()->{
-            long started=0;try{synchronized(VoxyBridge.coverage(s.engine)){if(!s.closed&&s.epoch==epoch&&version>=s.versions.getOrDefault(p,0L)){if(s.latestSnapshots.get(key)==snapshot){started=System.nanoTime();VoxyBridge.ingestRemote(s.engine,snapshot,version);var stamp=VoxyBridge.coverage(s.engine).directoryColumn(x,z);s.discovery.updated(p,stamp.version()>=s.versions.getOrDefault(p,0L)?stamp:new CoverageStore.Stamp(0,5));}else DebugLog.count(CLIENT_SNAPSHOT_SUPERSEDED);}}}
+            long started=0;try{synchronized(VoxyBridge.coverage(s.engine)){if(ownsCoverage(s)&&s.epoch==epoch&&version>=s.versions.getOrDefault(p,0L)){if(s.latestSnapshots.get(key)==snapshot){started=System.nanoTime();VoxyBridge.ingestRemote(s.engine,snapshot,version);var stamp=VoxyBridge.coverage(s.engine).directoryColumn(x,z);s.discovery.updated(p,stamp.version()>=s.versions.getOrDefault(p,0L)?stamp:new CoverageStore.Stamp(0,5));}else DebugLog.count(CLIENT_SNAPSHOT_SUPERSEDED);}}}
             catch(RuntimeException e){failed(s,e);}finally{s.latestSnapshots.remove(key,snapshot);if(started!=0)pace(s,started);s.memory.addAndGet(-bytes);s.snapshotMemory.addAndGet(-bytes);}
         })){
             s.latestSnapshots.remove(key,snapshot);

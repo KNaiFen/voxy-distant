@@ -12,7 +12,7 @@ import java.util.function.BooleanSupplier;
 @Mixin(value=CoarseLodReceiver.class,remap=false)
 public class ReceiveMetricsMixin {
     @Inject(method="applyPrepared",at=@At("HEAD"))
-    private static void start(WorldEngine engine,CoarseLodReceiver.PreparedColumn prepared,boolean authoritative,CoarseLodReceiver.Batch batch,BooleanSupplier current,DebugLog.ReceiveTrace trace,CallbackInfoReturnable<Boolean> ci){LodMetrics.begin(2);}
+    private static void start(WorldEngine engine,CoarseLodReceiver.PreparedColumn prepared,boolean authoritative,CoarseLodReceiver.Batch batch,BooleanSupplier current,DebugLog.ReceiveTrace trace,boolean deferSave,CallbackInfoReturnable<Boolean> ci){LodMetrics.begin(2);}
     @Inject(method="applyPrepared",at=@At("RETURN"))
-    private static void end(WorldEngine engine,CoarseLodReceiver.PreparedColumn prepared,boolean authoritative,CoarseLodReceiver.Batch batch,BooleanSupplier current,DebugLog.ReceiveTrace trace,CallbackInfoReturnable<Boolean> ci){if(ci.getReturnValueZ())LodMetrics.end(2,prepared.column().minimumLevel(),0,0);}
+    private static void end(WorldEngine engine,CoarseLodReceiver.PreparedColumn prepared,boolean authoritative,CoarseLodReceiver.Batch batch,BooleanSupplier current,DebugLog.ReceiveTrace trace,boolean deferSave,CallbackInfoReturnable<Boolean> ci){if(ci.getReturnValueZ())LodMetrics.end(2,prepared.column().minimumLevel(),0,0);}
 }

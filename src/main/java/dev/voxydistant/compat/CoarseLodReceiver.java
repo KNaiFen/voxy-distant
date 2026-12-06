@@ -26,6 +26,7 @@ public final class CoarseLodReceiver {
     public static final class Batch {
         private final RemoteLodWorld.Batch nativeBatch;
         public Batch(WorldEngine world){nativeBatch=new RemoteLodWorld.Batch(world);}
+        public void flushIfFull(){nativeBatch.flushIfFull();}
         public void finish(){nativeBatch.finish();}
     }
     public static void receive(WorldEngine world,LodColumn column,RegistryAccess registries) {
@@ -48,7 +49,7 @@ public final class CoarseLodReceiver {
                 trace.lockWait+=System.nanoTime()-lock;
                 DebugLog.end(CLIENT_COVERAGE_LOCK,DebugLog.enabled()?lock:0);
             }
-            return applyPrepared(world,prepared,authoritative,batch,current,trace);
+            return applyPrepared(world,prepared,authoritative,batch,current,trace,false);
         }
     }
 
@@ -77,9 +78,9 @@ public final class CoarseLodReceiver {
         return new PreparedColumn(column,states,biomes);
     }
 
-    /** Caller holds the world's coverage lock. Each column publishes and enqueues its own saves. */
+    /** Caller holds the world's coverage lock. A borrowed batch can retain saves after publication. */
     public static boolean applyPrepared(WorldEngine world,PreparedColumn prepared,boolean authoritative,Batch batch,
-                                        BooleanSupplier current,DebugLog.ReceiveTrace trace) {
+                                        BooleanSupplier current,DebugLog.ReceiveTrace trace,boolean deferSave) {
         if(current!=null&&!current.getAsBoolean())return false;
         long apply=trace==null?0:DebugLog.start();
         var coverage=VoxyBridge.coverage(world);var scratch=BUFFER.get();
@@ -93,8 +94,10 @@ public final class CoarseLodReceiver {
             }
         }
         var nativeBatch=batch==null?new RemoteLodWorld.Batch(world):batch.nativeBatch;
+        boolean published=false;
+        long publish;
         try {
-            long voxels=DebugLog.start(), publish;
+            long voxels=DebugLog.start();
             coverage.restrict(column.x(),column.z(),column.minY(),maxY,column.version(),authoritative);
             coverage.meshBegin(column.x(),column.z(),column.minY(),maxY);
             try {
@@ -125,10 +128,13 @@ public final class CoarseLodReceiver {
                 DebugLog.end(CLIENT_VOXELS,voxels);publish=DebugLog.start();
                 nativeBatch.publish();
             }finally{coverage.meshEnd(world,column.x(),column.z(),column.minY(),maxY);}
-            // Native abort clears all pending nodes, including published ones.
-            // Enqueue this column's saves before borrowing the batch for another column.
-            nativeBatch.finish();DebugLog.end(CLIENT_PUBLISH_SAVE,publish);
-        }finally{nativeBatch.abort();}
+            published=true;
+        }finally{if(!published)nativeBatch.abort();}
+        if(!deferSave||batch==null){
+            try{nativeBatch.finish();}
+            catch(RuntimeException|Error e){nativeBatch.abort();throw e;}
+        }
+        DebugLog.end(CLIENT_PUBLISH_SAVE,publish);
         if(trace!=null){trace.apply+=DebugLog.end(CLIENT_APPLY,apply);trace.applied++;}
         return true;
     }

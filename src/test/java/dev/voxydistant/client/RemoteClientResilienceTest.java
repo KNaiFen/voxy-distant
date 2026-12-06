@@ -574,20 +574,83 @@ class RemoteClientResilienceTest {
         assertEquals(0,((java.util.concurrent.atomic.AtomicLong)state("memory")).get());
     }
 
+    @Test void adjacentBatchFragmentsPublishImmediatelyAndSaveSharedParentsOnceOnTick() throws Exception {
+        var parents=Set.of(CoverageStore.node(2,0,0,0),CoverageStore.node(3,0,0,0),CoverageStore.node(4,0,0,0));
+        var published=new ArrayList<Long>();
+        var saved=new ArrayList<Long>();
+        engine.setDirtyCallback((section,flags,neighbors)->published.add(section.key));
+        engine.setSaveCallback((world,section,nonBlocking,acquired)->{
+            saved.add(section.key);section.setNotDirty();coverage.saved(section.key,coverage.meshGeneration(section.key));return true;
+        });
+        int epoch=state("epoch");
+        for(int x=0;x<2;x++){
+            applyBatchColumn(epoch,101+x,x,9,2,true);
+            assertEquals(new CoverageStore.Stamp(9,2),coverage.column(x,0,0,1));
+            assertEquals(parents,new HashSet<>(published));
+            assertTrue(saved.isEmpty());
+            published.clear();
+        }
+        field(session.getClass(),"ticks").setInt(session,18);
+        worker.submit(()->{tick(0);return null;}).get(5,TimeUnit.SECONDS);
+        assertTrue(saved.isEmpty());
+        worker.submit(()->{tick(0);return null;}).get(5,TimeUnit.SECONDS);
+        assertEquals(parents,new HashSet<>(saved));
+        assertEquals(parents.size(),saved.size());
+        assertTrue(published.isEmpty());
+        assertHealthy();
+    }
+
+    @Test void failureFencesQueuedBatchBeforeMainThreadClosesSession() throws Exception {
+        var mc=(Minecraft)allocator.allocateInstance(Minecraft.class);
+        var closeTasks=new ConcurrentLinkedQueue<Runnable>();
+        field(Minecraft.class,"instance").set(null,mc);
+        field(Minecraft.class,"gameThread").set(mc,Thread.currentThread());
+        field(net.minecraft.util.thread.BlockableEventLoop.class,"pendingRunnables").set(mc,closeTasks);
+        var saved=new ArrayList<Long>();
+        engine.setSaveCallback((world,section,nonBlocking,acquired)->{
+            saved.add(section.key);section.setNotDirty();coverage.saved(section.key,coverage.meshGeneration(section.key));return true;
+        });
+        blockWorker();
+        var fail=method("failed",session.getClass(),RuntimeException.class);
+        var failure=worker.submit(()->fail.invoke(null,session,new IllegalStateException("test receive failure")));
+        pending(0,1,false);
+        var raw=raw(0,9,2,true);
+        var batch=BatchCodec.encode(List.of(raw),1);
+        RemoteClient.batchFragment(new Protocol.BatchFragment(state("epoch"),103,batch.compressed(),batch.rawLength(),batch.bytes().length,0,
+                List.of(new Protocol.Member(0,0,9,2,1,raw.length)),batch.bytes()));
+        assertEquals(2,worker.getQueue().size());
+        release.countDown();
+        failure.get(5,TimeUnit.SECONDS);
+        worker.submit(()->{}).get(5,TimeUnit.SECONDS);
+
+        assertEquals(1,closeTasks.size());
+        assertFalse((boolean)state("closed"));
+        assertTrue(((AtomicBoolean)state("failed")).get());
+        assertFalse(RemoteClient.handles(engine));
+        assertEquals(0L,(long)state("applied"));
+        assertEquals(new CoverageStore.Stamp(0,5),coverage.column(0,0,0,1));
+        ((CoarseLodReceiver.Batch)state("saves")).finish();
+        assertTrue(saved.isEmpty());
+    }
+
     @Test void batchPreparesAllColumnsBeforeWritingUnderOneCoverageLock() throws Exception {
         var columns=new ArrayList<byte[]>();var members=new ArrayList<Protocol.Member>();
-        for(int x=0;x<4;x++){
-            var column=raw(x,9,2,true);
+        // Each column owns five distinct nodes, so this microbatch crosses the native save threshold.
+        for(int i=0;i<13;i++){
+            int x=i*32;
+            var column=raw(x,9,0,true);
             columns.add(column);pending(x,x+1,false);
-            members.add(new Protocol.Member(x,0,9,2,x+1,column.length));
+            members.add(new Protocol.Member(x,0,9,0,x+1,column.length));
         }
         var metricCount=field(Metric.class,"count");
         var decodes=(LongAdder)metricCount.get(Metric.CLIENT_DECODE);
         var mappings=(LongAdder)metricCount.get(Metric.CLIENT_MAP);
         var locks=(LongAdder)metricCount.get(Metric.CLIENT_COVERAGE_LOCK);
         long beforeDecode=decodes.sum(),beforeMapping=mappings.sum(),beforeLock=locks.sum();
+        var saved=new HashSet<Long>();
         engine.setSaveCallback((world,section,nonBlocking,acquired)->{
             assertTrue(Thread.holdsLock(coverage));
+            assertTrue(saved.add(section.key));
             section.setNotDirty();coverage.saved(section.key,coverage.meshGeneration(section.key));return true;
         });
         var batch=BatchCodec.encode(columns,1);
@@ -606,15 +669,17 @@ class RemoteClientResilienceTest {
                     if(System.nanoTime()>=deadline)fail("receive worker did not wait for coverage");
                     Thread.sleep(1);
                 }
-                assertEquals(5,decodes.sum()-beforeDecode); // One frame decode and four column decodes.
-                assertEquals(4,mappings.sum()-beforeMapping);
+                assertEquals(1+columns.size(),decodes.sum()-beforeDecode); // One frame decode plus one per column.
+                assertEquals(columns.size(),mappings.sum()-beforeMapping);
                 assertEquals(0,locks.sum()-beforeLock);
+                assertTrue(saved.isEmpty());
             }
             worker.submit(()->{}).get(5,TimeUnit.SECONDS);
         }finally{DistantConfig.DEBUG.set(false);}
         assertHealthy();
-        assertEquals(4L,(long)state("applied"));
+        assertEquals((long)columns.size(),(long)state("applied"));
         assertEquals(1,locks.sum()-beforeLock);
+        assertEquals(columns.size()*5,saved.size());
         assertTrue(((Map<?,?>)state("pending")).isEmpty());
     }
 
