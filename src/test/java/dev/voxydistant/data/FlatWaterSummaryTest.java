@@ -136,6 +136,41 @@ class FlatWaterSummaryTest {
         assertArrayEquals(new byte[]{0,0,0,1,0,0,0,1,101},tiny.bytes());
         assertArrayEquals(ByteBuffer.allocate(8+random.length).putInt(1).putInt(random.length).put(random).array(),first.bytes());
     }
+    @Test void boundedColumnSlicesHandleTwoByteIndicesAndBorrowedFrames() {
+        var air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        var stone = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+        var water = net.minecraft.world.level.block.Blocks.WATER.defaultBlockState();
+        var sections = new long[1][5][];
+        var fine = sections[0][0] = new long[4096];
+        for(int i=0;i<fine.length-1;i++)fine[i]=LodColumn.voxel(i%2,0,i%129,0);
+        sections[0][2]=new long[64];
+        Arrays.fill(sections[0][2],FlatWaterSummary.withCode(LodColumn.voxel(1,0,2,0),5));
+        // Encode L0 alone so the last byte is a one-byte index we can replace by a three-byte VarInt.
+        byte[] raw=ColumnCodec.encodeRaw(new LodColumn(-3,-8,-4,17,List.of(air,stone),List.of("minecraft:plains"),sections),1);
+        byte[] middle=new byte[raw.length+19];int off=7;
+        System.arraycopy(raw,0,middle,off,raw.length);
+        assertArrayEquals(fine,ColumnCodec.decodeRaw(middle,off,raw.length,1).sections()[0][0]);
+        assertThrows(IllegalArgumentException.class,()->ColumnCodec.decodeRaw(middle,off,raw.length-1,1));
+        assertThrows(IllegalArgumentException.class,()->ColumnCodec.decodeRaw(middle,off,raw.length-1,0));
+        middle[off+raw.length-1]=(byte)128;
+        assertThrows(IllegalArgumentException.class,()->ColumnCodec.decodeRaw(middle,off,raw.length,1));
+        middle[off+raw.length]=(byte)128;
+        assertArrayEquals(fine,ColumnCodec.decodeRaw(middle,off,raw.length+2,1).sections()[0][0]);
+        assertThrows(IllegalArgumentException.class,()->ColumnCodec.decodeRaw(middle,off,raw.length+3,1));
+
+        byte[] wet=ColumnCodec.encodeRaw(new LodColumn(-3,-8,-4,18,List.of(air,water),List.of("minecraft:plains"),sections),5);
+        var packed=new ColumnCodec.Encoded(true,wet.length,com.github.luben.zstd.Zstd.compress(wet));
+        byte[] borrowed=ColumnCodec.decompressUnowned(packed);
+        var before=ColumnCodec.decodeRaw(borrowed,0,wet.length,31);
+        assertArrayEquals(sections[0][2],before.sections()[0][2]);
+        var saved=ColumnCodec.uncompress(packed);
+        var dry=new ColumnCodec.Encoded(true,raw.length,com.github.luben.zstd.Zstd.compress(raw));
+        assertSame(borrowed,ColumnCodec.decompressUnowned(dry));
+        assertEquals(List.of(air,stone),ColumnCodec.decode(dry).states());
+        assertEquals(List.of(air,water),before.states());
+        assertEquals(List.of(air,water),ColumnCodec.decode(packed).states());
+        assertArrayEquals(wet,saved);
+    }
     @Test void legacyCacheUpgradesOnceAndNetworkRejectsInvalidHeight() {
         var water = net.minecraft.world.level.block.Blocks.WATER.defaultBlockState();
         var air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
@@ -170,6 +205,14 @@ class FlatWaterSummaryTest {
             legacy=new byte[output.readableBytes()];output.readBytes(legacy);
         } finally {input.release();output.release();}
         byte[] key=LodDatabase.key("minecraft:overworld",-1L,1);
+        for(int schema=1;schema<=3;schema++){
+            byte[] framing=schema==1?legacy:modern.clone();ByteBuffer.wrap(framing).putInt(schema);
+            byte[] embedded=new byte[framing.length+17];System.arraycopy(framing,0,embedded,9,framing.length);
+            var decoded=ColumnCodec.decodeRaw(embedded,9,framing.length,21);
+            assertEquals(-1,decoded.x());assertEquals(-1,decoded.z());assertEquals(-1,decoded.minY());
+            assertEquals(21,decoded.mask());
+            for(int l:new int[]{0,2,4})assertArrayEquals(sections[0][l],decoded.sections()[0][l]);
+        }
         try(var database=new LodDatabase(directory,8L<<20)){
             assertNull(ColumnCodec.extractLevels(ColumnCodec.compress(legacy,1),31,true,1));
             database.storeColumn(key,LodDatabase.pack(ColumnCodec.compress(legacy,1)),10,31);

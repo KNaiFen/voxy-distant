@@ -21,6 +21,21 @@ public final class ColumnCodec {
         byte[] compressed = new byte[0], decompressed = new byte[0];
         SliceReader slices;
     }
+    private static final ThreadLocal<StateCache> STATE_CACHE = ThreadLocal.withInitial(StateCache::new);
+    private static final class StateCache {
+        final Map<StateBytes, BlockState> states = new HashMap<>();
+        final StateBytes lookup = new StateBytes();
+        final SliceReader reader = new SliceReader();
+    }
+    private static final class StateBytes {
+        byte[] bytes;
+        int start, end, hash;
+
+        @Override public int hashCode() { return hash; }
+        @Override public boolean equals(Object other) {
+            return other instanceof StateBytes key && Arrays.equals(bytes, start, end, key.bytes, key.start, key.end);
+        }
+    }
     public record Encoded(boolean compressed, int rawLength, byte[] bytes) {}
     public record ExtractResult(long version, int mask, Encoded[] encodings) {
         public Encoded encoding(int level) { return level >= 0 && level < encodings.length ? encodings[level] : null; }
@@ -104,12 +119,17 @@ public final class ColumnCodec {
 
     /** Read and validate every stored level, but only expand requested levels. */
     public static LodColumn decodeLevels(Encoded encoded,int wantedMask) {
-        return decodeRaw(uncompress(encoded),wantedMask);
+        return decodeRaw(decompressUnowned(encoded),0,encoded.rawLength,wantedMask);
     }
 
     public static byte[] uncompress(Encoded encoded) {
         byte[] raw = decompress(encoded);
         return encoded.compressed && encoded.rawLength <= RETAINED_BYTES ? Arrays.copyOf(raw, encoded.rawLength) : raw;
+    }
+
+    /** Consume only the first rawLength bytes before the next decompression on this thread. */
+    public static byte[] decompressUnowned(Encoded encoded) {
+        return decompress(encoded);
     }
 
     private static byte[] decompress(Encoded encoded) {
@@ -150,11 +170,7 @@ public final class ColumnCodec {
             if (in.states.length <= states) in.states = new int[states + 1];
             for (int i = 0; i < states; i++) {
                 in.states[i] = in.pos;
-                bounded(in.readByte(), 10, 10);
-                //? if 1.20.1 {
-                /*in.skip(in.readUnsignedShort());
-                *///?}
-                in.skipTag(10, 0);
+                in.skipCompound();
             }
             in.states[states] = in.pos;
             int biomes = bounded(in.varInt(), 1, 65536);
@@ -259,6 +275,13 @@ public final class ColumnCodec {
             }
             throw new IllegalArgumentException("Invalid LOD VarInt");
         }
+        void skipCompound() {
+            bounded(readByte(), 10, 10);
+            //? if 1.20.1 {
+            /*skip(readUnsignedShort());
+            *///?}
+            skipTag(10, 0);
+        }
         void skipTag(int type, int depth) {
             if (depth > 512) throw new IllegalArgumentException("LOD NBT too deeply nested");
             switch (type) {
@@ -288,7 +311,13 @@ public final class ColumnCodec {
     }
 
     public static LodColumn decodeRaw(byte[] raw,int wantedMask) {
-        var buf = new FriendlyByteBuf(Unpooled.wrappedBuffer(raw));
+        return decodeRaw(raw,0,raw.length,wantedMask);
+    }
+
+    public static LodColumn decodeRaw(byte[] raw,int offset,int length,int wantedMask) {
+        Objects.checkFromIndexSize(offset,length,raw.length);
+        int end = offset + length;
+        var buf = new FriendlyByteBuf(Unpooled.wrappedBuffer(raw,offset,length));
         try {
             int schema = bounded(buf.readInt(), 1, 3);
             int x = buf.readInt(), z = buf.readInt(), minY = buf.readInt(); long revision = buf.readLong();
@@ -296,17 +325,51 @@ public final class ColumnCodec {
             if (mask == 0 || mask > 31) throw new IllegalArgumentException("Invalid LOD mask");
             int count = bounded(buf.readVarInt(), 1, 65536);
             var states = new ArrayList<BlockState>(count);
-            for (int i = 0; i < count; i++) states.add(NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(), Objects.requireNonNull(buf.readNbt())));
+            var cache = STATE_CACHE.get();
+            var reader = cache.reader;
+            reader.raw = raw; reader.end = end;
+            var lookup = cache.lookup;
+            lookup.bytes = raw;
+            try {
+                for (int i = 0; i < count; i++) {
+                    int start = reader.pos = offset + buf.readerIndex();
+                    reader.skipCompound();
+                    int size = reader.pos - start;
+                    BlockState state = null;
+                    // Bound retained bytes as well as the entry count.
+                    if (size <= 1024) {
+                        lookup.start = start; lookup.end = reader.pos;
+                        int hash = 1;
+                        for (int j = start; j < reader.pos; j++) hash = 31 * hash + raw[j];
+                        lookup.hash = hash;
+                        state = cache.states.get(lookup);
+                    }
+                    if (state == null) {
+                        buf.writerIndex(reader.pos - offset);
+                        state = NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(), Objects.requireNonNull(buf.readNbt()));
+                        if (buf.isReadable()) throw new IllegalArgumentException("Trailing block state NBT bytes");
+                        buf.writerIndex(length);
+                        if (size <= 1024) {
+                            if (cache.states.size() == 4096) cache.states.clear();
+                            var key = new StateBytes();
+                            key.bytes = Arrays.copyOfRange(raw, start, reader.pos);
+                            key.end = size; key.hash = lookup.hash;
+                            cache.states.put(key, state);
+                        }
+                    } else buf.readerIndex(reader.pos - offset);
+                    states.add(state);
+                }
+            } finally { reader.raw = null; lookup.bytes = null; }
             if (!states.getFirst().isAir()) throw new IllegalArgumentException("Palette zero must be air");
             count = bounded(buf.readVarInt(), 1, 65536);
             var biomes = new ArrayList<String>(count);
             for (int i = 0; i < count; i++) biomes.add(buf.readUtf(256));
             count = bounded(buf.readVarInt(), 1, 256);
-            if (minY < -256 || minY + count > 256) throw new IllegalArgumentException("Invalid height");
+            if (minY < -256 || minY > 256 - count) throw new IllegalArgumentException("Invalid height");
             long[][][] sections = new long[count][5][];
             for (var section : sections) for (int l = 0; l < 5; l++) if ((mask & (1 << l)) != 0) {
-                int length = 4096 >> (l * 3);
-                int paletteSize = bounded(buf.readVarInt(), 1, length);
+                int voxels = 4096 >> (l * 3);
+                int paletteSize = bounded(buf.readVarInt(), 1, voxels);
                 boolean wanted = (wantedMask & (1 << l)) != 0;
                 long[] palette = wanted ? new long[paletteSize] : null;
                 for (int i = 0; i < paletteSize; i++) {
@@ -315,24 +378,26 @@ public final class ColumnCodec {
                     int code = schema >= 2 ? bounded(buf.readUnsignedByte(), 0, (1 << l) + 1) : 0;
                     if (wanted) palette[i] = FlatWaterSummary.withCode(LodColumn.voxel(state, biome, light, occupancy), code);
                 }
-                if(wanted){
-                    long[] values = section[l] = new long[length];
-                    if (paletteSize == 1) Arrays.fill(values, palette[0]);
-                    else for (int i = 0; i < length; i++) values[i] = palette[bounded(buf.readVarInt(), 0, paletteSize - 1)];
-                }else if(paletteSize>1){
+                long[] values = wanted ? (section[l] = new long[voxels]) : null;
+                if (paletteSize == 1) {
+                    if (wanted) Arrays.fill(values, palette[0]);
+                } else {
                     // Stored palette indices normally take one or two bytes. Validate
                     // them directly instead of dispatching through ByteBuf per byte.
-                    int cursor=buf.readerIndex();
-                    for(int i=0;i<length;i++){
+                    int cursor=offset+buf.readerIndex();
+                    for(int i=0;i<voxels;i++){
+                        if(cursor==end)throw new IllegalArgumentException("Truncated LOD palette indices");
                         int value=raw[cursor++]&255;
                         if(value>=128){
+                            if(cursor==end)throw new IllegalArgumentException("Truncated LOD palette indices");
                             int next=raw[cursor++]&255;
                             if(next<128)value=(value&127)|(next<<7);
-                            else{buf.readerIndex(cursor-2);value=buf.readVarInt();cursor=buf.readerIndex();}
+                            else{buf.readerIndex(cursor-offset-2);value=buf.readVarInt();cursor=offset+buf.readerIndex();}
                         }
-                        bounded(value,0,paletteSize-1);
+                        int index=bounded(value,0,paletteSize-1);
+                        if(wanted)values[i]=palette[index];
                     }
-                    buf.readerIndex(cursor);
+                    buf.readerIndex(cursor-offset);
                 }
             }
             if (buf.isReadable()) throw new IllegalArgumentException("Trailing LOD bytes");

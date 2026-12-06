@@ -5,6 +5,10 @@ import dev.voxydistant.config.DistanceBands;
 import dev.voxydistant.config.DistantConfig;
 import dev.voxydistant.compat.CoarseLodReceiver;
 import dev.voxydistant.compat.VoxyBridge;
+import dev.voxydistant.data.BatchCodec;
+import dev.voxydistant.data.ColumnCodec;
+import dev.voxydistant.data.FlatWaterSummary;
+import dev.voxydistant.generation.ChunkSnapshot;
 import dev.voxydistant.data.LodColumn;
 import dev.voxydistant.movement.MovementPrediction;
 import dev.voxydistant.network.Protocol;
@@ -13,14 +17,18 @@ import me.cortex.voxy.common.config.section.SectionStorage;
 import me.cortex.voxy.common.world.WorldEngine;
 import me.cortex.voxy.common.world.WorldSection;
 import me.cortex.voxy.common.world.remote.CoverageStore;
+import me.cortex.voxy.common.world.other.Mapper;
+import me.cortex.voxy.client.core.rendering.building.BuiltSection;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.Packet;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
@@ -28,16 +36,22 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.Holder;
+import net.minecraft.core.SectionPos;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.world.level.biome.*;
+import net.minecraft.world.level.dimension.*;
 //? if >=1.21.1 {
 import net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl;
 import net.neoforged.fml.ModList;
 import net.neoforged.fml.config.IConfigSpec;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.loading.LoadingModList;
+import net.neoforged.fml.loading.FMLPaths;
 //?} else {
 /*import net.minecraftforge.fml.ModList;
+import net.minecraftforge.fml.loading.FMLPaths;
 *///?}
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
@@ -58,9 +72,11 @@ class RemoteClientResilienceTest {
     private static final Protocol.Hello HELLO = new Protocol.Hello("test", "minecraft:overworld", 32, 0, 1, List.of("32:2"));
     private static Unsafe allocator;
     private static Object previousModList, previousMinecraft;
+    private static Path previousConfigDir;
     private static final MovementPrediction.Settings NO_PREDICTION = new MovementPrediction.Settings(false, 1, 2, 0);
 
     @TempDir Path directory;
+    @TempDir static Path configDirectory;
     private WorldEngine engine;
     private CoverageStore coverage;
     private ClientLevel level;
@@ -69,6 +85,17 @@ class RemoteClientResilienceTest {
     private final CountDownLatch release = new CountDownLatch(1);
 
     @BeforeAll static void bootstrap() throws Exception {
+        var configPath=field(FMLPaths.class,"absolutePath");
+        previousConfigDir=(Path)configPath.get(FMLPaths.CONFIGDIR);
+        configPath.set(FMLPaths.CONFIGDIR,configDirectory);
+        //? if 1.20.1 {
+        /*// JUnit runs without Forge's event class transformer and its generated no-argument constructor.
+        var listeners=net.minecraftforge.eventbus.api.EventListenerHelper.class
+                .getDeclaredMethod("getListenerListInternal",Class.class,boolean.class);
+        listeners.setAccessible(true);
+        listeners.invoke(null,net.minecraftforge.network.NetworkEvent.class,true);
+        listeners.invoke(null,net.minecraftforge.network.NetworkEvent.GatherLoginPayloadsEvent.class,true);
+        *///?}
         previousModList = field(ModList.class, "INSTANCE").get(null);
         var loadedMods = ModList.class.getDeclaredMethod("setLoadedMods", List.class);
         loadedMods.setAccessible(true);
@@ -106,6 +133,7 @@ class RemoteClientResilienceTest {
         *///?}
         field(Minecraft.class, "instance").set(null, previousMinecraft);
         field(ModList.class, "INSTANCE").set(null, previousModList);
+        field(FMLPaths.class,"absolutePath").set(FMLPaths.CONFIGDIR,previousConfigDir);
     }
 
     private static WorldEngine testEngine() {
@@ -125,7 +153,11 @@ class RemoteClientResilienceTest {
         coverage = new CoverageStore(directory.resolve("coverage.bin"));
         coverage.remote(0, 1, 256);
         engine.setCoverage(coverage);
+        engine.setSaveCallback((world,section,nonBlocking,acquired)->{
+            section.setNotDirty();coverage.saved(section.key,coverage.meshGeneration(section.key));return true;
+        });
         level = (ClientLevel) allocator.allocateInstance(ClientLevel.class);
+        field(Level.class, "registryAccess").set(level, biomeRegistry());
         engine.acquireRef();
         session = RemoteClient.createSession(engine, level, HELLO, DistanceBands.parse(HELLO.bands()));
         worker = state("worker");
@@ -138,6 +170,8 @@ class RemoteClientResilienceTest {
         RemoteClient.shutdown();
         field(RemoteClient.class, "greeting").set(null, null);
         initialVersions().clear();
+        lightReady().clear();
+        field(RemoteClient.class, "lightLevel").set(null, null);
         field(Minecraft.class, "instance").set(null, null);
         MovementPrediction.CLIENT.sample(null, 0, 0, false, NO_PREDICTION);
         assertFalse(engine.isWorldUsed());
@@ -424,6 +458,385 @@ class RemoteClientResilienceTest {
         assertEquals(savedBeforeFailure, saved.size());
         assertEquals(publishedBeforeFailure, published.size());
         assertEquals(new CoverageStore.Stamp(9, 4), coverage.column(0, 0, 0, 1));
+    }
+
+    @Test void sparseWritesMatchExplicitMipsWithWaterAndNonzeroAirIndices() throws Exception {
+        var states=List.of(Blocks.AIR.defaultBlockState(),Blocks.WATER.defaultBlockState(),Blocks.CAVE_AIR.defaultBlockState());
+        assertEquals(0,engine.getMapper().getIdForBlockState(states.get(2)));
+        long water=FlatWaterSummary.withCode(LodColumn.voxel(1,0,15,0),2);
+        long air=FlatWaterSummary.withCode(LodColumn.voxel(0,0,15,0),1);
+        long cave=FlatWaterSummary.withCode(LodColumn.voxel(2,0,15,0),1);
+        var sparse=new long[2][5][];
+        for(var s:sparse){s[0]=new long[4096];s[2]=new long[64];}
+        Arrays.fill(sparse[0][0],water);
+        Arrays.fill(sparse[0][2],FlatWaterSummary.withCode(water,5));
+        Arrays.fill(sparse[1][0],0,5*256,water);
+        Arrays.fill(sparse[1][0],5*256,4096,air);
+        sparse[1][0][0]=cave;
+        sparse[1][2]=LodColumn.reduce(LodColumn.reduce(sparse[1][0]));
+        sparse[1][2][7]=LodColumn.voxel(2,0,173,0);
+        var explicit=new long[2][5][];
+        for(int s=0;s<sparse.length;s++)for(int l=0;l<5;l++)
+            explicit[s][l]=sparse[s][l]==null?LodColumn.reduce(explicit[s][l-1]):sparse[s][l].clone();
+        var biomes=List.of("minecraft:plains");
+        var sparseColumn=new LodColumn(-32,-32,0,19,states,biomes,sparse);
+        var explicitColumn=new LodColumn(32,32,0,19,states,biomes,explicit);
+        var encoded=ColumnCodec.encodeRaw(sparseColumn,5);
+        byte[] framed=new byte[encoded.length+16];System.arraycopy(encoded,0,framed,8,encoded.length);
+        var decoded=ColumnCodec.decodeRaw(framed,8,encoded.length,31);
+        coverage.remote(0,2,256);
+        CoarseLodReceiver.receive(engine,decoded,level.registryAccess(),true);
+        CoarseLodReceiver.receive(engine,explicitColumn,level.registryAccess(),true);
+        for(int l=0;l<5;l++)for(int y=0;y<2;y++){
+            var actual=engine.acquire(l,-16>>l,y>>(l+1),-16>>l);
+            var expected=engine.acquire(l,16>>l,y>>(l+1),16>>l);
+            try{
+                assertArrayEquals(expected._unsafeGetRawDataArray(),actual._unsafeGetRawDataArray());
+                assertEquals(expected.getNonEmptyBlockCount(),actual.getNonEmptyBlockCount());
+                assertEquals(expected.getNonEmptyChildren(),actual.getNonEmptyChildren());
+            }finally{actual.release();expected.release();}
+        }
+        for(var section:decoded.sections()){assertNull(section[1]);assertNull(section[3]);assertNull(section[4]);}
+        assertArrayEquals(encoded,ColumnCodec.encodeRaw(decoded,5));
+        assertEquals(new CoverageStore.Stamp(19,0),coverage.column(-32,-32,0,2));
+        assertEquals(coverage.column(32,32,0,2),coverage.column(-32,-32,0,2));
+    }
+
+    @Test void batchSkipsInvalidMembersAndCompletesTheirRequests() throws Exception {
+        Set<Long> loaded=state("loadedFull");loaded.add(ChunkPos.asLong(1,0));
+        Map<Long,Long> versions=state("versions");versions.put(ChunkPos.asLong(2,0),10L);
+        var malformed=new byte[]{0};
+        var good=raw(0,9,2,true);
+        pending(0,1,false);pending(1,2,false);pending(2,3,false);pending(3,44,false);
+        var batch=BatchCodec.encode(List.of(malformed,malformed,malformed,good),1);
+        var members=List.of(new Protocol.Member(1,0,9,2,2,1),new Protocol.Member(2,0,9,2,3,1),
+                new Protocol.Member(3,0,9,2,4,1),new Protocol.Member(0,0,9,2,1,good.length));
+        var assemblyType=Class.forName(RemoteClient.class.getName()+"$BatchAssembly");
+        var bytesField=field(assemblyType,"bytes");
+        var originalBytes=new AtomicBoolean();
+        field(session.getClass(),"batchAssemblies").set(session,new HashMap<Long,Object>(){
+            @Override public Object put(Long id,Object assembly){
+                try{originalBytes.set(bytesField.get(assembly)==batch.bytes());}
+                catch(IllegalAccessException e){throw new AssertionError(e);}
+                return super.put(id,assembly);
+            }
+        });
+        int epoch=state("epoch");
+        var receipts=new ArrayList<Protocol.Receipt>();
+        try(var channel=receiptChannel(receipts)){
+            applyBatch(epoch,91,batch,members);
+            assertEquals(List.of(new Protocol.Receipt(epoch,91)),receipts);
+        }
+        assertTrue(originalBytes.get());
+        assertEquals(1L,(long)state("applied"));
+        assertEquals(new CoverageStore.Stamp(9,2),coverage.column(0,0,0,1));
+        assertEquals(Set.of(ChunkPos.asLong(3,0)),((Map<?,?>)state("pending")).keySet());
+        assertEquals(0,((java.util.concurrent.atomic.AtomicLong)state("memory")).get());
+        assertHealthy();
+    }
+
+    @Test void badBatchColumnDoesNotUndoThePrecedingSave() throws Exception {
+        var mc=(Minecraft)allocator.allocateInstance(Minecraft.class);
+        field(Minecraft.class,"instance").set(null,mc);
+        field(Minecraft.class,"gameThread").set(mc,Thread.currentThread());
+        field(net.minecraft.util.thread.BlockableEventLoop.class,"pendingRunnables").set(mc,new ConcurrentLinkedQueue<>());
+        var saves=new ArrayList<Long>();
+        engine.setSaveCallback((world,section,nonBlocking,acquired)->{
+            saves.add(section.key);section.setNotDirty();coverage.saved(section.key,coverage.meshGeneration(section.key));return true;
+        });
+        byte[] first=raw(0,9,2,true), bad=raw(1,9,2,true);
+        // Valid frame lengths but mismatched metadata in the second column.
+        int epoch=state("epoch");
+        pending(0,1,false);pending(1,2,false);
+        var batch=BatchCodec.encode(List.of(first,bad),1);
+        applyBatch(epoch,92,batch,List.of(new Protocol.Member(0,0,9,2,1,first.length),new Protocol.Member(1,0,8,2,2,bad.length)));
+        assertTrue(((AtomicBoolean)state("failed")).get());
+        assertFalse(saves.isEmpty());
+        int saved=saves.size();
+        ((CoarseLodReceiver.Batch)state("saves")).finish();
+        assertEquals(saved,saves.size());
+        assertEquals(new CoverageStore.Stamp(9,2),coverage.column(0,0,0,1));
+        assertEquals(5,coverage.column(1,0,0,1).level());
+        assertTrue(((Map<?,?>)state("pending")).isEmpty());
+        assertEquals(0,((java.util.concurrent.atomic.AtomicLong)state("memory")).get());
+    }
+
+    @Test void middleFragmentRefreshesTheBatchTimeoutWithoutTouchingThePendingRequest() throws Exception {
+        var column=raw(0,25,2,true);
+        var batch=BatchCodec.encode(List.of(column),1);
+        var members=List.of(new Protocol.Member(0,0,25,2,1,column.length));
+        var p=pending(0,1,false);int epoch=state("epoch");
+        var receive=method("batchFragment",session.getClass(),Protocol.BatchFragment.class);
+        receive.invoke(null,session,new Protocol.BatchFragment(epoch,93,batch.compressed(),batch.rawLength(),batch.bytes().length,0,members,Arrays.copyOfRange(batch.bytes(),0,2)));
+        var assembly=((Map<?,?>)state("batchAssemblies")).get(93L);
+        long old=System.nanoTime()-TimeUnit.SECONDS.toNanos(121);
+        field(p.getClass(),"lastProgress").setLong(p,old);
+        field(assembly.getClass(),"lastProgress").setLong(assembly,old);
+        receive.invoke(null,session,new Protocol.BatchFragment(epoch,93,batch.compressed(),batch.rawLength(),batch.bytes().length,2,List.of(),Arrays.copyOfRange(batch.bytes(),2,4)));
+        assertEquals(old,field(p.getClass(),"lastProgress").getLong(p));
+        var expire=method("expireRequests",session.getClass(),long.class);
+        assertEquals(List.of(),expire.invoke(null,session,System.nanoTime()));
+        receive.invoke(null,session,new Protocol.BatchFragment(epoch,93,batch.compressed(),batch.rawLength(),batch.bytes().length,4,List.of(),Arrays.copyOfRange(batch.bytes(),4,batch.bytes().length)));
+        assertEquals(new CoverageStore.Stamp(25,2),coverage.column(0,0,0,1));
+        assertTrue(((Map<?,?>)state("pending")).isEmpty());
+        assertEquals(0,((java.util.concurrent.atomic.AtomicLong)state("memory")).get());
+    }
+
+    @Test void rejectedPacketAndMissingRevisionAllowABatchToReplaceItsCoarseParent() throws Exception {
+        var cache=vanillaCache(12);
+        tick(0);
+        field(session.getClass(),"requestBudget").setInt(session,0);
+        Set<Long> loaded=state("loadedFull");
+        RemoteClient.lightPending(level,99,0);
+        var payload=new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.EMPTY_BUFFER);
+        assertNull(cache.replaceWithPacketData(99,0,payload,new net.minecraft.nbt.CompoundTag(),unused->{}));
+        RemoteClient.chunkUpdated(level,99,0);
+        assertFalse(loaded.contains(ChunkPos.asLong(99,0)));
+
+        var chunk=putVanilla(cache,8);
+        RemoteClient.chunkUpdated(level,8,0);
+        assertTrue(loaded.contains(chunk.getPos().toLong()));
+        cache.updateViewRadius(2);
+        int epoch=state("epoch");
+        pending(8,1,true);
+        RemoteClient.revision(new Protocol.RevisionReply(epoch,8,0,1,7));
+        worker.submit(()->{}).get(5,TimeUnit.SECONDS);
+        assertFalse(loaded.contains(chunk.getPos().toLong()));
+        assertTrue(((Set<?>)state("invalid")).contains(chunk.getPos().toLong()));
+        applyBatchColumn(epoch,94,8,9,2,true);
+        long parent=CoverageStore.node(2,1,0,0);
+        var stale=BuiltSection.empty(parent);
+        long generation=coverage.meshGeneration(parent);
+        stale.stamp(coverage,generation);
+        assertTrue(stale.isCurrent());
+        assertEquals(new CoverageStore.Stamp(9,2),coverage.column(8,0,0,1));
+        var coarse=engine.acquire(parent);
+        try{assertTrue(Arrays.stream(coarse._unsafeGetRawDataArray()).anyMatch(v->!Mapper.isAir(v)));}
+        finally{coarse.release();}
+        applyBatchColumn(epoch,95,8,10,0,false);
+        assertTrue(coverage.meshGeneration(parent)>generation);
+        assertFalse(stale.isCurrent());
+        stale.free();
+        assertEquals(new CoverageStore.Stamp(10,0),coverage.column(8,0,0,1));
+        for(int l=0;l<5;l++){
+            var cell=engine.acquire(l,4>>l,0,0);
+            try{assertTrue(Arrays.stream(cell._unsafeGetRawDataArray()).allMatch(Mapper::isAir));}
+            finally{cell.release();}
+        }
+        assertHealthy();
+    }
+
+    @Test void vanillaRadiusCheckAndCrossWorldUnloadKeepOnlyCurrentChunks() throws Exception {
+        var cache=vanillaCache(12);
+        var center=putVanilla(cache,0);
+        var edge=putVanilla(cache,8);
+        RemoteClient.chunkUpdated(level,8,0);
+        RemoteClient.lightApplied(level,0,0);
+        var old=(LevelChunk)allocator.allocateInstance(LevelChunk.class);
+        field(ChunkAccess.class,"chunkPos").set(old,center.getPos());
+        field(LevelChunk.class,"level").set(old,allocator.allocateInstance(ClientLevel.class));
+        RemoteClient.unload(old);
+        assertTrue(lightReady().contains(center.getPos().toLong()));
+        var check=method("checkVanillaColumns",session.getClass(),int.class,int.class,int.class);
+        check.invoke(null,session,0,0,12);
+        cache.updateViewRadius(2);
+        check.invoke(null,session,0,0,12);
+        Set<Long> loaded=state("loadedFull");
+        assertTrue(loaded.contains(edge.getPos().toLong()));
+        check.invoke(null,session,0,0,2);
+        assertFalse(loaded.contains(edge.getPos().toLong()));
+        cache.updateViewCenter(64,0);
+        check.invoke(null,session,64,0,2);
+        assertFalse(loaded.contains(center.getPos().toLong()));
+        assertTrue(lightReady().isEmpty());
+    }
+
+    @Test void captureParksUnlitSectionsAndSkipsAnOccupiedHead() throws Exception {
+        var cache=vanillaCache(12);
+        putVanilla(cache,0);putVanilla(cache,1);putVanilla(cache,2);
+        blockWorker();
+        Map<Long,Long> versions=state("versions");
+        for(long p=0;p<3;p++)versions.put(p,9L);
+        RemoteClient.chunkUpdated(level,0,0);
+        RemoteClient.lightApplied(level,1,0);
+        RemoteClient.lightApplied(level,2,0);
+        LinkedHashMap<Long,Integer> captures=state("captures");
+        captures.putFirst(0L,0);
+        RemoteClient.snapshot(engine,null,0,0,0,null,null);
+        long key=SectionPos.asLong(1,0,0);
+        RemoteClient.snapshot(engine,null,1,0,0,null,null);
+        Map<Long,ChunkSnapshot> snapshots=state("latestSnapshots");
+        snapshots.put(key,(ChunkSnapshot)allocator.allocateInstance(ChunkSnapshot.class));
+        long ready=SectionPos.asLong(2,0,0);
+        var capture=method("capture",session.getClass());
+        for(int i=0;i<20&&!snapshots.containsKey(ready);i++)capture.invoke(null,session);
+        assertTrue(snapshots.containsKey(ready));
+        assertFalse(captures.containsKey(0L));
+        Map<Long,?> waiting=state("waitingLightSections");
+        assertTrue(waiting.containsKey(0L));
+        Set<Long> sections=state("sectionCaptures");
+        assertFalse(sections.contains(SectionPos.asLong(0,0,0)));
+        assertTrue(sections.contains(key));
+        RemoteClient.lightApplied(level,0,0);
+        assertTrue(waiting.isEmpty());
+        assertTrue(sections.contains(SectionPos.asLong(0,0,0)));
+        assertEquals(0,captures.get(0L));
+    }
+
+    @Test void roundTripTeleportAndDimensionHelloFenceOldBatchEpochs() throws Exception {
+        tick(0);int old=state("epoch");tick(64);tick(0);
+        int fresh=state("epoch");
+        assertNotEquals(old,fresh);
+        pending(0,1,false);
+        byte[] column=raw(0,9,2,true);
+        var batch=BatchCodec.encode(List.of(column),1);
+        var members=List.of(new Protocol.Member(0,0,9,2,1,column.length));
+        applyBatch(old,96,batch,members);
+        assertEquals(5,coverage.column(0,0,0,1).level());
+        applyBatch(fresh,97,batch,members);
+        assertEquals(new CoverageStore.Stamp(9,2),coverage.column(0,0,0,1));
+        me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=HELLO.world();
+        try{
+            var other=new Protocol.Hello(HELLO.world(),"minecraft:the_nether",32,0,1,HELLO.bands());
+            RemoteClient.hello(other);
+            assertEquals(other,RemoteClient.greeting());
+            assertStopped();
+            RemoteClient.hello(HELLO);
+            assertEquals(HELLO,RemoteClient.greeting());
+            engine.acquireRef();
+            session=RemoteClient.createSession(engine,level,HELLO,DistanceBands.parse(HELLO.bands()));
+            worker=state("worker");
+            field(RemoteClient.class,"session").set(null,session);
+            assertEquals(true,method("configureCoverage",session.getClass(),int.class).invoke(null,session,256));
+            pending(0,1,false);
+            applyBatch(fresh,98,batch,members);
+            assertEquals(0L,(long)state("applied"));
+            applyBatchColumn(state("epoch"),99,0,10,0,false);
+            assertEquals(new CoverageStore.Stamp(10,0),coverage.column(0,0,0,1));
+        }finally{me.cortex.voxy.common.world.remote.RemoteLodHooks.worldId=null;}
+    }
+
+    private RegistryAccess biomeRegistry() {
+        var registry=new MappedRegistry<Biome>(Registries.BIOME,com.mojang.serialization.Lifecycle.stable()){
+            @Override public Holder.Reference<Biome> getHolderOrThrow(net.minecraft.resources.ResourceKey<Biome> key){
+                assertFalse(Thread.holdsLock(coverage),"biome mapping must run before taking the coverage lock");
+                return super.getHolderOrThrow(key);
+            }
+        };
+        var plains=new Biome.BiomeBuilder().hasPrecipitation(true).temperature(.8f).downfall(.4f)
+                .specialEffects(new BiomeSpecialEffects.Builder().fogColor(0).waterColor(0).waterFogColor(0).skyColor(0).build())
+                .mobSpawnSettings(MobSpawnSettings.EMPTY).generationSettings(BiomeGenerationSettings.EMPTY).build();
+        //? if >=1.21.1 {
+        registry.register(Biomes.PLAINS,plains,net.minecraft.core.RegistrationInfo.BUILT_IN);
+        //?} else {
+        /*registry.register(Biomes.PLAINS,plains,com.mojang.serialization.Lifecycle.stable());
+        *///?}
+        registry.freeze();
+        return new RegistryAccess.ImmutableRegistryAccess(List.of(registry));
+    }
+
+    private ClientChunkCache vanillaCache(int radius) throws Exception {
+        var dimensions=new DimensionType(OptionalLong.empty(),true,false,false,true,1,true,false,0,16,16,
+                net.minecraft.tags.BlockTags.INFINIBURN_OVERWORLD,BuiltinDimensionTypes.OVERWORLD_EFFECTS,0,
+                new DimensionType.MonsterSettings(false,false,net.minecraft.util.valueproviders.ConstantInt.of(0),0));
+        field(Level.class,"dimensionTypeRegistration").set(level,Holder.direct(dimensions));
+        var cache=new ClientChunkCache(level,radius);
+        field(ClientLevel.class,"chunkSource").set(level,cache);
+        return cache;
+    }
+
+    private LevelChunk putVanilla(ClientChunkCache cache,int x) throws Exception {
+        var chunk=new LevelChunk(level,new ChunkPos(x,0));
+        var storage=field(ClientChunkCache.class,"storage").get(cache);
+        var index=storage.getClass().getDeclaredMethod("getIndex",int.class,int.class);
+        index.setAccessible(true);
+        var insert=storage.getClass().getDeclaredMethod("replace",int.class,LevelChunk.class);
+        insert.setAccessible(true);
+        insert.invoke(storage,index.invoke(storage,x,0),chunk);
+        return chunk;
+    }
+
+    private AutoCloseable receiptChannel(List<Protocol.Receipt> receipts) throws Exception {
+        // Keep the production packet registration and send path; only intercept the socket write.
+        //? if >=1.21.1 {
+        Protocol.TRANSPORT.register(new net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent(),Protocol::register);
+        var dist=field(net.neoforged.fml.loading.FMLEnvironment.class,"dist");
+        Object previous=dist.get(null), base=allocator.staticFieldBase(dist);
+        long offset=allocator.staticFieldOffset(dist);
+        allocator.putObjectVolatile(base,offset,net.neoforged.api.distmarker.Dist.CLIENT);
+        //?} else {
+        /*Protocol.register();
+        *///?}
+        var channel=new io.netty.channel.embedded.EmbeddedChannel();
+        var connection=new Connection(PacketFlow.CLIENTBOUND){
+            @Override public void send(Packet<?> packet){
+                //? if >=1.21.1 {
+                var payload=((net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket)packet).payload();
+                try{var method=payload.getClass().getMethod("message");method.setAccessible(true);receipts.add((Protocol.Receipt)method.invoke(payload));}
+                catch(ReflectiveOperationException e){throw new AssertionError(e);}
+                //?} else {
+                /*var buf=((net.minecraft.network.protocol.game.ServerboundCustomPayloadPacket)packet).getData();
+                try{assertEquals(4,buf.readVarInt());receipts.add(new Protocol.Receipt(buf.readInt(),buf.readLong()));}
+                finally{buf.release();}
+                *///?}
+            }
+        };
+        field(Connection.class,"channel").set(connection,channel);
+        var listener=(ClientPacketListener)allocator.allocateInstance(ClientPacketListener.class);
+        //? if >=1.21.1 {
+        var id=net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("voxy_distant","lod/4");
+        net.neoforged.neoforge.network.registration.ChannelAttributes.getOrCreateAdHocChannels(connection).add(id);
+        field(ClientCommonPacketListenerImpl.class,"connection").set(listener,connection);
+        //?} else {
+        /*field(ClientPacketListener.class,"connection").set(listener,connection);
+        *///?}
+        var mc=(Minecraft)allocator.allocateInstance(Minecraft.class);
+        mc.player=(LocalPlayer)allocator.allocateInstance(LocalPlayer.class);
+        field(LocalPlayer.class,"connection").set(mc.player,listener);
+        field(Minecraft.class,"instance").set(null,mc);
+        return ()->{
+            channel.finishAndReleaseAll();
+            //? if >=1.21.1 {
+            allocator.putObjectVolatile(base,offset,previous);
+            //?}
+        };
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Set<Long> lightReady() throws Exception {
+        return (Set<Long>)field(RemoteClient.class,"lightReady").get(null);
+    }
+
+    private Object pending(int x,long id,boolean revision) throws Exception {
+        var type=Class.forName(RemoteClient.class.getName()+"$Pending");
+        var constructor=type.getDeclaredConstructor(long.class,int.class,int.class,long.class);
+        constructor.setAccessible(true);
+        var request=constructor.newInstance(System.nanoTime(),0,(int)state("generation"),id);
+        field(type,"sent").setBoolean(request,true);
+        field(type,"revision").setBoolean(request,revision);
+        Map<Long,Object> requests=state("pending");
+        requests.put(ChunkPos.asLong(x,0),request);
+        return request;
+    }
+
+    private static byte[] raw(int x,long version,int lod,boolean solid) {
+        var sections=new long[1][5][];
+        sections[0][lod]=new long[4096>>(lod*3)];
+        if(solid)Arrays.fill(sections[0][lod],LodColumn.voxel(1,0,15,15));
+        return ColumnCodec.encodeRaw(new LodColumn(x,0,0,version,List.of(Blocks.AIR.defaultBlockState(),Blocks.STONE.defaultBlockState()),
+                List.of("minecraft:plains"),sections),1<<lod);
+    }
+
+    private void applyBatchColumn(int epoch,long transfer,int x,long version,int lod,boolean solid) throws Exception {
+        pending(x,1,false);
+        var raw=raw(x,version,lod,solid);
+        applyBatch(epoch,transfer,BatchCodec.encode(List.of(raw),1),List.of(new Protocol.Member(x,0,version,lod,1,raw.length)));
+    }
+
+    private void applyBatch(int epoch,long transfer,ColumnCodec.Encoded batch,List<Protocol.Member> members) throws Exception {
+        var fragment=new Protocol.BatchFragment(epoch,transfer,batch.compressed(),batch.rawLength(),batch.bytes().length,0,members,batch.bytes());
+        RemoteClient.batchFragment(fragment);
+        worker.submit(()->{}).get(5,TimeUnit.SECONDS);
     }
 
     private void assertStopped() throws Exception {

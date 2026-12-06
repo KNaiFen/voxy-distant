@@ -163,9 +163,13 @@ public final class Protocol {
     }
     public static BatchFragment readBatch(FriendlyByteBuf b) {
         int epoch=b.readInt();long transfer=b.readLong();boolean compressed=b.readBoolean();int raw=b.readInt(),total=b.readInt(),offset=b.readInt();
-        var members=new ArrayList<Member>();
-        if(offset==0){int count=ColumnCodec.bounded(b.readVarInt(),1,128);for(int i=0;i<count;i++)members.add(new Member(b.readInt(),b.readInt(),b.readLong(),ColumnCodec.bounded(b.readUnsignedByte(),0,4),b.readLong(),ColumnCodec.bounded(b.readInt(),1,ColumnCodec.MAX_BYTES)));}
-        return new BatchFragment(epoch,transfer,compressed,raw,total,offset,List.copyOf(members),b.readByteArray(FRAGMENT_BYTES));
+        List<Member> members=List.of();
+        if(offset==0){
+            var first=new Member[ColumnCodec.bounded(b.readVarInt(),1,128)];
+            for(int i=0;i<first.length;i++)first[i]=new Member(b.readInt(),b.readInt(),b.readLong(),ColumnCodec.bounded(b.readUnsignedByte(),0,4),b.readLong(),ColumnCodec.bounded(b.readInt(),1,ColumnCodec.MAX_BYTES));
+            members=Collections.unmodifiableList(Arrays.asList(first));
+        }
+        return new BatchFragment(epoch,transfer,compressed,raw,total,offset,members,b.readByteArray(FRAGMENT_BYTES));
     }
     public static boolean isRemotePresent(Connection connection) { return TRANSPORT.isRemotePresent(connection); }
     public static boolean hasClientChannel(ServerPlayer player) { return TRANSPORT.hasClientChannel(player); }

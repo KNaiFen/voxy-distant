@@ -25,10 +25,15 @@ public record LodColumn(int x, int z, int minY, long version, List<BlockState> s
     public static int light(long v) { return (int) ((v >>> 40) & 255); }
 
     public static long[] reduce(long[] input) {
+        long[] result = new long[input.length / 8];
+        reduceInto(input, result);
+        return result;
+    }
+
+    public static void reduceInto(long[] input, long[] result) {
         int size = switch (input.length) { case 4096 -> 16; case 512 -> 8; case 64 -> 4; case 8 -> 2;
             default -> throw new IllegalArgumentException("Invalid LOD dimensions"); };
         int out = size / 2;
-        long[] result = new long[out * out * out];
         for (int y = 0; y < out; y++) for (int z = 0; z < out; z++) for (int x = 0; x < out; x++) {
             long selected = 0;
             int score = -1, sky = 0, block = 0;
@@ -45,6 +50,5 @@ public record LodColumn(int x, int z, int minY, long version, List<BlockState> s
                     input[i + size * size], input[i + size * size + 1], input[i + size * size + size], input[i + size * size + size + 1]);
             result[(y * out + z) * out + x] = FlatWaterSummary.withCode(selected, code);
         }
-        return result;
     }
 }

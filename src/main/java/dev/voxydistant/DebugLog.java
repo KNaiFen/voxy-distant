@@ -82,7 +82,7 @@ public final class DebugLog {
         private long last, ready;
         private int fragments;
         private long maxGap;
-        public long decode, apply;
+        public long decode, apply, lockWait;
         public int applied;
         public ReceiveTrace(int epoch,long transfer){this.epoch=epoch;this.transfer=transfer;}
         public void fragment(int offset,int length,int total,int raw,int columns){

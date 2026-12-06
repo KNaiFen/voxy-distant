@@ -20,6 +20,11 @@ public abstract class ClientLightMixin {
         RemoteClient.lightPending(level,x,z);
     }
 
+    @Inject(method="updateLevelChunk",at=@At("TAIL"))
+    private void distant$chunkUpdated(int x,int z,ClientboundLevelChunkPacketData data,CallbackInfo ci){
+        RemoteClient.chunkUpdated(level,x,z);
+    }
+
     @Inject(method="applyLightData",at=@At("TAIL"))
     private void distant$lightApplied(int x,int z,ClientboundLightUpdatePacketData data,CallbackInfo ci){
         RemoteClient.lightApplied(level,x,z);
