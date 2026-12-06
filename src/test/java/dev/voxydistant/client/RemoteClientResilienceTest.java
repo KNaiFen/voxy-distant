@@ -1,10 +1,12 @@
 package dev.voxydistant.client;
 
 import com.electronwill.nightconfig.core.CommentedConfig;
+import dev.voxydistant.DebugLog.Metric;
 import dev.voxydistant.config.DistanceBands;
 import dev.voxydistant.config.DistantConfig;
 import dev.voxydistant.compat.CoarseLodReceiver;
 import dev.voxydistant.compat.VoxyBridge;
+import dev.voxydistant.compat.sable.SableBridge;
 import dev.voxydistant.data.BatchCodec;
 import dev.voxydistant.data.ColumnCodec;
 import dev.voxydistant.data.FlatWaterSummary;
@@ -55,8 +57,11 @@ import net.minecraftforge.fml.loading.FMLPaths;
 *///?}
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import sun.misc.Unsafe;
 
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
@@ -64,6 +69,7 @@ import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongConsumer;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -505,12 +511,13 @@ class RemoteClientResilienceTest {
     @Test void batchSkipsInvalidMembersAndCompletesTheirRequests() throws Exception {
         Set<Long> loaded=state("loadedFull");loaded.add(ChunkPos.asLong(1,0));
         Map<Long,Long> versions=state("versions");versions.put(ChunkPos.asLong(2,0),10L);
+        field(session.getClass(),"plotFilter").set(session,(SableBridge.ChunkPredicate)(x,z)->x==4);
         var malformed=new byte[]{0};
         var good=raw(0,9,2,true);
-        pending(0,1,false);pending(1,2,false);pending(2,3,false);pending(3,44,false);
-        var batch=BatchCodec.encode(List.of(malformed,malformed,malformed,good),1);
+        pending(0,1,false);pending(1,2,false);pending(2,3,false);pending(3,44,false);pending(4,5,false);
+        var batch=BatchCodec.encode(List.of(malformed,malformed,malformed,malformed,good),1);
         var members=List.of(new Protocol.Member(1,0,9,2,2,1),new Protocol.Member(2,0,9,2,3,1),
-                new Protocol.Member(3,0,9,2,4,1),new Protocol.Member(0,0,9,2,1,good.length));
+                new Protocol.Member(3,0,9,2,4,1),new Protocol.Member(4,0,9,2,5,1),new Protocol.Member(0,0,9,2,1,good.length));
         var assemblyType=Class.forName(RemoteClient.class.getName()+"$BatchAssembly");
         var bytesField=field(assemblyType,"bytes");
         var originalBytes=new AtomicBoolean();
@@ -535,7 +542,9 @@ class RemoteClientResilienceTest {
         assertHealthy();
     }
 
-    @Test void badBatchColumnDoesNotUndoThePrecedingSave() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"1, false, 0", "16, false, 16", "1, true, 1"})
+    void badBatchColumnRejectsItsMicrobatchAndPreservesEarlierSaves(int goodColumns,boolean oversized,int applied) throws Exception {
         var mc=(Minecraft)allocator.allocateInstance(Minecraft.class);
         field(Minecraft.class,"instance").set(null,mc);
         field(Minecraft.class,"gameThread").set(mc,Thread.currentThread());
@@ -544,21 +553,69 @@ class RemoteClientResilienceTest {
         engine.setSaveCallback((world,section,nonBlocking,acquired)->{
             saves.add(section.key);section.setNotDirty();coverage.saved(section.key,coverage.meshGeneration(section.key));return true;
         });
-        byte[] first=raw(0,9,2,true), bad=raw(1,9,2,true);
-        // Valid frame lengths but mismatched metadata in the second column.
-        int epoch=state("epoch");
-        pending(0,1,false);pending(1,2,false);
-        var batch=BatchCodec.encode(List.of(first,bad),1);
-        applyBatch(epoch,92,batch,List.of(new Protocol.Member(0,0,9,2,1,first.length),new Protocol.Member(1,0,8,2,2,bad.length)));
+        var columns=new ArrayList<byte[]>();var members=new ArrayList<Protocol.Member>();
+        for(int x=0;x<=goodColumns;x++){
+            var column=raw(x,9,2,true);
+            // An oversized malformed column starts its own microbatch and must still be attempted.
+            if(x==goodColumns&&oversized)column=Arrays.copyOf(column,4*1024*1024+1);
+            columns.add(column);pending(x,x+1,false);
+            members.add(new Protocol.Member(x,0,x==goodColumns?8:9,2,x+1,column.length));
+        }
+        applyBatch(state("epoch"),92,BatchCodec.encode(columns,1),members);
         assertTrue(((AtomicBoolean)state("failed")).get());
-        assertFalse(saves.isEmpty());
+        assertEquals((long)applied,(long)state("applied"));
+        assertEquals(applied==0,saves.isEmpty());
         int saved=saves.size();
         ((CoarseLodReceiver.Batch)state("saves")).finish();
         assertEquals(saved,saves.size());
-        assertEquals(new CoverageStore.Stamp(9,2),coverage.column(0,0,0,1));
-        assertEquals(5,coverage.column(1,0,0,1).level());
+        for(int x=0;x<=goodColumns;x++)
+            assertEquals(x<applied?new CoverageStore.Stamp(9,2):new CoverageStore.Stamp(0,5),coverage.column(x,0,0,1));
         assertTrue(((Map<?,?>)state("pending")).isEmpty());
         assertEquals(0,((java.util.concurrent.atomic.AtomicLong)state("memory")).get());
+    }
+
+    @Test void batchPreparesAllColumnsBeforeWritingUnderOneCoverageLock() throws Exception {
+        var columns=new ArrayList<byte[]>();var members=new ArrayList<Protocol.Member>();
+        for(int x=0;x<4;x++){
+            var column=raw(x,9,2,true);
+            columns.add(column);pending(x,x+1,false);
+            members.add(new Protocol.Member(x,0,9,2,x+1,column.length));
+        }
+        var metricCount=field(Metric.class,"count");
+        var decodes=(LongAdder)metricCount.get(Metric.CLIENT_DECODE);
+        var mappings=(LongAdder)metricCount.get(Metric.CLIENT_MAP);
+        var locks=(LongAdder)metricCount.get(Metric.CLIENT_COVERAGE_LOCK);
+        long beforeDecode=decodes.sum(),beforeMapping=mappings.sum(),beforeLock=locks.sum();
+        engine.setSaveCallback((world,section,nonBlocking,acquired)->{
+            assertTrue(Thread.holdsLock(coverage));
+            section.setNotDirty();coverage.saved(section.key,coverage.meshGeneration(section.key));return true;
+        });
+        var batch=BatchCodec.encode(columns,1);
+        var fragment=new Protocol.BatchFragment(state("epoch"),100,batch.compressed(),batch.rawLength(),batch.bytes().length,0,members,batch.bytes());
+        DistantConfig.DEBUG.set(true);
+        try{
+            synchronized(coverage){
+                RemoteClient.batchFragment(fragment);
+                Thread receiver=state("workerThread");
+                var threads=ManagementFactory.getThreadMXBean();
+                long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+                while(true){
+                    var info=threads.getThreadInfo(receiver.threadId());
+                    if(info!=null&&info.getLockOwnerId()==Thread.currentThread().threadId()
+                            &&info.getLockInfo().getIdentityHashCode()==System.identityHashCode(coverage))break;
+                    if(System.nanoTime()>=deadline)fail("receive worker did not wait for coverage");
+                    Thread.sleep(1);
+                }
+                assertEquals(5,decodes.sum()-beforeDecode); // One frame decode and four column decodes.
+                assertEquals(4,mappings.sum()-beforeMapping);
+                assertEquals(0,locks.sum()-beforeLock);
+            }
+            worker.submit(()->{}).get(5,TimeUnit.SECONDS);
+        }finally{DistantConfig.DEBUG.set(false);}
+        assertHealthy();
+        assertEquals(4L,(long)state("applied"));
+        assertEquals(1,locks.sum()-beforeLock);
+        assertTrue(((Map<?,?>)state("pending")).isEmpty());
     }
 
     @Test void middleFragmentRefreshesTheBatchTimeoutWithoutTouchingThePendingRequest() throws Exception {

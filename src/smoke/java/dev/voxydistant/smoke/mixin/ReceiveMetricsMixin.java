@@ -2,10 +2,8 @@ package dev.voxydistant.smoke.mixin;
 
 import dev.voxydistant.compat.CoarseLodReceiver;
 import dev.voxydistant.DebugLog;
-import dev.voxydistant.data.LodColumn;
 import dev.voxydistant.smoke.LodMetrics;
 import me.cortex.voxy.common.world.WorldEngine;
-import net.minecraft.core.RegistryAccess;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.*;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
@@ -13,8 +11,8 @@ import java.util.function.BooleanSupplier;
 
 @Mixin(value=CoarseLodReceiver.class,remap=false)
 public class ReceiveMetricsMixin {
-    @Inject(method="receive(Lme/cortex/voxy/common/world/WorldEngine;Ldev/voxydistant/data/LodColumn;Lnet/minecraft/core/RegistryAccess;ZLdev/voxydistant/compat/CoarseLodReceiver$Batch;Ljava/util/function/BooleanSupplier;Ldev/voxydistant/DebugLog$ReceiveTrace;)Z",at=@At("HEAD"))
-    private static void start(WorldEngine engine,LodColumn column,RegistryAccess registry,boolean authoritative,CoarseLodReceiver.Batch batch,BooleanSupplier current,DebugLog.ReceiveTrace trace,CallbackInfoReturnable<Boolean> ci){LodMetrics.begin(2);}
-    @Inject(method="receive(Lme/cortex/voxy/common/world/WorldEngine;Ldev/voxydistant/data/LodColumn;Lnet/minecraft/core/RegistryAccess;ZLdev/voxydistant/compat/CoarseLodReceiver$Batch;Ljava/util/function/BooleanSupplier;Ldev/voxydistant/DebugLog$ReceiveTrace;)Z",at=@At("RETURN"))
-    private static void end(WorldEngine engine,LodColumn column,RegistryAccess registry,boolean authoritative,CoarseLodReceiver.Batch batch,BooleanSupplier current,DebugLog.ReceiveTrace trace,CallbackInfoReturnable<Boolean> ci){if(ci.getReturnValueZ())LodMetrics.end(2,column.minimumLevel(),0,0);}
+    @Inject(method="applyPrepared",at=@At("HEAD"))
+    private static void start(WorldEngine engine,CoarseLodReceiver.PreparedColumn prepared,boolean authoritative,CoarseLodReceiver.Batch batch,BooleanSupplier current,DebugLog.ReceiveTrace trace,CallbackInfoReturnable<Boolean> ci){LodMetrics.begin(2);}
+    @Inject(method="applyPrepared",at=@At("RETURN"))
+    private static void end(WorldEngine engine,CoarseLodReceiver.PreparedColumn prepared,boolean authoritative,CoarseLodReceiver.Batch batch,BooleanSupplier current,DebugLog.ReceiveTrace trace,CallbackInfoReturnable<Boolean> ci){if(ci.getReturnValueZ())LodMetrics.end(2,prepared.column().minimumLevel(),0,0);}
 }

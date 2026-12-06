@@ -40,7 +40,22 @@ public final class CoarseLodReceiver {
     /** Prepare mappings on the receive lane, then recheck ownership with the coverage lock held. */
     public static boolean receive(WorldEngine world,LodColumn column,RegistryAccess registries,boolean authoritative,Batch batch,
                                   BooleanSupplier current,DebugLog.ReceiveTrace trace) {
-        long mapping=DebugLog.start();int min=column.minimumLevel();var mapper=world.getMapper();
+        var prepared=prepare(world,column,registries);
+        var coverage=VoxyBridge.coverage(world);
+        long lock=trace==null?0:System.nanoTime();
+        synchronized(coverage) {
+            if(trace!=null){
+                trace.lockWait+=System.nanoTime()-lock;
+                DebugLog.end(CLIENT_COVERAGE_LOCK,DebugLog.enabled()?lock:0);
+            }
+            return applyPrepared(world,prepared,authoritative,batch,current,trace);
+        }
+    }
+
+    public record PreparedColumn(LodColumn column,int[] states,int[] biomes) {}
+
+    public static PreparedColumn prepare(WorldEngine world,LodColumn column,RegistryAccess registries) {
+        long mapping=DebugLog.start();var mapper=world.getMapper();
         var scratch=BUFFER.get();
         if(scratch.mapper!=mapper||scratch.registries!=registries){
             scratch.mapper=mapper;scratch.registries=registries;scratch.biomeIds.clear();
@@ -58,63 +73,63 @@ public final class CoarseLodReceiver {
             }
             biomes[i]=id;
         }
-        var coverage=VoxyBridge.coverage(world);
         DebugLog.end(CLIENT_MAP,mapping);
-        long lock=trace==null?0:System.nanoTime();
-        synchronized(coverage) {
-            if(trace!=null){
-                trace.lockWait+=System.nanoTime()-lock;
-                DebugLog.end(CLIENT_COVERAGE_LOCK,DebugLog.enabled()?lock:0);
+        return new PreparedColumn(column,states,biomes);
+    }
+
+    /** Caller holds the world's coverage lock. Each column publishes and enqueues its own saves. */
+    public static boolean applyPrepared(WorldEngine world,PreparedColumn prepared,boolean authoritative,Batch batch,
+                                        BooleanSupplier current,DebugLog.ReceiveTrace trace) {
+        if(current!=null&&!current.getAsBoolean())return false;
+        long apply=trace==null?0:DebugLog.start();
+        var coverage=VoxyBridge.coverage(world);var scratch=BUFFER.get();
+        var column=prepared.column();int min=column.minimumLevel(),maxY=column.minY()+column.sections().length;
+        var states=prepared.states();var biomes=prepared.biomes();
+        if(trace!=null){
+            int conflicts=coverage.conflicts(column.x(),column.z(),column.minY(),maxY,column.version());
+            if(conflicts>0){
+                DebugLog.count(CLIENT_OLD_VERSION_REPLACED);
+                if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);
             }
-            if(current!=null&&!current.getAsBoolean())return false;
-            long apply=trace==null?0:DebugLog.start();
-            int maxY=column.minY()+column.sections().length;
-            if(trace!=null){
-                int conflicts=coverage.conflicts(column.x(),column.z(),column.minY(),maxY,column.version());
-                if(conflicts>0){
-                    DebugLog.count(CLIENT_OLD_VERSION_REPLACED);
-                    if(DebugLog.verbose())DebugLog.log("CLIENT authoritative_replace x={} z={} reply_version={} newer_sections={}",column.x(),column.z(),column.version(),conflicts);
-                }
-            }
-            var nativeBatch=batch==null?new RemoteLodWorld.Batch(world):batch.nativeBatch;
-            try {
-                long voxels=DebugLog.start(), publish;
-                coverage.restrict(column.x(),column.z(),column.minY(),maxY,column.version(),authoritative);
-                coverage.meshBegin(column.x(),column.z(),column.minY(),maxY);
-                try {
-                    // insertLevel reads only the level just written below; other levels may retain old data.
-                    var vs=scratch.voxels;
-                    for(int s=0;s<column.sections().length;s++) {
-                        int y=column.minY()+s;
-                        if(!coverage.accepts(column.x(),y,column.z(),column.version(),min))continue;
-                        var section=column.sections()[s];
-                        vs.setPosition(column.x(),y,column.z());vs.lvl0NonAirCount=0;
-                        boolean air=true;
-                        long[] values=section[min];
-                        for(int l=min;l<=4;l++) {
-                            if(l>min){
-                                if(section[l]!=null)values=section[l];
-                                else{LodColumn.reduceInto(values,scratch.reduced[l]);values=scratch.reduced[l];}
-                            }
-                            int offset=VoxelizedSection.getBaseIndexForLevel(l);
-                            for(int i=0;i<values.length;i++) {
-                                long v=values[i];int block=states[LodColumn.state(v)];
-                                vs.section[offset+i]=me.cortex.voxy.common.world.other.FlatWaterSummary.withCode(block==0?Mapper.airWithLight(LodColumn.light(v)):Mapper.composeMappingId((byte)LodColumn.light(v),block,biomes[LodColumn.biome(v)]),dev.voxydistant.data.FlatWaterSummary.code(v));
-                                if(l==min&&block!=0)air=false;
-                                if(l==0&&block!=0)vs.lvl0NonAirCount++;
-                            }
-                        }
-                        RemoteLodWorld.insertSparse(world,vs,min,column.version(),air,nativeBatch);
-                    }
-                    DebugLog.end(CLIENT_VOXELS,voxels);publish=DebugLog.start();
-                    nativeBatch.publish();
-                }finally{coverage.meshEnd(world,column.x(),column.z(),column.minY(),maxY);}
-                // Native abort clears all pending nodes, including published ones.
-                // Enqueue this column's saves before borrowing the batch for another column.
-                nativeBatch.finish();DebugLog.end(CLIENT_PUBLISH_SAVE,publish);
-            }finally{nativeBatch.abort();}
-            if(trace!=null){trace.apply+=DebugLog.end(CLIENT_APPLY,apply);trace.applied++;}
         }
+        var nativeBatch=batch==null?new RemoteLodWorld.Batch(world):batch.nativeBatch;
+        try {
+            long voxels=DebugLog.start(), publish;
+            coverage.restrict(column.x(),column.z(),column.minY(),maxY,column.version(),authoritative);
+            coverage.meshBegin(column.x(),column.z(),column.minY(),maxY);
+            try {
+                // insertLevel reads only the level just written below; other levels may retain old data.
+                var vs=scratch.voxels;
+                for(int s=0;s<column.sections().length;s++) {
+                    int y=column.minY()+s;
+                    if(!coverage.accepts(column.x(),y,column.z(),column.version(),min))continue;
+                    var section=column.sections()[s];
+                    vs.setPosition(column.x(),y,column.z());vs.lvl0NonAirCount=0;
+                    boolean air=true;
+                    long[] values=section[min];
+                    for(int l=min;l<=4;l++) {
+                        if(l>min){
+                            if(section[l]!=null)values=section[l];
+                            else{LodColumn.reduceInto(values,scratch.reduced[l]);values=scratch.reduced[l];}
+                        }
+                        int offset=VoxelizedSection.getBaseIndexForLevel(l);
+                        for(int i=0;i<values.length;i++) {
+                            long v=values[i];int block=states[LodColumn.state(v)];
+                            vs.section[offset+i]=me.cortex.voxy.common.world.other.FlatWaterSummary.withCode(block==0?Mapper.airWithLight(LodColumn.light(v)):Mapper.composeMappingId((byte)LodColumn.light(v),block,biomes[LodColumn.biome(v)]),dev.voxydistant.data.FlatWaterSummary.code(v));
+                            if(l==min&&block!=0)air=false;
+                            if(l==0&&block!=0)vs.lvl0NonAirCount++;
+                        }
+                    }
+                    RemoteLodWorld.insertSparse(world,vs,min,column.version(),air,nativeBatch);
+                }
+                DebugLog.end(CLIENT_VOXELS,voxels);publish=DebugLog.start();
+                nativeBatch.publish();
+            }finally{coverage.meshEnd(world,column.x(),column.z(),column.minY(),maxY);}
+            // Native abort clears all pending nodes, including published ones.
+            // Enqueue this column's saves before borrowing the batch for another column.
+            nativeBatch.finish();DebugLog.end(CLIENT_PUBLISH_SAVE,publish);
+        }finally{nativeBatch.abort();}
+        if(trace!=null){trace.apply+=DebugLog.end(CLIENT_APPLY,apply);trace.applied++;}
         return true;
     }
     private CoarseLodReceiver(){}

@@ -713,6 +713,7 @@ public final class RemoteClient {
         else retry(s,p,r.status()==1?"server_retry":"unavailable");
         refill(s);
     }
+    private static final int APPLY_BATCH_COLUMNS=16,APPLY_BATCH_BYTES=4*1024*1024;
     public static void batchFragment(Protocol.BatchFragment f) {
         Session s=session;if(s==null||s.closed||f.epoch()!=s.epoch){if(DebugLog.verbose())DebugLog.log("CLIENT discard epoch={} transfer={} reason=inactive_epoch",f.epoch(),f.transfer());return;}
         long queued=DebugLog.start();s.receive(()->{DebugLog.end(CLIENT_RECEIVE_QUEUE,queued);batchFragment(s,f);});
@@ -773,7 +774,7 @@ public final class RemoteClient {
                     long decode=DebugLog.start();byte[] raw=ColumnCodec.decompressUnowned(new ColumnCodec.Encoded(f.compressed(),f.rawLength(),complete.bytes));
                     var buffer=java.nio.ByteBuffer.wrap(raw,0,f.rawLength());var members=complete.header.members();
                     if(buffer.getInt()!=members.size())throw new IllegalArgumentException("Batch column count mismatch");
-                    // Validate the frame before applying any column, then expand only one column at a time.
+                    // Validate the whole frame before preparing or applying any column.
                     int[] offsets=new int[members.size()];
                     for(int i=0;i<offsets.length;i++){
                         int length=members.get(i).rawLength();
@@ -782,18 +783,43 @@ public final class RemoteClient {
                     }
                     if(buffer.hasRemaining())throw new IllegalArgumentException("Trailing batch bytes");
                     complete.trace.decode+=DebugLog.end(CLIENT_DECODE,decode);
-                    for(int i=0;i<offsets.length;i++){
-                        if(s.closed||s.epoch!=f.epoch())return;
-                        var m=members.get(i);long p=ChunkPos.asLong(m.x(),m.z());
-                        if(!s.plotFilter.test(m.x(),m.z())&&canApply(s,f.epoch(),p,m.requestId(),m.version())){
-                            decode=DebugLog.start();var column=ColumnCodec.decodeRaw(raw,offsets[i],m.rawLength(),31);complete.trace.decode+=DebugLog.end(CLIENT_DECODE,decode);
-                            validateColumn(s,column,m.x(),m.z(),m.version(),m.level(),f.transfer(),m.requestId());
-                            boolean applied=CoarseLodReceiver.receive(s.engine,column,s.registries,true,s.saves,
-                                    ()->canApply(s,f.epoch(),p,m.requestId(),column.version()),complete.trace);
-                            if(applied)s.applied++;
-                            if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} raw_bytes={} applied={}",f.epoch(),f.transfer(),m.x(),m.z(),m.requestId(),m.level(),m.version(),s.versions.getOrDefault(p,0L),m.rawLength(),applied);
+                    var coverage=VoxyBridge.coverage(s.engine);
+                    var prepared=new CoarseLodReceiver.PreparedColumn[Math.min(members.size(),APPLY_BATCH_COLUMNS)];
+                    for(int start=0,end;start<offsets.length;start=end){
+                        int preparedBytes=0;
+                        boolean needsCoverage=false;
+                        // Finish decoding and mapping the microbatch before publishing any of its columns.
+                        for(end=start;end<offsets.length&&end-start<prepared.length;end++){
+                            if(s.closed||s.epoch!=f.epoch())return;
+                            var m=members.get(end);long p=ChunkPos.asLong(m.x(),m.z());
+                            if(!s.plotFilter.test(m.x(),m.z())&&canApply(s,f.epoch(),p,m.requestId(),m.version())){
+                                if(preparedBytes!=0&&preparedBytes+m.rawLength()>APPLY_BATCH_BYTES)break;
+                                decode=DebugLog.start();var column=ColumnCodec.decodeRaw(raw,offsets[end],m.rawLength(),31);complete.trace.decode+=DebugLog.end(CLIENT_DECODE,decode);
+                                validateColumn(s,column,m.x(),m.z(),m.version(),m.level(),f.transfer(),m.requestId());
+                                prepared[end-start]=CoarseLodReceiver.prepare(s.engine,column,s.registries);
+                                preparedBytes+=m.rawLength();
+                            }else if(!currentRequest(s,p,m.requestId()))continue;
+                            needsCoverage=true;
                         }
-                        completed(s,f.epoch(),p,m.requestId(),m.version(),"batch");
+                        if(!needsCoverage)continue;
+                        long lock=System.nanoTime();
+                        synchronized(coverage){
+                            complete.trace.lockWait+=System.nanoTime()-lock;
+                            DebugLog.end(CLIENT_COVERAGE_LOCK,DebugLog.enabled()?lock:0);
+                            for(int i=start;i<end;i++){
+                                if(s.closed||s.epoch!=f.epoch())return;
+                                var m=members.get(i);long p=ChunkPos.asLong(m.x(),m.z());
+                                var column=prepared[i-start];
+                                if(column!=null){
+                                    prepared[i-start]=null;
+                                    boolean applied=CoarseLodReceiver.applyPrepared(s.engine,column,true,s.saves,
+                                            ()->canApply(s,f.epoch(),p,m.requestId(),column.column().version()),complete.trace);
+                                    if(applied)s.applied++;
+                                    if(DebugLog.verbose())DebugLog.log("CLIENT column epoch={} transfer={} x={} z={} request_id={} level={} version={} latest={} raw_bytes={} applied={}",f.epoch(),f.transfer(),m.x(),m.z(),m.requestId(),m.level(),m.version(),s.versions.getOrDefault(p,0L),m.rawLength(),applied);
+                                }
+                                completed(s,f.epoch(),p,m.requestId(),m.version(),"batch");
+                            }
+                        }
                     }
                     result="ok";
                 }catch(RuntimeException e){
