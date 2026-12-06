@@ -53,7 +53,12 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 - 单人世界在玩家周围生成远景，复用已经保存的完整 LOD。
 - 多人服务端缓存 L0～L4，按距离选择精度并合批压缩；移动、转向和靠近时继续补齐。
 - 支持已有世界导入、预生成、带宽与内存预算、服务端负载节流，以及客户端手动重建覆盖索引。
-- 当前版本 **0.2.72**（支持 Forge 1.20.1 与 NeoForge 1.21.1），地形协议 **20**，独立对象频道 **8**。配套 Noxy（Forge 1.20.1 与 NeoForge 1.21.1 最低依赖 `0.1.37+`）仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+- 当前版本 **0.2.73**（支持 Forge 1.20.1 与 NeoForge 1.21.1），地形协议 **20**，独立对象频道 **8**。配套 Noxy（Forge 1.20.1 与 NeoForge 1.21.1 最低依赖 `0.1.37+`）仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+
+`0.2.73` 面向高负载联机服务端集中优化缓存命中、主线程调度、光照过滤与远景对象采样性能，协议、配置版本与 RocksDB 存储格式均零改动，与 `0.2.71`/`0.2.72` 客户端双向兼容（服务端可单独直接升级生效）：
+- **缓存命中与主线程零冗余路径**：`ColumnCodec` 新增 Schema v3 零 NBT 反序列化按级切片提取（`ExtractResult` 固定五槽数组 + `ThreadLocal` 缓冲复用），`RemoteServer` 缓存命中路径融合单任务读盘并直接按槽单趟入队（保留失效守卫与发送内存预算），新增 1 GiB 惰性 LRU `RegionMetaCache` 与进服/跨区只读异步预热；`accept()` 对 `RequestShape` 增加迟滞防抖以消除飞行期频繁重建优先级堆，共享单 tick `pump` 时间预算，同时修复 `finish()` 提前清理 `latestRequestIds` 吞掉重试回复与 `DistantConfig.serverLimits()` 重复查询核心数的问题。
+- **NeoForge `BundlePacket` 漏拦与区块加载假脏修复**：`VanillaSendMixin` 改为钩住 `send(Packet, PacketSendListener)` 并递归解包 `BundlePacket`，彻底修复 NeoForge 1.21.1 原版区块与附属光照打包下发被漏拦导致的双倍序列化与 `RevisionRequest` 风暴；新增 `ServerLightStorageMixin` / `SkyLightFillMixin` 精准过滤区块加载期光照通知，避免误标脏列，并给 `PAUSED` 态 `PriorityState.tick()` 加上门控且循环外缓存 `SableBridge.plotFilter`。
+- **远景对象与 Sable / Create 采样减负**：`ObjectServer` 复用每 tick 集合、按观察者缓存维度名、空集合早退并延迟分配 `PoseBatches` 批次列表；`SableSources` 先计入边界变化再按 4 tick 节流 Create 装置扫描（新实例、边界变更与卸载强制抓取均即时全量采样），`CreateSubLevelContraptions` 无装置时零分配返回。双版本离线单元测试各 **281/281 通过**、Forge Smoke 三项通过，并在 NeoForge 1.21.1 真实 292 Mod 高载服完成旧版 `0.2.71` 客户端四轮 105s 对照实测（LOD 发送量由 `10.97 MiB` 升至 `82.14–91.56 MiB`，缓存命中率由 `71.47%` 升至 `99.62%`，跑图净增 MSPT 降幅 `62.8%`，主线程 Voxy 总占比降至 `0.74%` 且零报错/零断连），配套 `Noxy 0.1.37+`。
 
 `0.2.72` 面向 Sable 2.0 远景载具修复两类客户端渲染缺失与接缝问题，协议与服务端均零改动、与 `0.2.71` 服务端/客户端双向兼容：
 - **物品默认方块图集层 BER 捕获**：`SubLevelBerCapture` 定向放行原版/NeoForge/Forge 物品默认回退层（`entityTranslucentCull(BLOCK_ATLAS)` 与 `itemEntityTranslucentCull(BLOCK_ATLAS)`），保留对通用半透明层、附魔光效（glint）及非方块图集纹理的过滤与 4096 顶点上限，修复航空学 Offroad 标准轮胎及置物台/传送带等方块内普通物品在远景 LOD 中消失的问题。
