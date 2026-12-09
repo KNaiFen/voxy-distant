@@ -9,7 +9,7 @@ public final class BatchCodec {
     private static final ThreadLocal<byte[]> PACKED = ThreadLocal.withInitial(() -> new byte[0]);
     public static ColumnCodec.Encoded encode(List<byte[]> columns,int compressionLevel) {
         ColumnCodec.bounded(columns.size(),1,MAX_COLUMNS);
-        int length=4;for(byte[] column:columns)length=Math.addExact(length,4+column.length);
+        int length=4;for(byte[] column:columns)length=Math.addExact(length,Math.addExact(4,column.length));
         ColumnCodec.bounded(length,1,ColumnCodec.MAX_BYTES);
         byte[] raw=PACKED.get();
         if(length>ColumnCodec.RETAINED_BYTES)raw=new byte[length];

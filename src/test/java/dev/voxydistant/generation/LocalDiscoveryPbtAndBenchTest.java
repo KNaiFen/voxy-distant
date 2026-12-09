@@ -383,6 +383,88 @@ class LocalDiscoveryPbtAndBenchTest {
         assertTrue(cachedSpeedup > 5.0, "Expected >5x per-region mask speedup, got " + cachedSpeedup + "x");
     }
 
+    @Test
+    void shrinkRadiusReusesRowSpansWithoutDirtyActiveBitsAndHandlesBoundaries() throws Exception {
+        var discovery = new LocalDiscovery();
+        Field rowLeftField = LocalDiscovery.class.getDeclaredField("rowLeft");
+        Field rowCountField = LocalDiscovery.class.getDeclaredField("rowCount");
+        Field rowSpansForField = LocalDiscovery.class.getDeclaredField("rowSpansFor");
+        rowLeftField.setAccessible(true);
+        rowCountField.setAccessible(true);
+        rowSpansForField.setAccessible(true);
+
+        // 1. Large radius (256) populates a large reusable rowLeft/rowRight buffer.
+        var large = new RequestShape(0, 0, 12.0, -8.0, 0.8, 0.6, 0.75, 256, 256);
+        discovery.move(large, 8);
+        runAllStepMasks(discovery, large, 8, false);
+        int[] largeBuf = (int[]) rowLeftField.get(discovery);
+        int largeCount = rowCountField.getInt(discovery);
+        assertNotNull(largeBuf);
+        assertTrue(largeCount > 500 && largeBuf.length >= largeCount);
+
+        // 2. Shrink on the same instance (256 -> 64 -> 32 -> 16) and verify active matches contains() bit-for-bit.
+        for (RequestShape small : List.of(
+                new RequestShape(4, -2, 6.0, -1.0, 0.6, 0.8, 0.5, 64, 64),
+                new RequestShape(-3, 5, -5.0, 7.0, -1.0, 0.0, 0.9, 32, 32),
+                new RequestShape(0, 0, 0.0, 0.0, 1.0, 0.0, 0.0, 16, 16))) {
+            discovery.move(small, 4);
+            runAllStepMasks(discovery, small, 4, false);
+            assertSame(largeBuf, rowLeftField.get(discovery), "Expected rowLeft buffer reuse on shrink");
+            assertTrue(rowCountField.getInt(discovery) > 0 && rowCountField.getInt(discovery) < largeBuf.length);
+            for (var region : regionsOf(discovery).values()) {
+                int x = regionXOf(region) * 32, z = regionZOf(region) * 32;
+                assertEquals(legacyBuildMask(discovery, x, z), activeOf(region),
+                        "Shrunk active mask diverged at region (" + regionXOf(region) + "," + regionZOf(region) + ")");
+            }
+        }
+
+        // 3. Randomized large -> small radius shrink sequence on one reused LocalDiscovery instance.
+        PropertyTestSupport.forAll("LocalDiscovery_ShrinkReuse_MatchesContains", 60, 0x54914B1L, (rng, trial) -> {
+            var d = new LocalDiscovery();
+            var base = PropertyTestSupport.randomShape(rng, 256);
+            int rBig = 128 + rng.nextInt(128);
+            var big = new RequestShape(base.playerX(), base.playerZ(), base.centerX(), base.centerZ(),
+                    base.directionX(), base.directionZ(), base.amount(), rBig, Math.max(base.limit(), rBig), base.precisionScale());
+            int vBig = rng.nextInt(0, 12);
+            d.move(big, vBig);
+            runAllStepMasks(d, big, vBig, false);
+            int[] buf = (int[]) rowLeftField.get(d);
+
+            for (int step = 0; step < 3; step++) {
+                var shrunk = PropertyTestSupport.randomShape(rng, 64);
+                int vSmall = rng.nextInt(-1, 10);
+                d.move(shrunk, vSmall);
+                runAllStepMasks(d, shrunk, vSmall, false);
+                if (buf != null && rowCountField.getInt(d) > 0 && rowCountField.getInt(d) <= buf.length) {
+                    assertSame(buf, rowLeftField.get(d));
+                }
+                for (var region : regionsOf(d).values()) {
+                    int x = regionXOf(region) * 32, z = regionZOf(region) * 32;
+                    assertEquals(legacyBuildMask(d, x, z), activeOf(region));
+                }
+            }
+        });
+
+        // 4. Empty footprint clears regions and direct row mask handles Integer.MAX_VALUE / MIN_VALUE safely.
+        discovery.move(new RequestShape(0, 0, 250.0, 0.0, 1.0, 0.0, 1.0, 64, 64), 4);
+        assertTrue(regionsOf(discovery).isEmpty());
+        assertFalse(discovery.busy());
+
+        var maxEdge = new RequestShape(Integer.MAX_VALUE - 10, 0, Integer.MAX_VALUE - 10.0, 0.0, -1.0, 0.0, 1.0, 16, 16);
+        discovery.move(maxEdge, 4);
+        rowSpansForField.set(discovery, maxEdge);
+        rowLeftField.set(discovery, null); // force rowMaskDirect path at Integer.MAX_VALUE
+        int rxMax = Math.floorDiv(Integer.MAX_VALUE, 32);
+        assertEquals(legacyBuildMask(discovery, rxMax * 32, 0), discovery.buildMask(rxMax * 32, 0));
+
+        var minEdge = new RequestShape(Integer.MIN_VALUE + 10, 0, Integer.MIN_VALUE + 10.0, 0.0, 1.0, 0.0, 1.0, 16, 16);
+        discovery.move(minEdge, 4);
+        rowSpansForField.set(discovery, minEdge);
+        rowLeftField.set(discovery, null); // force rowMaskDirect path at Integer.MIN_VALUE
+        int rxMin = Math.floorDiv(Integer.MIN_VALUE, 32);
+        assertEquals(legacyBuildMask(discovery, rxMin * 32, 0), discovery.buildMask(rxMin * 32, 0));
+    }
+
     private static void runAllStepMasks(LocalDiscovery d, RequestShape shape, int view, boolean legacy) throws Exception {
         if (legacy) {
             legacyStepMasks(d, shape, view);

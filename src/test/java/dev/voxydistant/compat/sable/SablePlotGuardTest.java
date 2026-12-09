@@ -265,13 +265,33 @@ class SablePlotGuardTest {
         var old = seed(store, id, 7);
         try (var f = new Fixture(store, true)) {
             var ship = f.ship(); ship.id = id;
+            // When scan exceeds the unload budget, cold unload preserves the stored disk version instead of regressing to 1.
             f.unload(ship);
             assertEquals(List.of(old), store.scan().stream().map(SableStore.Header::pose).toList());
             f.releaseWorker(); f.drain();
-            var dormant = SableSources.poses().iterator().next();
+            var preserved = SableSources.poses().iterator().next();
+            assertTrue(preserved.dormant());
+            assertEquals(7, preserved.shapeVersion());
+            assertEquals(List.of(old), new SableStore(directory).scan().stream().map(SableStore.Header::pose).toList());
+        }
+
+        // When startup scan finishes within the unload budget, sleep merges v7 and publishes fresh v8.
+        var id2 = UUID.randomUUID();
+        seed(store, id2, 7);
+        try (var f = new Fixture(store, true)) {
+            var ship = f.ship(); ship.id = id2;
+            var releaser = new Thread(() -> {
+                try { Thread.sleep(2); } catch (InterruptedException ignored) {}
+                f.releaseWorker();
+            });
+            releaser.start();
+            f.unload(ship);
+            releaser.join(5000);
+            f.drain();
+            var dormant = SableSources.poses().stream().filter(p -> p.key().id().equals(id2)).findFirst().orElseThrow();
             assertTrue(dormant.dormant());
-            assertEquals(1, dormant.shapeVersion());
-            assertEquals(List.of(dormant), new SableStore(directory).scan().stream().map(SableStore.Header::pose).toList());
+            assertEquals(8, dormant.shapeVersion());
+            assertTrue(new SableStore(directory).scan().stream().anyMatch(h -> h.pose().equals(dormant)));
         }
     }
 

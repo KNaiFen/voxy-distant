@@ -98,6 +98,7 @@ public final class SableSources {
         instance = null; // The container may notify removal again as its level closes.
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(2000);
         try {
+            if (!worldsClosed) current.awaitScan(deadline, true);
             levels: for (var level : worldsClosed ? java.util.List.<ServerLevel>of() : current.server.getAllLevels()) {
                 if (SableBridge.serverFailed()) break;
                 var container = current.bridge.container(level);
@@ -171,9 +172,30 @@ public final class SableSources {
                     sources.put(pose.key(), source);
                     generations.put(pose.key(), new SableStore.Generation(source.version));
                 }
-            } catch (IllegalStateException e) { LogUtils.getLogger().warn("Could not scan the Sable LOD store", e); }
+            } catch (IllegalStateException e) {
+                LogUtils.getLogger().warn("Could not scan the Sable LOD store", e);
+            }
             scan = null;
         }
+    }
+
+    private boolean awaitScan(long deadline, boolean stopping) {
+        mergeScan();
+        if (scan == null) return true;
+        long remaining = deadline - (stopping ? System.nanoTime() : nanoClock.getAsLong());
+        if (remaining <= 0) return false;
+        try {
+            scan.get(Math.max(1L, remaining), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (java.util.concurrent.TimeoutException e) {
+            return false;
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.CancellationException e) {
+            // mergeScan() handles scan failures and clears the future.
+        }
+        mergeScan();
+        return scan == null;
     }
 
     private void discover() {
@@ -332,7 +354,7 @@ public final class SableSources {
 
     private void sleep(ServerLevel level, SubLevelData.Key key, Object subLevel, long deadline, boolean stopping) {
         tick = server.getTickCount();
-        mergeScan();
+        boolean scanMerged = awaitScan(deadline, stopping);
         var existing = sources.get(key);
         if (existing != null && existing.live != null && existing.live != subLevel) return;
         var source = existing;
@@ -347,6 +369,11 @@ public final class SableSources {
                     }
                     sources.remove(key);
                     warnUnload(new SableShapes.Key(key, existing == null ? 0 : existing.version), "empty plot", "");
+                    return;
+                }
+                if (!scanMerged && !generations.containsKey(key)) {
+                    warnUnload(new SableShapes.Key(key, existing == null ? 0 : existing.version),
+                            "startup scan pending", "skipped unload to preserve stored version");
                     return;
                 }
                 if (nanoClock.getAsLong() >= deadline) {

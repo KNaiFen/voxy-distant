@@ -1,5 +1,7 @@
 package dev.voxydistant.server.objects;
 
+import com.mojang.logging.LogUtils;
+import dev.voxydistant.DebugLog;
 import dev.voxydistant.data.ColumnCodec;
 import dev.voxydistant.config.DistantConfig;
 import dev.voxydistant.objects.ObjectPackets;
@@ -48,6 +50,7 @@ import java.util.function.ToIntFunction;
 
 /** Server-thread player directory and bounded object control/pose sender. */
 public final class ObjectServer {
+    private static final org.slf4j.Logger LOG = LogUtils.getLogger();
     private static ObjectServer instance;
     private final MinecraftServer server;
     private final Map<UUID, Observer> observers = new LinkedHashMap<>();
@@ -660,8 +663,8 @@ public final class ObjectServer {
             return true;
         },cursor->observer.trainPoseCursor=cursor);
     }
-    private <K> boolean sendShapeOffer(Observer observer, ShapeSend send, Object packet, boolean sent,
-                                       java.util.function.BiPredicate<Integer, Boolean> trySend) {
+    private boolean sendShapeOffer(Observer observer, ShapeSend send, Object packet, boolean sent,
+                                   java.util.function.BiPredicate<Integer, Boolean> trySend) {
         if (!trySend.test(96, !sent && observer.controls < 16 && this.controlLeft > 0)) return false;
         ObjectProtocol.send(observer.player, packet);
         observer.controls++; this.controlLeft--; this.sentControls++; send.offered = true;
@@ -736,12 +739,18 @@ public final class ObjectServer {
         }
     }
     private static <K> void acceptShapeCredit(Observer observer, Map<K, ShapeSend> sends, K key, long requestId,
-                                              boolean accepted, Predicate<K> known, ObjectSendArbiter.Lane lane, String err) {
+                                              boolean accepted, Predicate<K> known, ObjectSendArbiter.Lane lane) {
         var send = sends.get(key);
         if (send == null || send.requestId != requestId) return;
         if (!accepted) { sends.remove(key); RemoteServer.clearObjectSends(observer.player, lane); return; }
         if (!known.test(key)) return;
-        if (!send.offered) throw new IllegalArgumentException(err);
+        if (!send.offered) {
+            sends.remove(key);
+            RemoteServer.clearObjectSends(observer.player, lane);
+            DebugLog.warnObject(LOG, "Discarded {} shape credit before offer from {} in epoch {} for {}",
+                    lane, observer.player.getUUID(), observer.epoch, key);
+            return;
+        }
         send.credited = true;
     }
     public static void shapeRequest(ServerPlayer player, TrainPackets.ShapeRequest request) {
@@ -754,7 +763,7 @@ public final class ObjectServer {
         var observer = activeObserver(player, credit.epoch());
         if (observer == null) return;
         acceptShapeCredit(observer, observer.shapes, new TrainShapes.Key(credit.key(), credit.version()),
-                credit.requestId(), credit.accepted(), k -> knownShape(observer, k), ObjectSendArbiter.Lane.TRAIN, "Train shape credit before offer");
+                credit.requestId(), credit.accepted(), k -> knownShape(observer, k), ObjectSendArbiter.Lane.TRAIN);
     }
     public static Map<String,Object> trainDiagnostics(){return instance==null?Map.of():instance.trainShapes.diagnostics();}
 
@@ -861,7 +870,7 @@ public final class ObjectServer {
         if (observer == null) return;
         acceptShapeCredit(observer, observer.subLevelShapes,
                 new SableShapes.Key(new SubLevelData.Key(credit.id(), player.level().dimension().location().toString()), credit.version()),
-                credit.requestId(), credit.accepted(), k -> knownSubLevelShape(observer, k), ObjectSendArbiter.Lane.SUBLEVEL, "Sublevel shape credit before offer");
+                credit.requestId(), credit.accepted(), k -> knownSubLevelShape(observer, k), ObjectSendArbiter.Lane.SUBLEVEL);
     }
 
     private static boolean eligible(ServerPlayer observer, ServerPlayer target) {

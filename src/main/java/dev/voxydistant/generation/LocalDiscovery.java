@@ -50,7 +50,7 @@ final class LocalDiscovery {
     private final long[] maskWords=new long[16];
     private RequestShape shape;
     private RequestShape rowSpansFor;
-    private int firstRow;
+    private int firstRow,rowCount;
     private int[] rowLeft,rowRight;
     private int view;
     private long sequence;
@@ -61,8 +61,10 @@ final class LocalDiscovery {
                 ||(long)z+31<(long)shape.playerZ()-view||(long)z>(long)shape.playerZ()+view;
     }
     void move(RequestShape next,int nextView){
-        shape=next;view=nextView;var active=new HashSet<Long>();
-        if(rowSpansFor!=next){rowSpansFor=null;rowLeft=rowRight=null;}
+        shape=next;view=nextView;
+        if(rowSpansFor!=next){rowSpansFor=null;rowCount=0;}
+        if(next==null||next.radius()<=0||next.limit()<0||next.minX()>next.maxX()||next.minZ()>next.maxZ()){regions.clear();return;}
+        var active=new HashSet<Long>();
         for(int rz=Math.floorDiv(next.minZ(),32);rz<=Math.floorDiv(next.maxZ(),32);rz++)for(int rx=Math.floorDiv(next.minX(),32);rx<=Math.floorDiv(next.maxX(),32);rx++){
             if(next.relation(rx*32,rz*32,rx*32+31,rz*32+31)<0)continue;
             long key=key(rx,rz);active.add(key);var region=regions.computeIfAbsent(key,k->new Region(rxFor(k),rzFor(k)));
@@ -131,7 +133,7 @@ final class LocalDiscovery {
         long nonEmpty=0L;
         if(cached){
             int[] left=rowLeft,right=rowRight;
-            int idx=z-firstRow,len=left.length;
+            int idx=z-firstRow,len=rowCount;
             for(int row=0;row<32;row+=2,idx+=2){
                 int lo=(idx>=0&&idx<len)?rowFromSpan(x,x1,left[idx],right[idx]):0;
                 if(lo!=0&&row>=vzStart&&row<=vzEnd)lo&=~vanillaBits;
@@ -163,10 +165,11 @@ final class LocalDiscovery {
         if(rowSpansFor==shape)return rowLeft!=null;
         rowSpansFor=shape;
         long span=(long)shape.maxZ()-shape.minZ()+3L;
-        if(span<=0||span>8192){rowLeft=rowRight=null;return false;}
+        if(span<=0||span>8192){rowLeft=rowRight=null;rowCount=0;return false;}
         int count=(int)span;
         firstRow=(int)Math.max(Integer.MIN_VALUE,(long)shape.minZ()-1L);
         if(rowLeft==null||rowLeft.length<count){rowLeft=new int[count];rowRight=new int[count];}
+        rowCount=count;
         double limitSq=(double)shape.limit()*shape.limit();
         int radius=shape.radius(),limit=shape.limit();
         long px=shape.playerX(),pz=shape.playerZ();
@@ -208,13 +211,6 @@ final class LocalDiscovery {
         if(l>r){rowLeft[slot]=1;rowRight[slot]=0;}
         else{rowLeft[slot]=(int)l;rowRight[slot]=(int)r;}
     }
-    private int cachedRowMask(int x0,long x1,int z,long px,long pz){
-        int idx=z-firstRow;
-        if(idx<0||idx>=rowLeft.length)return 0;
-        int l=rowLeft[idx],r=rowRight[idx];
-        if(l>r||r<x0||l>x1)return 0;
-        return clipRowMask(x0,x1,z,Math.max(x0,l),(int)Math.min(x1,r),px,pz);
-    }
     private int rowMaskDirect(int x0,long x1,int z,int limit,long px,long pz){
         long dz=Math.abs((long)z-pz);
         if(dz>limit)return 0;
@@ -223,24 +219,12 @@ final class LocalDiscovery {
         double reach=Math.sqrt(rem);
         long cLeft=(long)Math.floor((double)px-reach),cRight=(long)Math.ceil((double)px+reach);
         long rawLeft=Math.max(cLeft,(long)Math.floor(spanScratch[0])),rawRight=Math.min(cRight,(long)Math.ceil(spanScratch[1]));
-        if(rawLeft>x1+1||rawRight<x0-1||rawLeft>rawRight+2)return 0;
-        int l=rawLeft<=x0?x0:(int)(rawLeft-1),r=rawRight>=x1?(int)x1:(int)(rawRight+1);
-        while(l<=r&&!shape.contains(l,z))l++;
-        while(l<=r&&!shape.contains(r,z))r--;
+        if(rawLeft>x1+1||rawRight<(long)x0-1||rawLeft>rawRight+2)return 0;
+        long l=rawLeft<=x0?x0:rawLeft-1,r=rawRight>=x1?x1:rawRight+1;
+        while(l<=r&&!shape.contains((int)l,z))l++;
+        while(l<=r&&!shape.contains((int)r,z))r--;
         if(l>r)return 0;
-        return clipRowMask(x0,x1,z,l,r,px,pz);
-    }
-    private int clipRowMask(int x0,long x1,int z,int l,int r,long px,long pz){
-        int bits=rowBits(l-x0,r-x0);
-        if(view>=0&&Math.abs((long)z-pz)<=view){
-            long vx0=px-view,vx1=px+view;
-            if(vx0<=x0&&vx1>=x1)return 0;
-            if(vx1>=x0&&vx0<=x1){
-                int vl=(int)Math.max(0L,vx0-x0),vr=(int)Math.min(31L,vx1-x0);
-                bits&=~rowBits(vl,vr);
-            }
-        }
-        return bits;
+        return rowBits((int)(l-x0),(int)(r-x0));
     }
     private static int rowBits(int left,int right){return (-1<<left)&(-1>>>(31-right));}
     private static boolean supportsConvexSpan(RequestShape shape){
@@ -300,6 +284,6 @@ final class LocalDiscovery {
         return selected;
     }
     void retry(ChunkPos pos){var r=regions.get(key(pos.x>>5,pos.z>>5));if(r!=null)r.todo.set((pos.x&31)|((pos.z&31)<<5));}
-    void clear(){regions.clear();rowSpansFor=null;rowLeft=rowRight=null;}
+    void clear(){regions.clear();rowSpansFor=null;rowLeft=rowRight=null;rowCount=0;}
     boolean busy(){for(var r:regions.values())if(r.update||!r.todo.isEmpty()||!r.candidates.isEmpty())return true;return false;}
 }

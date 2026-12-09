@@ -132,10 +132,6 @@ final class TrainClient {
         if (train.state.shapeVersion() == 0) train.selected = null;
     }
     static void remove(int handle) { trains.remove(handle); }
-    static boolean contains(int handle) { return trains.containsKey(handle); }
-    static int size() { return trains.size(); }
-    static int visible() { return visible; }
-    static int vanilla() { return vanilla; }
     static List<Map<String, Object>> parents() {
         var parents = new ArrayList<Map<String, Object>>(trains.size());
         for (var entry : trains.entrySet()) {

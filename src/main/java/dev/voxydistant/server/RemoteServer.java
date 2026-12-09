@@ -1921,7 +1921,7 @@ public final class RemoteServer {
                         try{
                             var data=ColumnCodec.compress(r.raw(),compression);
                             complete(()->{
-                                var cancelled=clearBatchEncoding(s,held,0);
+                                var cancelled=clearBatchEncoding(s,held);
                                 if(players.get(s.player.getUUID())!=s||s.epoch!=epoch)return;
                                 if(cancelled!=null&&cancelled.contains(m))return;
                                 var want=new Protocol.Want(m.x(),m.z(),m.version(),m.level(),m.requestId());
@@ -1958,8 +1958,9 @@ public final class RemoteServer {
                 long encoded=DebugLog.end(SERVER_BATCH_ENCODE,encode),ready=DebugLog.start();
                 complete(()->{
                     DebugLog.end(SERVER_COMPLETION,ready);
-                    var cancelled=clearBatchEncoding(s,held,heldCredit);
+                    var cancelled=clearBatchEncoding(s,held);
                     if(players.get(s.player.getUUID())!=s||s.epoch!=epoch)return;
+                    s.batchCredit-=heldCredit;
                     if(cancelled!=null&&cancelled.size()==metadata.size())return;
                     s.bytes+=data.bytes().length;
                     var transfer=new Transfer(++transferSequence,s.dimension,epoch,metadata,data);
@@ -1973,17 +1974,17 @@ public final class RemoteServer {
         },()->retryEncoding(s,epoch,metadata,held,heldCredit));
     }
 
-    private Set<Protocol.Member> clearBatchEncoding(Session s,long held,long credit){
+    private Set<Protocol.Member> clearBatchEncoding(Session s,long held){
         var cancelled=s.encodingCancelled;
         s.batching=false;s.encodingMembers=null;s.encodingCancelled=null;
-        s.encodingBytes-=held;batchMemory-=held;s.batchCredit-=credit;
+        s.encodingBytes-=held;batchMemory-=held;
         return cancelled;
     }
     private void retryEncoding(Session s,int epoch,List<Protocol.Member> members,long held,long credit){
-        var cancelled=clearBatchEncoding(s,held,credit);
+        var cancelled=clearBatchEncoding(s,held);
         if(players.get(s.player.getUUID())!=s||s.epoch!=epoch)return;
-        for(var m:members)if((cancelled==null||!cancelled.contains(m))
-                &&s.latestRequestIds.getOrDefault(ChunkPos.asLong(m.x(),m.z()),-1L)==m.requestId())
+        s.batchCredit-=credit;
+        for(var m:members)if(cancelled==null||!cancelled.contains(m))
             reply(s,new Protocol.Want(m.x(),m.z(),m.version(),m.level(),m.requestId()),1,"encode_retry");
     }
 

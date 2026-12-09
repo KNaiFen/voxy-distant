@@ -51,8 +51,19 @@ final class RegionDiscovery {
         move(RequestShape.circle(x,z,r));
         for(var region:regions.values())if(region.maskPending)applyMasks(region,shape,buildMasks(region,shape));
     }
+    private static boolean emptyFootprint(RequestShape footprint){
+        return footprint==null||footprint.radius()<=0||footprint.limit()<0||footprint.minX()>footprint.maxX()||footprint.minZ()>footprint.maxZ();
+    }
     void move(RequestShape next){
         shape=next;
+        if(emptyFootprint(next)){
+            firstRow=0;includedRows=new long[0];bandRows=new long[bands.radii().length-1][0];
+            minimumRegionX=0;minimumRegionZ=0;regionWidth=0;rowMasks=new long[0][][];
+            movement++;
+            regions.clear();
+            orderedRegions=new Region[0];
+            return;
+        }
         rows(next);
         int maximumRegionX=next.maxX()>>5,maximumRegionZ=next.maxZ()>>5;
         minimumRegionX=next.minX()>>5;minimumRegionZ=next.minZ()>>5;regionWidth=maximumRegionX-minimumRegionX+1;
@@ -133,6 +144,10 @@ final class RegionDiscovery {
         return nonEmpty?filtered:null;
     }
     private void rows(RequestShape footprint){
+        if(emptyFootprint(footprint)){
+            firstRow=0;includedRows=new long[0];bandRows=new long[bands.radii().length-1][0];
+            return;
+        }
         firstRow=footprint.minZ()&-2;int count=(footprint.maxZ()-firstRow+2)&-2;
         includedRows=new long[count];bandRows=new long[bands.radii().length-1][count];
         double[] span=new double[2];
@@ -170,7 +185,11 @@ final class RegionDiscovery {
         return left>right?0:(-1<<left)&(-1>>>(31-right));
     }
     long[][] buildMasks(Region region,RequestShape footprint){
-        return rowMasks[(region.z-minimumRegionZ)*regionWidth+region.x-minimumRegionX];
+        if(rowMasks==null||regionWidth<=0)return null;
+        int rx=region.x-minimumRegionX,rz=region.z-minimumRegionZ;
+        if(rx<0||rx>=regionWidth||rz<0)return null;
+        int slot=rz*regionWidth+rx;
+        return slot<rowMasks.length?rowMasks[slot]:null;
     }
     void applyMasks(Region region,RequestShape footprint,long[][] masks){
         if(shape!=footprint||regions.get(key(region.x,region.z))!=region)return;
