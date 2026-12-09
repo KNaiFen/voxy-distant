@@ -29,8 +29,6 @@ final class PendingRequests extends LinkedHashMap<Long,Protocol.Want> {
     }
     @Override public Protocol.Want putIfAbsent(Long position,Protocol.Want want){order=null;return super.putIfAbsent(position,want);}
     @Override public void putAll(java.util.Map<? extends Long,? extends Protocol.Want> values){order=null;super.putAll(values);}
-    @Override public Protocol.Want remove(Object position){order=null;return super.remove(position);}
-    @Override public boolean remove(Object position,Object want){boolean removed=super.remove(position,want);if(removed)order=null;return removed;}
     @Override public Protocol.Want replace(Long position,Protocol.Want want){order=null;return super.replace(position,want);}
     @Override public boolean replace(Long position,Protocol.Want previous,Protocol.Want want){boolean replaced=super.replace(position,previous,want);if(replaced)order=null;return replaced;}
     @Override public void replaceAll(BiFunction<? super Long,? super Protocol.Want,? extends Protocol.Want> function){order=null;super.replaceAll(function);}
