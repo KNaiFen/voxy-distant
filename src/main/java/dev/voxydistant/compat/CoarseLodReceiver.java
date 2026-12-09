@@ -116,11 +116,25 @@ public final class CoarseLodReceiver {
                             else{LodColumn.reduceInto(values,scratch.reduced[l]);values=scratch.reduced[l];}
                         }
                         int offset=VoxelizedSection.getBaseIndexForLevel(l);
+                        if(values.length==0)continue;
+                        long prevV=values[0]^1L,prevMapped=0L;
+                        boolean prevNonAir=false;
+                        long[] target=vs.section;
                         for(int i=0;i<values.length;i++) {
-                            long v=values[i];int block=states[LodColumn.state(v)];
-                            vs.section[offset+i]=me.cortex.voxy.common.world.other.FlatWaterSummary.withCode(block==0?Mapper.airWithLight(LodColumn.light(v)):Mapper.composeMappingId((byte)LodColumn.light(v),block,biomes[LodColumn.biome(v)]),dev.voxydistant.data.FlatWaterSummary.code(v));
-                            if(l==min&&block!=0)air=false;
-                            if(l==0&&block!=0)vs.lvl0NonAirCount++;
+                            long v=values[i];
+                            if(v!=prevV){
+                                prevV=v;
+                                int block=states[LodColumn.state(v)];
+                                prevNonAir=block!=0;
+                                prevMapped=me.cortex.voxy.common.world.other.FlatWaterSummary.withCode(
+                                        prevNonAir?Mapper.composeMappingId((byte)LodColumn.light(v),block,biomes[LodColumn.biome(v)]):Mapper.airWithLight(LodColumn.light(v)),
+                                        dev.voxydistant.data.FlatWaterSummary.code(v));
+                            }
+                            target[offset+i]=prevMapped;
+                            if(prevNonAir){
+                                if(l==min)air=false;
+                                if(l==0)vs.lvl0NonAirCount++;
+                            }
                         }
                     }
                     RemoteLodWorld.insertSparse(world,vs,min,column.version(),air,nativeBatch);

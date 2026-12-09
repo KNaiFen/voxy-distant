@@ -115,24 +115,29 @@ final class SubLevelLighting {
 
     int emission(BlockPos pos) { return validY(pos.getY()) ? emissions.get(pos.asLong()) : 0; }
     int brightness(LightLayer layer, BlockPos pos) {
-        if (layer == LightLayer.BLOCK) return validY(pos.getY()) ? block.get(pos.asLong()) : 0;
-        if (!hasSky || !validY(pos.getY())) return 0;
-        Column column = columns.get(ChunkPos.asLong(pos.getX(), pos.getZ()));
-        if (column == null || pos.getY() > column.max) return 15;
-        int value = sky.get(pos.asLong());
+        return brightness(layer, pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    int brightness(LightLayer layer, int x, int y, int z) {
+        if (layer == LightLayer.BLOCK) return validY(y) ? block.get(BlockPos.asLong(x, y, z)) : 0;
+        if (!hasSky || !validY(y)) return 0;
+        Column column = columns.get(ChunkPos.asLong(x, z));
+        if (column == null || y > column.max) return 15;
+        int value = sky.get(BlockPos.asLong(x, y, z));
         return value < 0 ? 15 : value;
     }
 
     int sample(BlockPos pos, Direction face, int emission) {
         int bl = clampLight(emission), sl = 0;
+        int x = pos.getX(), y = pos.getY(), z = pos.getZ();
         if (face != null) {
-            var neighbor = pos.relative(face);
-            return Math.max(bl, brightness(LightLayer.BLOCK, neighbor)) | (brightness(LightLayer.SKY, neighbor) << 4);
+            int nx = x + face.getStepX(), ny = y + face.getStepY(), nz = z + face.getStepZ();
+            return Math.max(bl, brightness(LightLayer.BLOCK, nx, ny, nz)) | (brightness(LightLayer.SKY, nx, ny, nz) << 4);
         }
         for (var side : SIDES) {
-            var neighbor = pos.relative(side);
-            bl = Math.max(bl, brightness(LightLayer.BLOCK, neighbor));
-            sl = Math.max(sl, brightness(LightLayer.SKY, neighbor));
+            int nx = x + side.getStepX(), ny = y + side.getStepY(), nz = z + side.getStepZ();
+            bl = Math.max(bl, brightness(LightLayer.BLOCK, nx, ny, nz));
+            sl = Math.max(sl, brightness(LightLayer.SKY, nx, ny, nz));
         }
         return bl | (sl << 4);
     }

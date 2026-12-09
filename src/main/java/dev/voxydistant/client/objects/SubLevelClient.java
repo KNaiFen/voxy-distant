@@ -47,6 +47,10 @@ public final class SubLevelClient {
     private static final List<Resource> retired = new ArrayList<>(2);
     private static final Set<UUID> stage = new HashSet<>();
     private static final SableHandoff.Draws draws = new SableHandoff.Draws();
+    private static final Matrix4f scratchMvp = new Matrix4f();
+    private static final FrustumIntersection scratchNativeFrustum = new FrustumIntersection();
+    private static final Vector3d scratchAnchor = new Vector3d();
+    private static final Quaternionf scratchRotation = new Quaternionf();
     private static long nextHistory = 1L << 52, nextRequest, reserved, gpu;
     private static int epoch, visible, vanilla;
     private static boolean handoffWarning;
@@ -218,10 +222,10 @@ public final class SubLevelClient {
 
         double depthFar = mc.gameRenderer.getDepthFar();
         var frustum = new ObjectFrustum(view.frustum, pipeline.worldCurvature());
-        var nativeFrustum = new FrustumIntersection(view.vanillaProjection.mul(view.modelView, new Matrix4f()), false);
+        var nativeFrustum = scratchNativeFrustum.set(view.vanillaProjection.mul(view.modelView, scratchMvp), false);
         int atlas = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
-        var anchor = new Vector3d();
-        var rotation = new Quaternionf();
+        var anchor = scratchAnchor;
+        var rotation = scratchRotation;
         int initialSize = output.size();
         for (var vehicle : vehicles.values()) {
             var current = vehicle.timeline.latest();

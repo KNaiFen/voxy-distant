@@ -149,4 +149,61 @@ class SubLevelLightingTest {
             assertEquals(level / 15.0, encoded / 255.0, 1e-10);
         }
     }
+
+    @Test void sampleMatchesReferenceAcrossAllSixFacesNullAndYBoundaries() {
+        var view = new BlocksView();
+        for (int x = -2; x <= 2; x++) for (int z = -2; z <= 2; z++) {
+            view.blocks.put(new BlockPos(x, 1, z), Blocks.STONE.defaultBlockState());
+        }
+        view.blocks.put(new BlockPos(0, -2048, 0), Blocks.STONE.defaultBlockState());
+        view.blocks.put(new BlockPos(0, 2047, 0), Blocks.STONE.defaultBlockState());
+
+        for (boolean hasSky : new boolean[]{true, false}) {
+            var light = new SubLevelLighting(hasSky);
+            for (var pos : view.blocks.keySet()) light.addBlock(pos);
+            light.seed(new BlockPos(0, 0, 0), 12);
+            light.seed(new BlockPos(0, -2048, 1), 15);
+            light.seed(new BlockPos(0, 2047, 1), 15);
+            assertTrue(light.step(view, Long.MAX_VALUE));
+
+            var probes = List.of(
+                    new BlockPos(0, 0, 0),
+                    new BlockPos(1, 0, 0),
+                    new BlockPos(0, 2, 0),
+                    new BlockPos(0, -2048, 0),
+                    new BlockPos(0, -2047, 0),
+                    new BlockPos(0, -2049, 0),
+                    new BlockPos(0, 2047, 0),
+                    new BlockPos(0, 2046, 0),
+                    new BlockPos(0, 2048, 0),
+                    new BlockPos(10, 0, 10)
+            );
+            Direction[] faces = {Direction.DOWN, Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST, null};
+            for (var pos : probes) {
+                for (var face : faces) {
+                    for (int emission : new int[]{-1, 0, 5, 15, 20}) {
+                        int expected = referenceSample(light, pos, face, emission);
+                        int actual = light.sample(pos, face, emission);
+                        assertEquals(expected, actual,
+                                "hasSky=" + hasSky + " pos=" + pos + " face=" + face + " emission=" + emission);
+                    }
+                }
+            }
+        }
+    }
+
+    private static int referenceSample(SubLevelLighting light, BlockPos pos, Direction face, int emission) {
+        int bl = Math.max(0, Math.min(15, emission)), sl = 0;
+        if (face != null) {
+            var neighbor = pos.relative(face);
+            return Math.max(bl, light.brightness(LightLayer.BLOCK, neighbor))
+                    | (light.brightness(LightLayer.SKY, neighbor) << 4);
+        }
+        for (var side : Direction.values()) {
+            var neighbor = pos.relative(side);
+            bl = Math.max(bl, light.brightness(LightLayer.BLOCK, neighbor));
+            sl = Math.max(sl, light.brightness(LightLayer.SKY, neighbor));
+        }
+        return bl | (sl << 4);
+    }
 }

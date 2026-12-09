@@ -19,6 +19,7 @@ import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
@@ -55,6 +56,7 @@ final class SubLevelMeshes implements ShapeClientSupport.MeshSet {
     private static final int[] TRIANGLES = {0, 1, 2, 0, 2, 3};
     private static final Set<Class<?>> FAILED_BERS = new HashSet<>(), OVERSIZED_BERS = new HashSet<>(), WARNED_ENTITIES = new HashSet<>();
     private static final Set<BlockState> WARNED_MODELS = new HashSet<>();
+    private static ByteBuffer pooledStaging;
     private enum Phase { STATES, EMITTERS, ENTITIES, TAGS, LIGHT_SEEDS, CHILD_SEEDS, LIGHTING, MESH }
 
     static final class ShapeView {
@@ -99,9 +101,9 @@ final class SubLevelMeshes implements ShapeClientSupport.MeshSet {
     private final List<SubLevelData.SubContraption> parts;
     private final Map<BlockState, List<Quad>> geometry = new HashMap<>();
     private final List<ObjectMesh> meshes = new ArrayList<>();
-    private ByteBuffer staging = ByteBuffer.allocate(CHUNK_BYTES).order(ByteOrder.nativeOrder());
+    private ByteBuffer staging;
     private final RandomSource random = RandomSource.create(42);
-    private final BlockPos.MutableBlockPos localPos = new BlockPos.MutableBlockPos(), logicalPos = new BlockPos.MutableBlockPos();
+    private final BlockPos.MutableBlockPos localPos = new BlockPos.MutableBlockPos(), logicalPos = new BlockPos.MutableBlockPos(), adjPos = new BlockPos.MutableBlockPos();
     private final Vector3f vertex = new Vector3f(), normal = new Vector3f();
     private ShapeView view;
     private SubLevelLighting lighting;
@@ -129,6 +131,30 @@ final class SubLevelMeshes implements ShapeClientSupport.MeshSet {
 
     SubLevelMeshes(SubLevelData.Shape shape, boolean hasSky) {
         view = new ShapeView(shape); parts = shape.contraptions(); lighting = new SubLevelLighting(hasSky, view.origin);
+        staging = takeStaging();
+    }
+
+    private static ByteBuffer takeStaging() {
+        var buffer = pooledStaging;
+        if (buffer != null) {
+            pooledStaging = null;
+            return buffer.clear();
+        }
+        return ByteBuffer.allocate(CHUNK_BYTES).order(ByteOrder.nativeOrder());
+    }
+
+    private ByteBuffer ensureStaging() {
+        if (staging == null) staging = takeStaging();
+        return staging;
+    }
+
+    private void returnStaging() {
+        var buffer = staging;
+        if (buffer != null) {
+            staging = null;
+            buffer.clear();
+            if (pooledStaging == null) pooledStaging = buffer;
+        }
     }
 
     void step(VirtualShapeLevel level, AbstractRenderPipeline pipeline) {
@@ -142,6 +168,7 @@ final class SubLevelMeshes implements ShapeClientSupport.MeshSet {
     }
 
     private void captureStep(VirtualShapeLevel level, AbstractRenderPipeline pipeline) {
+        var staging = ensureStaging();
         long deadline = System.nanoTime() + 500_000;
         level.attach(view, lighting);
         try {
@@ -348,7 +375,7 @@ final class SubLevelMeshes implements ShapeClientSupport.MeshSet {
         Direction side = draw.side();
         var state = block.state();
         if (side != null) {
-            var adj = logicalPos.relative(side);
+            var adj = adjPos.setWithOffset(logicalPos, side);
             var adjacent = view.getBlockState(adj);
             if (adjacent.canOcclude() && adjacent.getRenderShape() == RenderShape.MODEL && view.getBlockEntity(adj) == null
                     && !Block.shouldRenderFace(state, level, logicalPos, side, adj)) return;
@@ -411,8 +438,8 @@ final class SubLevelMeshes implements ShapeClientSupport.MeshSet {
     }
 
     private int transformedLight(float x, float y, float z) {
-        var point = BlockPos.containing(x, y, z);
-        return Math.max(emission, lighting.brightness(LightLayer.BLOCK, point)) | (lighting.brightness(LightLayer.SKY, point) << 4);
+        int bx = Mth.floor(x), by = Mth.floor(y), bz = Mth.floor(z);
+        return Math.max(emission, lighting.brightness(LightLayer.BLOCK, bx, by, bz)) | (lighting.brightness(LightLayer.SKY, bx, by, bz) << 4);
     }
 
     private boolean reserve(int count) {
@@ -448,9 +475,9 @@ final class SubLevelMeshes implements ShapeClientSupport.MeshSet {
     boolean coversStaticLayers() { return emittedStatic && !missingStatic; }
     double radius() { return Math.sqrt(radiusSquared); }
     @Override public String failure() { return failure; }
-    static void reload() { WARNED_MODELS.clear(); WARNED_ENTITIES.clear(); FAILED_BERS.clear(); OVERSIZED_BERS.clear(); }
+    static void reload() { WARNED_MODELS.clear(); WARNED_ENTITIES.clear(); FAILED_BERS.clear(); OVERSIZED_BERS.clear(); pooledStaging = null; }
     private void clearCapture() {
-        view = null; lighting = null; staging = null; geometry.clear(); block = null;
+        view = null; lighting = null; returnStaging(); geometry.clear(); block = null;
         building = null; drawing = null; model = null; data = null; layers = null; layer = null; quads = null; ber = null;
     }
     @Override public void close() {

@@ -1441,4 +1441,115 @@ class ClientIsolationTest {
             assertInstanceOf(ObjectPackets.Reset.class, controls.peekFirst());
         });
     }
+
+    @Test
+    void sublevelStagingPoolReusesClearedBufferWithoutDoubleReturnAndReloadClearsPool() throws Exception {
+        SubLevelMeshes.reload();
+        try {
+            var shape = new SubLevelData.Shape(UUID.randomUUID(), 1, 0, 0, 0, List.of());
+            var m1 = new SubLevelMeshes(shape, false);
+            var s1 = (ByteBuffer) read(SubLevelMeshes.class, "staging", m1);
+            assertNotNull(s1);
+            s1.putInt(0x13572468);
+            assertTrue(s1.position() > 0);
+
+            m1.close();
+            assertNull(read(SubLevelMeshes.class, "staging", m1));
+            assertSame(s1, read(SubLevelMeshes.class, "pooledStaging", null));
+            assertEquals(0, s1.position());
+            assertEquals(s1.capacity(), s1.limit());
+
+            var m2 = new SubLevelMeshes(shape, false);
+            assertNull(read(SubLevelMeshes.class, "pooledStaging", null));
+            assertSame(s1, read(SubLevelMeshes.class, "staging", m2));
+            assertEquals(0, ((ByteBuffer) read(SubLevelMeshes.class, "staging", m2)).position());
+
+            // Second close on m1 must not touch the pool or reclaim m2's buffer.
+            m1.close();
+            assertNull(read(SubLevelMeshes.class, "pooledStaging", null));
+            assertSame(s1, read(SubLevelMeshes.class, "staging", m2));
+
+            // Third simultaneous mesh allocates a fresh buffer, and when both close only one stays pooled.
+            var m3 = new SubLevelMeshes(shape, false);
+            var s3 = (ByteBuffer) read(SubLevelMeshes.class, "staging", m3);
+            assertNotSame(s1, s3);
+
+            m2.close();
+            assertSame(s1, read(SubLevelMeshes.class, "pooledStaging", null));
+            m3.close();
+            assertSame(s1, read(SubLevelMeshes.class, "pooledStaging", null));
+
+            SubLevelMeshes.reload();
+            assertNull(read(SubLevelMeshes.class, "pooledStaging", null));
+        } finally {
+            SubLevelMeshes.reload();
+        }
+    }
+
+    @Test
+    void tickCaptureThrottlesCatchupSpikesWithinTwentyFiveMilliseconds() throws Exception {
+        var engine = allocate(WorldEngine.class);
+        var level = allocate(ClientLevel.class);
+        set(Level.class, "dimension", level, Level.OVERWORLD);
+        var cache = allocate(SnapshotCache.class);
+        cache.light = new LevelLightEngine(cache, false, false);
+        set(ClientLevel.class, "chunkSource", level, cache);
+        var chunk = allocate(SnapshotChunk.class);
+        set(ChunkAccess.class, "chunkPos", chunk, new ChunkPos(11, 11));
+        var blockStates = new PalettedContainer<>(Block.BLOCK_STATE_REGISTRY, Blocks.AIR.defaultBlockState(), PalettedContainer.Strategy.SECTION_STATES);
+        var biomes = new PalettedContainer<>(new IdMapper<Holder<Biome>>(), Holder.direct(allocate(Biome.class)), PalettedContainer.Strategy.SECTION_BIOMES);
+        set(ChunkAccess.class, "sections", chunk, new LevelChunkSection[]{
+                new LevelChunkSection(blockStates, biomes), new LevelChunkSection(blockStates, biomes)});
+        cache.chunk = chunk;
+
+        var sessionType = Class.forName(RemoteClient.class.getName() + "$Session");
+        var session = allocate(sessionType);
+        var captures = new LinkedHashMap<Long, Integer>();
+        var sections = new LinkedHashSet<Long>();
+        var snapshots = new ConcurrentHashMap<Long, ChunkSnapshot>();
+        var memory = new AtomicLong();
+        var worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>()) {
+            @Override public void execute(Runnable task) { getQueue().add(task); }
+        };
+        var column = chunk.getPos().toLong();
+        var ready = (Set<?>) read(RemoteClient.class, "lightReady", null);
+        @SuppressWarnings("unchecked") var lightReady = (Set<Long>) ready;
+        assertTrue(lightReady.add(column));
+        try {
+            set(sessionType, "engine", session, engine);
+            set(sessionType, "level", session, level);
+            set(sessionType, "snapshotLimit", session, 8 * ChunkSnapshot.RESERVED_BYTES);
+            set(sessionType, "worker", session, worker);
+            set(sessionType, "captures", session, captures);
+            set(sessionType, "sectionCaptures", session, sections);
+            set(sessionType, "captureRequested", session, ConcurrentHashMap.newKeySet());
+            set(sessionType, "versions", session, new ConcurrentHashMap<>(Map.of(column, 1L)));
+            set(sessionType, "latestSnapshots", session, snapshots);
+            set(sessionType, "snapshotMemory", session, memory);
+            set(sessionType, "memory", session, new AtomicLong());
+            var tickCapture = method(RemoteClient.class, "tickCapture", sessionType, long.class);
+
+            long t0 = 1_000_000_000L;
+            // Empty queue does not arm cooldown; subsequent work arriving 1ms later still runs immediately.
+            tickCapture.invoke(null, session, t0);
+            assertEquals(0, worker.getQueue().size());
+
+            sections.add(SectionPos.asLong(11, 0, 11));
+            tickCapture.invoke(null, session, t0 + TimeUnit.MILLISECONDS.toNanos(1));
+            assertEquals(1, worker.getQueue().size());
+
+            // Within 25ms window (even with queued work), catch-up ticks do not stack additional captures.
+            sections.add(SectionPos.asLong(11, 1, 11));
+            tickCapture.invoke(null, session, t0 + TimeUnit.MILLISECONDS.toNanos(10));
+            tickCapture.invoke(null, session, t0 + TimeUnit.MILLISECONDS.toNanos(25));
+            assertEquals(1, worker.getQueue().size(), "catch-up ticks within 25ms must not accumulate captures");
+
+            // At >= 25ms after t0 + 1ms, the next tick proceeds normally.
+            tickCapture.invoke(null, session, t0 + TimeUnit.MILLISECONDS.toNanos(26));
+            assertEquals(2, worker.getQueue().size());
+        } finally {
+            lightReady.remove(column);
+            worker.shutdownNow();
+        }
+    }
 }

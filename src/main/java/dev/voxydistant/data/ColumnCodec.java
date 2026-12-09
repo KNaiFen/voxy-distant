@@ -310,11 +310,37 @@ public final class ColumnCodec {
         }
     }
 
+    public static final class Scratch {
+        final ArrayList<BlockState> states = new ArrayList<>();
+        final ArrayList<String> biomes = new ArrayList<>();
+        final List<BlockState> statesView = Collections.unmodifiableList(states);
+        final List<String> biomesView = Collections.unmodifiableList(biomes);
+        long[] palette = new long[0];
+        final long[][][] sectionSlots = new long[256][5][];
+        long[][][] view;
+
+        public void clear() {
+            states.clear();
+            biomes.clear();
+            palette = new long[0];
+            for (var section : sectionSlots) Arrays.fill(section, null);
+            view = null;
+        }
+    }
+
     public static LodColumn decodeRaw(byte[] raw,int wantedMask) {
         return decodeRaw(raw,0,raw.length,wantedMask);
     }
 
     public static LodColumn decodeRaw(byte[] raw,int offset,int length,int wantedMask) {
+        return decodeRawCore(raw, offset, length, wantedMask, null);
+    }
+
+    public static LodColumn decodeRawInto(byte[] raw, int offset, int length, int wantedMask, Scratch scratch) {
+        return decodeRawCore(raw, offset, length, wantedMask, Objects.requireNonNull(scratch, "scratch"));
+    }
+
+    private static LodColumn decodeRawCore(byte[] raw, int offset, int length, int wantedMask, Scratch scratch) {
         Objects.checkFromIndexSize(offset,length,raw.length);
         int end = offset + length;
         var buf = new FriendlyByteBuf(Unpooled.wrappedBuffer(raw,offset,length));
@@ -324,7 +350,12 @@ public final class ColumnCodec {
             int mask = buf.readUnsignedByte();
             if (mask == 0 || mask > 31) throw new IllegalArgumentException("Invalid LOD mask");
             int count = bounded(buf.readVarInt(), 1, 65536);
-            var states = new ArrayList<BlockState>(count);
+            final ArrayList<BlockState> states;
+            if (scratch != null) {
+                states = scratch.states;
+                states.clear();
+                states.ensureCapacity(count);
+            } else states = new ArrayList<>(count);
             var cache = STATE_CACHE.get();
             var reader = cache.reader;
             reader.raw = raw; reader.end = end;
@@ -362,23 +393,49 @@ public final class ColumnCodec {
             } finally { reader.raw = null; lookup.bytes = null; }
             if (!states.getFirst().isAir()) throw new IllegalArgumentException("Palette zero must be air");
             count = bounded(buf.readVarInt(), 1, 65536);
-            var biomes = new ArrayList<String>(count);
+            final ArrayList<String> biomes;
+            if (scratch != null) {
+                biomes = scratch.biomes;
+                biomes.clear();
+                biomes.ensureCapacity(count);
+            } else biomes = new ArrayList<>(count);
             for (int i = 0; i < count; i++) biomes.add(buf.readUtf(256));
             count = bounded(buf.readVarInt(), 1, 256);
             if (minY < -256 || minY > 256 - count) throw new IllegalArgumentException("Invalid height");
-            long[][][] sections = new long[count][5][];
-            for (var section : sections) for (int l = 0; l < 5; l++) if ((mask & (1 << l)) != 0) {
+            final long[][][] sections;
+            if (scratch != null) {
+                if (scratch.view == null || scratch.view.length != count) scratch.view = new long[count][5][];
+                sections = scratch.view;
+            } else sections = new long[count][5][];
+            for (int s = 0; s < count; s++) for (int l = 0; l < 5; l++) {
+                if ((mask & (1 << l)) == 0) {
+                    if (scratch != null) sections[s][l] = null;
+                    continue;
+                }
                 int voxels = 4096 >> (l * 3);
                 int paletteSize = bounded(buf.readVarInt(), 1, voxels);
                 boolean wanted = (wantedMask & (1 << l)) != 0;
-                long[] palette = wanted ? new long[paletteSize] : null;
+                long[] palette;
+                if (!wanted) palette = null;
+                else if (scratch != null) {
+                    if (scratch.palette.length < paletteSize) scratch.palette = new long[paletteSize];
+                    palette = scratch.palette;
+                } else palette = new long[paletteSize];
                 for (int i = 0; i < paletteSize; i++) {
                     int state = bounded(buf.readVarInt(), 0, states.size() - 1), biome = bounded(buf.readVarInt(), 0, biomes.size() - 1);
                     int light = buf.readUnsignedByte(), occupancy = bounded(buf.readUnsignedByte(), 0, 15);
                     int code = schema >= 2 ? bounded(buf.readUnsignedByte(), 0, (1 << l) + 1) : 0;
                     if (wanted) palette[i] = FlatWaterSummary.withCode(LodColumn.voxel(state, biome, light, occupancy), code);
                 }
-                long[] values = wanted ? (section[l] = new long[voxels]) : null;
+                long[] values;
+                if (!wanted) {
+                    if (scratch != null) sections[s][l] = null;
+                    values = null;
+                } else if (scratch != null) {
+                    long[] slot = scratch.sectionSlots[s][l];
+                    if (slot == null) slot = scratch.sectionSlots[s][l] = new long[voxels];
+                    values = sections[s][l] = slot;
+                } else values = sections[s][l] = new long[voxels];
                 if (paletteSize == 1) {
                     if (wanted) Arrays.fill(values, palette[0]);
                 } else {
@@ -401,7 +458,10 @@ public final class ColumnCodec {
                 }
             }
             if (buf.isReadable()) throw new IllegalArgumentException("Trailing LOD bytes");
-            return new LodColumn(x, z, minY, revision, List.copyOf(states), List.copyOf(biomes), sections);
+            return new LodColumn(x, z, minY, revision,
+                    scratch != null ? scratch.statesView : List.copyOf(states),
+                    scratch != null ? scratch.biomesView : List.copyOf(biomes),
+                    sections);
         } finally { buf.release(); }
     }
     public static int bounded(int value, int min, int max) {
