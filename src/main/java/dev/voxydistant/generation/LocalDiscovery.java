@@ -10,8 +10,40 @@ import java.util.function.BiPredicate;
 /** Owned by the serial background planner; no live world access. */
 final class LocalDiscovery {
     private static final class Region {
-        final int x,z;BitSet active=new BitSet(1024),todo=new BitSet(1024),candidates=new BitSet(1024),full;boolean update=true;long preparedAt;
+        final int x,z;BitSet active=new BitSet(1024),todo=new BitSet(1024),candidates=new BitSet(1024),full;boolean update=true;long preparedAt;double minimumScore;
         Region(int x,int z){this.x=x;this.z=z;}
+    }
+    private static final class RowCursor implements Comparable<RowCursor> {
+        final Region region;
+        final int baseX,z,row;
+        final double splitX;
+        int bits,col;
+        double score,actual;
+        RowCursor(Region region,int row,int bits,double splitX,RequestShape shape){
+            this.region=region;this.baseX=region.x*32;this.z=region.z*32+row;this.row=row;this.bits=bits;this.splitX=splitX;
+            selectBest(shape);
+        }
+        boolean advance(RequestShape shape){
+            bits&=~(1<<col);
+            if(bits==0)return false;
+            selectBest(shape);
+            return true;
+        }
+        private void selectBest(RequestShape shape){
+            int split=(int)Math.max(0,Math.min(32,Math.floor(splitX)-baseX+1));
+            int left=split==32?bits:bits&((1<<split)-1),right=split==32?0:bits&(-1<<split);
+            int a=31-Integer.numberOfLeadingZeros(left),b=Integer.numberOfTrailingZeros(right);
+            col=left==0?b:right==0?a:shape.compare(baseX+a,z,baseX+b,z)<=0?a:b;
+            score=shape.score(baseX+col,z);actual=shape.actualDistance(baseX+col,z);
+        }
+        int x(){return baseX+col;}
+        int slot(){return (row<<5)|col;}
+        @Override public int compareTo(RowCursor other){
+            int order=Double.compare(score,other.score);
+            if(order==0)order=Double.compare(actual,other.actual);
+            if(order==0)order=Integer.compare(x(),other.x());
+            return order==0?Integer.compare(z,other.z):order;
+        }
     }
     private final Map<Long,Region> regions=new LinkedHashMap<>();
     private RequestShape shape;
@@ -40,7 +72,9 @@ final class LocalDiscovery {
     }
     void step(int budget,int capacity,BiPredicate<Integer,Integer> prepare,BiPredicate<Integer,Integer> missing){
         long deadline=System.nanoTime()+2_000_000L;int count=candidateCount();
-        var ordered=new ArrayList<>(regions.values());ordered.sort(Comparator.comparingLong((Region r)->r.preparedAt).thenComparingDouble(r->shape.minimumScore(r.x*32,r.z*32,r.x*32+31,r.z*32+31)));
+        var ordered=new ArrayList<>(regions.values());
+        for(var r:ordered)r.minimumScore=shape.minimumScore(r.x*32,r.z*32,r.x*32+31,r.z*32+31);
+        ordered.sort(Comparator.comparingLong((Region r)->r.preparedAt).thenComparingDouble(r->r.minimumScore));
         for(var region:ordered){
             if(region.update){
                 var mask=new BitSet(1024);int x=region.x*32,z=region.z*32;
@@ -65,7 +99,47 @@ final class LocalDiscovery {
         }
     }
     int candidateCount(){int count=0;for(var r:regions.values())count+=r.candidates.cardinality();return count;}
+    private static boolean supportsConvexFastPath(RequestShape shape){
+        double a=shape.amount();
+        if(!Double.isFinite(a)||a<0||a>=2||!Double.isFinite(shape.centerX())||!Double.isFinite(shape.centerZ()))return false;
+        if(a==0)return true;
+        double dx=shape.directionX(),dz=shape.directionZ();
+        return Double.isFinite(dx)&&Double.isFinite(dz)&&Math.abs(dx*dx+dz*dz-1.0)<1e-4;
+    }
     List<ChunkPos> take(int limit){
+        if(limit<=0||shape==null)return List.of();
+        if(!supportsConvexFastPath(shape))return takeFallback(limit);
+        var ready=new ArrayList<Region>();
+        for(var r:regions.values())if(!r.update&&!r.candidates.isEmpty()){
+            r.minimumScore=shape.minimumScore(r.x*32,r.z*32,r.x*32+31,r.z*32+31);
+            ready.add(r);
+        }
+        if(ready.isEmpty())return List.of();
+        ready.sort(Comparator.comparingDouble(r->r.minimumScore));
+        var heap=new PriorityQueue<RowCursor>();
+        var selected=new ArrayList<ChunkPos>(Math.min(limit,256));
+        int nextRegion=0;
+        while(selected.size()<limit){
+            while(nextRegion<ready.size()&&(heap.isEmpty()||ready.get(nextRegion).minimumScore<=heap.peek().score+1e-9)){
+                var r=ready.get(nextRegion++);
+                long[] words=r.candidates.toLongArray();
+                for(int w=0;w<words.length;w++){
+                    long word=words[w];if(word==0)continue;
+                    int lo=(int)word,hi=(int)(word>>>32);
+                    int baseRow=w<<1;
+                    if(lo!=0)heap.add(new RowCursor(r,baseRow,lo,shape.minimumX(r.z*32+baseRow),shape));
+                    if(hi!=0)heap.add(new RowCursor(r,baseRow+1,hi,shape.minimumX(r.z*32+baseRow+1),shape));
+                }
+            }
+            if(heap.isEmpty())break;
+            var best=heap.poll();
+            best.region.candidates.clear(best.slot());
+            selected.add(new ChunkPos(best.x(),best.z));
+            if(best.advance(shape))heap.add(best);
+        }
+        return selected;
+    }
+    private List<ChunkPos> takeFallback(int limit){
         var selected=new ArrayList<ChunkPos>();
         for(var r:regions.values())if(!r.update)for(int i=r.candidates.nextSetBit(0);i>=0;i=r.candidates.nextSetBit(i+1))
             selected.add(new ChunkPos(r.x*32+(i&31),r.z*32+(i>>5)));
