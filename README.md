@@ -27,12 +27,12 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 
 | 安装位置 | 所需 Mod |
 | --- | --- |
-| Forge 1.20.1 客户端 | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.37+`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
-| NeoForge 1.21.1 客户端 | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.37+`、Sodium（实测 `0.8.13`） |
+| Forge 1.20.1 客户端 | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.39+`、[Embeddium 0.3.31](https://modrinth.com/mod/embeddium/version/UTbfe5d1) |
+| NeoForge 1.21.1 客户端 | Voxy Distant、[Noxy](https://github.com/KNaiFen/noxy) `0.1.39+`、Sodium（实测 `0.8.13`） |
 | S&R 转向架远景（客户端可选） | 独立 [Noxy Railways Compat](railways-compat/README.md)，配合已有 Create 和 Steam 'n' Rails |
 | 专用服务器 | Voxy Distant；无需安装 Noxy 或客户端渲染 Mod |
 
-把对应平台的安装版 JAR 放入游戏或服务器的 `mods/`：文件名以 `-windows.jar`、`-linux.jar` 或 `-macos-arm64.jar` 结尾。Windows 客户端配套 Noxy 推荐使用 `noxy-0.1.37+1.20.1-legacyforge-windows.jar` 或 `noxy-0.1.37+1.21.1-neoforge-windows.jar`，其他平台选择同名平台后缀；替换旧 Voxy/Noxy JAR，并移除已迁入本体的独立 Voxy SR/Shadows；开发包仅用于编译。服务器安装 Voxy Distant 不会强制客户端安装；未安装的客户端可正常进服，仅不接收服务端远景。多人远景传输需要两端安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
+把对应平台的安装版 JAR 放入游戏或服务器的 `mods/`：文件名以 `-windows.jar`、`-linux.jar` 或 `-macos-arm64.jar` 结尾。Windows 客户端配套 Noxy 推荐使用 `noxy-0.1.39+1.20.1-legacyforge-windows.jar` 或 `noxy-0.1.39+1.21.1-neoforge-windows.jar`，其他平台选择同名平台后缀；替换旧 Voxy/Noxy JAR，并移除已迁入本体的独立 Voxy SR/Shadows；开发包仅用于编译。服务器安装 Voxy Distant 不会强制客户端安装；未安装的客户端可正常进服，仅不接收服务端远景。多人远景传输需要两端安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
 
 当前源码已将 Voxy 内部的接收、网格、节点与保存修改迁入配套 Noxy，使用客户端 VD 时必须使用上述 Noxy 版本。公开发行的旧包仍按对应发行说明安装；本次迁移尚未发布。
 
@@ -53,7 +53,12 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 - 单人世界在玩家周围生成远景，复用已经保存的完整 LOD。
 - 多人服务端缓存 L0～L4，按距离选择精度并合批压缩；移动、转向和靠近时继续补齐。
 - 支持已有世界导入、预生成、带宽与内存预算、服务端负载节流，以及客户端手动重建覆盖索引。
-- 当前版本 **0.2.74**（支持 Forge 1.20.1 与 NeoForge 1.21.1），地形协议 **20**，独立对象频道 **8**。配套 Noxy（Forge 1.20.1 与 NeoForge 1.21.1 最低依赖 `0.1.37+`，推荐 `0.1.38`）仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+- 当前版本 **0.2.75**（支持 Forge 1.20.1 与 NeoForge 1.21.1），地形协议 **20**，独立对象频道 **8**。配套 Noxy（Forge 1.20.1 与 NeoForge 1.21.1 最低依赖 `0.1.39+`）仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+
+`0.2.75` 聚焦实机 JFR 热点降 GC/去卡顿、区域发现与队列算法提速、深水区稳定性不变量修复及大范围代码去重，协议、配置版本与 RocksDB 存储格式均零改动（`displayTest="IGNORE_ALL_VERSION"`，与 `0.2.71`～`0.2.74` 服务端/客户端**双向兼容**，老缓存无需清理；客户端需与 **`Noxy 0.1.39`** 同步升级）：
+- **实机 JFR 热点减配与接收/渲染减负**：`ColumnCodec` 新增可复用线程局部 `Scratch` 与 `decodeRawInto` 复用解码缓冲（消除绝大部分解码临时数组），`CoarseLodReceiver.applyPrepared` 增加同段行程缓存；`RetryQueue` 切至 fastutil `Long2ObjectOpenHashMap` 并跳过未变化重试项，彻底消除 `HashMap$TreeNode` 退化与反射开销；`RemoteClient` 将状态表迁至原始集合并限制追赶期单 tick 原生快照采集上限，`ChunkSnapshot.captureForClient` 复用共享空段/满天光数组并对全空气段返回 `biomes = null`（配合 `Noxy 0.1.39` 快路径）；`SubLevelLighting` / `SubLevelMeshes` / `SubLevelClient` 消除每帧光照集合分配并池化临时构建缓冲。
+- **区域发现、队列调度提速与结构性去重**：`LocalDiscovery` 与 `RegionDiscovery` 优化候选位图提取与区域遍历；`LodColumn` 与 `LodDatabase` 优化热路径位运算与解析；抽出 `ObjectWireCodec`、`ObjectMeshUpload`、`ShapeClientSupport` 等公共层统一远景对象编解码、上传与统计格式化，精简重复模板代码。
+- **17 项深水区边界与并发反例修复 + 全面属性测试**：修复 `ByteBudget` 零时间戳与非法速率钳制、`MovementPrediction` 倒置阈值/NaN 污染、`DistanceBands` 极远坐标 `long` 减法、`ObjectFrustum` 异常曲率回退、`QuaternionPoseTimeline` 非法四元数防护、`PendingRequests` 堆同步与惰性删除、`LodColumn` 位域串扰、`LodDatabase` 截断旧记录恢复、`SubLevelLighting` 异常 Mod 光照/阻光钳制、`RegionDiscovery` 退化视域恢复、`RemoteServer` 脱离列重试与跨世代额度守卫、`SableSources` 卸载休眠等待扫描防版本回退、`ObjectServer` 过早额度归零与旧发送清理等隐患，并补齐历史缺陷属性测试。双版本离线单元测试各 **372/372 通过**（56 套测试）、Forge Smoke 通过；在 NeoForge 1.21.1 真实 289 Mod 256 区块双机四轮验收（含新客连旧服 `0.2.74`、旧客连新服、旧 `.voxy` 缓存直接升级及 Iris `Photon-Noxy` 光影、主世界↔下界往返切维）中全程 0 报错/0 断连/零残留粗节点，同剧本冷流对比旧客户端 1% Low 提升 **`+13.2%`**（长距 TP `+23.7%`、切维返回 `+23.3%`）、`>33.3ms` 卡顿帧减少 **`26.6%`**、G1GC 堆回收总量减少 **`31.1%`**（`-14.8 GB`）、`CLIENT_APPLY` 耗时 `-22.1%`、覆盖锁尖刺 `-71.0%`。
 
 `0.2.74` 面向客户端远程远景 LOD 接收链路全面优化解码吞吐、锁粒度、跨微批保存合并与原生区块交接，协议、配置版本与 RocksDB 存储格式均零改动（`displayTest="IGNORE_ALL_VERSION"`，与 `0.2.71`～`0.2.73` 服务端/客户端及 `Noxy 0.1.37`/`0.1.38` 双向兼容，客户端可单独直接升级）：
 - **锁外微批解码映射与热路径去分配**：`ColumnCodec` 新增有界切片 `decodeRaw(byte[], int, int, int)`、零拷贝 `decompressUnowned`、1~2 字节 VarInt 快路径与有界线程局部 NBT 原字节到 `BlockState` 缓存（最多 4096 项 / 单键 ≤ 1024 B）；`LodColumn` 与 `CoarseLodReceiver` 复用线程局部降采缓冲与群系 ID 缓存；`RemoteClient.batchFragment` 将解压、帧校验、无效列预过滤、解码与方块/群系映射全部移出 `synchronized(coverage)`，按有界微批（≤16 列 / ≤4 MiB）仅获取一次外层覆盖锁完成写入与收口，同时将 `checked`/`invalid` 迁至 fastutil 原始类型集合、为超时 `RegionQuery` 补发 `RegionCancel` 并精简单分片与多列批次分配。

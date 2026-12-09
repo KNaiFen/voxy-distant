@@ -24,6 +24,6 @@ side="BOTH"
 [[dependencies.voxy_distant]]
 modId="voxy"
 mandatory=true
-versionRange="[0.1.37,)"
+versionRange="[0.1.39,)"
 ordering="AFTER"
 side="CLIENT"
