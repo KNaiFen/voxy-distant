@@ -150,8 +150,7 @@ public final class LodDatabase implements AutoCloseable {
     public synchronized boolean countCachedColumnsStep() {
         if(cachedColumns>=0)return true;
         try(var iterator=db.newIterator()) {
-            iterator.seek(countedThrough==null?new byte[]{1}:countedThrough);
-            if(countedThrough!=null&&iterator.isValid()&&Arrays.equals(iterator.key(),countedThrough))iterator.next();
+            seekAfter(iterator, 1, countedThrough);
             for(int n=0;n<1024&&iterator.isValid()&&iterator.key()[0]==1;n++){
                 counted++;countedThrough=iterator.key();iterator.next();
             }
@@ -171,8 +170,7 @@ public final class LodDatabase implements AutoCloseable {
     public synchronized KeyPage keys(int kind,byte[] after,int limit){
         var keys=new ArrayList<byte[]>(limit);
         try(var iterator=db.newIterator()){
-            iterator.seek(after==null?new byte[]{(byte)kind}:after);
-            if(after!=null&&iterator.isValid()&&Arrays.equals(iterator.key(),after))iterator.next();
+            seekAfter(iterator, kind, after);
             while(iterator.isValid()&&iterator.key()[0]==kind&&keys.size()<limit){keys.add(iterator.key());iterator.next();}
             iterator.status();return new KeyPage(keys,!iterator.isValid()||iterator.key()[0]!=kind);
         }catch(RocksDBException e){throw new IllegalStateException("LOD index key scan failed",e);}
@@ -220,6 +218,7 @@ public final class LodDatabase implements AutoCloseable {
         return columnHeader(stored,revision);
     }
     private static Metadata columnHeader(byte[] stored,long revision){
+        if(stored.length<5)throw new IllegalArgumentException("Truncated LOD header");
         try{
             byte[] header;
             if(stored[0]!=0)try(var stream=new ZstdInputStreamNoFinalizer(new ByteArrayInputStream(stored,5,stored.length-5),com.github.luben.zstd.RecyclingBufferPool.INSTANCE)){header=stream.readNBytes(25);}
@@ -306,12 +305,7 @@ public final class LodDatabase implements AutoCloseable {
                 int slot = Short.toUnsignedInt(ByteBuffer.wrap(key, key.length - 2, 2).getShort());
                 hasMeta[slot] = true;
                 if (present == null || present[slot]) {
-                    Metadata meta = Metadata.decode(iterator.value());
-                    long required = meta.invalid();
-                    if (memoryInvalidations != null) {
-                        required = Math.max(required, memoryInvalidations.minimumVersion(baseX + (slot & 31), baseZ + (slot >> 5)));
-                    }
-                    covered[slot] = (meta.mask() & 31) == 31 && meta.version() >= required;
+                    covered[slot] = isSlotCurrent(Metadata.decode(iterator.value()), baseX + (slot & 31), baseZ + (slot >> 5), memoryInvalidations);
                 }
                 iterator.next();
             }
@@ -332,12 +326,7 @@ public final class LodDatabase implements AutoCloseable {
                 byte[] colKey = key(dimension, (x & 0xffffffffL) | ((long) z << 32), 1);
                 if (!contains(colKey)) continue;
                 try {
-                    Metadata meta = legacyMetadata(colKey);
-                    long required = meta.invalid();
-                    if (memoryInvalidations != null) {
-                        required = Math.max(required, memoryInvalidations.minimumVersion(x, z));
-                    }
-                    covered[slot] = (meta.mask() & 31) == 31 && meta.version() >= required;
+                    covered[slot] = isSlotCurrent(legacyMetadata(colKey), x, z, memoryInvalidations);
                 } catch (RuntimeException ignored) {
                     // Treat a corrupted legacy column header as uncovered so missing-import can overwrite it.
                     covered[slot] = false;
@@ -345,6 +334,10 @@ public final class LodDatabase implements AutoCloseable {
             }
         }
         return covered;
+    }
+    private static boolean isSlotCurrent(Metadata meta, int x, int z, RevisionLookup memoryInvalidations) {
+        long required = memoryInvalidations == null ? meta.invalid() : Math.max(meta.invalid(), memoryInvalidations.minimumVersion(x, z));
+        return (meta.mask() & 31) == 31 && meta.version() >= required;
     }
     public synchronized void batch(Map<byte[], byte[]> entries) {
         long started=DebugLog.start(),size=0;boolean success=false;
@@ -361,11 +354,7 @@ public final class LodDatabase implements AutoCloseable {
         var entries = new ArrayList<Pending>(limit);
         byte[] last = after;
         try (var iterator = db.newIterator()) {
-            if (after == null) iterator.seek(new byte[]{(byte)kind});
-            else {
-                iterator.seek(after);
-                if (iterator.isValid() && Arrays.equals(iterator.key(), after)) iterator.next();
-            }
+            seekAfter(iterator, kind, after);
             while (iterator.isValid() && iterator.key()[0] == (byte)kind && entries.size() < limit) {
                 byte[] key = iterator.key(), value = iterator.value();
                 int end = key.length - Long.BYTES;
@@ -414,12 +403,19 @@ public final class LodDatabase implements AutoCloseable {
     }
     public synchronized void resolvePending(byte[] key, long coveredVersion) {
         try (var batch = new WriteBatch()) {
-            for (int kind = 3; kind <= 4; kind++) {
-                byte[] pendingKey = keyWithKind(key, kind), value = db.get(pendingKey);
-                if (value != null && ByteBuffer.wrap(value).getLong() <= coveredVersion) batch.delete(pendingKey);
-            }
+            deleteCoveredPending(batch, key, coveredVersion);
             db.write(writes, batch);
         } catch (RocksDBException e) { throw new IllegalStateException("LOD pending completion failed", e); }
+    }
+    private static void seekAfter(RocksIterator iterator, int kind, byte[] after) {
+        iterator.seek(after == null ? new byte[]{(byte) kind} : after);
+        if (after != null && iterator.isValid() && Arrays.equals(iterator.key(), after)) iterator.next();
+    }
+    private void deleteCoveredPending(WriteBatch batch, byte[] key, long coveredVersion) throws RocksDBException {
+        for (int kind = 3; kind <= 4; kind++) {
+            byte[] pendingKey = keyWithKind(key, kind), value = db.get(pendingKey);
+            if (value != null && ByteBuffer.wrap(value).getLong() <= coveredVersion) batch.delete(pendingKey);
+        }
     }
     public synchronized void discardPending(List<Pending> observed) {
         try(var batch=new WriteBatch()){
@@ -441,10 +437,7 @@ public final class LodDatabase implements AutoCloseable {
             batch.put(key, value);
             batch.put(metadataKey(key),new Metadata(version,revision,mask).encode());
             if(absent)addColumn(batch,key);
-            for (int kind = 3; kind <= 4; kind++) {
-                byte[] pendingKey = keyWithKind(key, kind), pending = db.get(pendingKey);
-                if (pending != null && ByteBuffer.wrap(pending).getLong() <= version) batch.delete(pendingKey);
-            }
+            deleteCoveredPending(batch,key,version);
             writeVersioned(batch,version);
             if(absent)columnAdded(key);
             return true;

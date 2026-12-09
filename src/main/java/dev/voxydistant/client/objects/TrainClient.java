@@ -188,17 +188,13 @@ final class TrainClient {
         var resource = resources.get(new ShapeKey(chunk.key(), chunk.version()));
         if (resource == null || resource.requestId != chunk.requestId() || resource.offer == null
                 || resource.failure != null || resource.decode != null || resource.shape != null) return;
-        if (resource.encoded == null || chunk.offset() != resource.offset || chunk.bytes().length > resource.encoded.length - resource.offset) {
-            DebugLog.warnObject(LOG, "Discarded out-of-order train shape for {} in epoch {}", resource.key, epoch);
-            resource.failure = "fragment-order";
-            resource.encoded = null; resource.requested = false;
-            reservation -= resource.reserved; resource.reserved = 0;
-            var connection = Minecraft.getInstance().getConnection();
-            if (connection != null && connection.getConnection().isConnected())
-                ObjectProtocol.sendToServer(new TrainPackets.ShapeCredit(epoch, chunk.key(), chunk.version(), chunk.requestId(), false));
-            return;
-        }
-        System.arraycopy(chunk.bytes(), 0, resource.encoded, resource.offset, chunk.bytes().length); resource.offset += chunk.bytes().length;
+        int next = ShapeClientSupport.appendChunk(LOG, "train", epoch, resource.key,
+                chunk.offset() == resource.offset ? resource.encoded : null, resource.offset, chunk.bytes(), () -> {
+                    resource.failure = "fragment-order"; resource.encoded = null; resource.requested = false;
+                    reservation -= resource.reserved; resource.reserved = 0;
+                    if (ObjectClient.connectionActive()) ObjectProtocol.sendToServer(new TrainPackets.ShapeCredit(epoch, chunk.key(), chunk.version(), chunk.requestId(), false));
+                });
+        if (next >= 0) resource.offset = next;
     }
 
     static void tick(boolean enabled) {
@@ -271,18 +267,10 @@ final class TrainClient {
             decoded(resource);
         }
     }
-
     private static TrainMeshes.ShapeView decoded(Resource resource) {
-        try { return resource.decode.get(); } // Caller has checked completion; never waits for worker progress.
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            DebugLog.warnObject(LOG, "Train decode interrupted for {}", resource.key, e);
-        } catch (ExecutionException | RuntimeException e) {
-            DebugLog.warnObject(LOG, "Train decode failed for {}", resource.key, e instanceof ExecutionException ? e.getCause() : e);
-        }
-        resource.failure = "decode";
-        resource.requested = false;
-        return null;
+        return ShapeClientSupport.awaitDecoded(LOG, "train", resource.key, resource.decode, reason -> {
+            resource.failure = reason; resource.requested = false;
+        });
     }
 
     static boolean render(Viewport<?> view, ObjectFrustum frustum, double displayTick, long localTick, List<DistantObjectRenderer.Instance> output, boolean allowCapture) {
@@ -482,14 +470,10 @@ final class TrainClient {
         clearBogeyMeshes(); resetHistory();
     }
     private static void release(Resource resource, boolean beforeDraw) {
-        var connection = Minecraft.getInstance().getConnection();
-        if (epoch != 0 && resource.requested && resource.shape == null && connection != null && connection.getConnection().isConnected())
+        if (epoch != 0 && resource.requested && resource.shape == null && ObjectClient.connectionActive())
             ObjectProtocol.sendToServer(new TrainPackets.ShapeCredit(epoch, resource.key.key, resource.key.version, resource.requestId, false));
-        if (resource.meshes != null) {
-            long bytes = resource.gpuReserved;
-            ObjectClient.releaseShapeMeshes(resource.meshes.meshes(), beforeDraw, () -> gpuReservation -= bytes);
-            resource.meshes.close();
-        }
+        long bytes = resource.gpuReserved;
+        ShapeClientSupport.releaseMeshes(resource.meshes, beforeDraw, () -> gpuReservation -= bytes);
         if (resource.decode != null) retiredDecodes.add(resource);
         else reservation -= resource.reserved;
     }

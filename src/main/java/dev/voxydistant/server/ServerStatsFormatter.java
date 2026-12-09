@@ -97,6 +97,8 @@ final class ServerStatsFormatter {
             long sentBytes
     ) {}
 
+    private static final String[] BYTE_UNITS = {"B", "KiB", "MiB", "GiB"};
+
     static Component notStarted() {
         return Component.empty()
                 .append(brandPrefix())
@@ -106,83 +108,54 @@ final class ServerStatsFormatter {
     static Component format(Snapshot s) {
         if (s == null) return notStarted();
         MutableComponent out = Component.empty();
-
-        double tps = finite(s.tps());
-        double mspt = finite(s.mspt());
-        double cps = finite(s.columnsPerSecond());
+        double tps = finite(s.tps()), mspt = finite(s.mspt()), cps = finite(s.columnsPerSecond());
         String reason = s.reason() == null || s.reason().isEmpty() ? "未知" : s.reason();
 
-        // Header
         out.append(brandPrefix())
                 .append(Component.literal("Voxy Distant ").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD))
                 .append(text("服务端状态", ChatFormatting.GRAY));
 
         // 1. Load & scheduling
-        newline(out);
         section(out, "负载与调度");
-
-        newline(out);
-        out.append(text("  TPS ", ChatFormatting.GRAY))
-                .append(text(String.format(Locale.ROOT, "%.1f", tps), tpsColor(tps, s.throttleSettings())))
-                .append(dot())
-                .append(text("MSPT ", ChatFormatting.GRAY))
-                .append(text(String.format(Locale.ROOT, "%.1f ms", mspt), msptColor(mspt, s.throttleSettings())))
-                .append(dot())
-                .append(text("节流 ", ChatFormatting.GRAY))
-                .append(throttleComponent(s.throttleState(), s.throttleFactor(), s.throttleSettings()));
+        row(out, "  ")
+                .kv("TPS ", String.format(Locale.ROOT, "%.1f", tps), tpsColor(tps, s.throttleSettings()))
+                .kv("MSPT ", String.format(Locale.ROOT, "%.1f ms", mspt), msptColor(mspt, s.throttleSettings()))
+                .kv("节流 ", throttleComponent(s.throttleState(), s.throttleFactor(), s.throttleSettings()));
 
         boolean hasDirtyBacklog = s.pendingDirtyColumns() > 0 || s.pendingMissingChecks() > 0;
-        newline(out);
-        out.append(text("  调度 ", ChatFormatting.GRAY))
-                .append(text(reason, reasonColor(reason)))
-                .append(dot())
-                .append(text("原版等待 ", ChatFormatting.GRAY))
-                .append(text(count(s.vanillaPending()), s.vanillaPending() > 0 ? ChatFormatting.YELLOW : ChatFormatting.WHITE));
+        var scheduleRow = row(out, "  ")
+                .kv("调度 ", reason, reasonColor(reason))
+                .kv("原版等待 ", count(s.vanillaPending()), posColor(s.vanillaPending(), ChatFormatting.YELLOW, ChatFormatting.WHITE));
         if (!hasDirtyBacklog) {
-            out.append(dot())
-                    .append(text("刷盘 ", ChatFormatting.GRAY))
-                    .append(withHover(
-                            text(count(s.dirtyWrites()), s.dirtyWrites() > 0 ? ChatFormatting.YELLOW : ChatFormatting.WHITE),
-                            String.format(Locale.ROOT, "正在写入批次 %s · 待写脏列 %s · 待检新区块 %s",
-                                    count(s.dirtyWrites()), count(s.pendingDirtyColumns()), count(s.pendingMissingChecks()))));
+            scheduleRow.kv("刷盘 ", withHover(
+                    text(count(s.dirtyWrites()), posColor(s.dirtyWrites(), ChatFormatting.YELLOW, ChatFormatting.WHITE)),
+                    String.format(Locale.ROOT, "正在写入批次 %s · 待写脏列 %s · 待检新区块 %s",
+                            count(s.dirtyWrites()), count(s.pendingDirtyColumns()), count(s.pendingMissingChecks()))));
         } else {
-            newline(out);
-            out.append(text("  刷盘 ", ChatFormatting.GRAY))
-                    .append(text("进行 ", ChatFormatting.DARK_GRAY))
-                    .append(text(count(s.dirtyWrites()), s.dirtyWrites() > 0 ? ChatFormatting.YELLOW : ChatFormatting.WHITE))
-                    .append(dot())
-                    .append(text("脏列 ", ChatFormatting.DARK_GRAY))
-                    .append(text(count(s.pendingDirtyColumns()), s.pendingDirtyColumns() > 0 ? ChatFormatting.YELLOW : ChatFormatting.GRAY))
-                    .append(dot())
-                    .append(text("缺失检查 ", ChatFormatting.DARK_GRAY))
-                    .append(text(count(s.pendingMissingChecks()), s.pendingMissingChecks() > 0 ? ChatFormatting.YELLOW : ChatFormatting.GRAY));
+            row(out, "  刷盘 ")
+                    .dimKv("进行 ", s.dirtyWrites(), ChatFormatting.YELLOW, ChatFormatting.WHITE)
+                    .dimKv("脏列 ", s.pendingDirtyColumns(), ChatFormatting.YELLOW, ChatFormatting.GRAY)
+                    .dimKv("缺失检查 ", s.pendingMissingChecks(), ChatFormatting.YELLOW, ChatFormatting.GRAY);
         }
 
         if (s.failure() != null && !s.failure().isEmpty()) {
-            newline(out);
             String fullFailure = s.failure().replace('\r', ' ').replace('\n', ' ');
             String displayFailure = truncateForChat(fullFailure, 42);
             MutableComponent failureText = text(displayFailure, ChatFormatting.RED);
-            if (!displayFailure.equals(fullFailure)) {
-                withHover(failureText, fullFailure);
-            }
-            out.append(Component.literal("  异常 ").withStyle(ChatFormatting.RED, ChatFormatting.BOLD))
-                    .append(failureText);
+            if (!displayFailure.equals(fullFailure)) withHover(failureText, fullFailure);
+            newline(out);
+            out.append(Component.literal("  异常 ").withStyle(ChatFormatting.RED, ChatFormatting.BOLD)).append(failureText);
         }
 
         // 2. Cache & generation
-        newline(out);
         section(out, "缓存与生成");
-
         long totalLookups = Math.max(0L, s.hits()) + Math.max(0L, s.misses());
-        newline(out);
-        out.append(text("  缓存命中 ", ChatFormatting.GRAY));
+        var hitRow = row(out, "  缓存命中 ");
         if (totalLookups == 0) {
-            out.append(text("暂无", ChatFormatting.DARK_GRAY))
-                    .append(text(" (0 次查询)", ChatFormatting.DARK_GRAY));
+            hitRow.append(text("暂无", ChatFormatting.DARK_GRAY)).append(text(" (0 次查询)", ChatFormatting.DARK_GRAY));
         } else {
             double hitRate = 100.0 * Math.max(0L, s.hits()) / totalLookups;
-            out.append(text(String.format(Locale.ROOT, "%.1f%%", hitRate), hitRateColor(hitRate)))
+            hitRow.append(text(String.format(Locale.ROOT, "%.1f%%", hitRate), bandDesc(hitRate, 90.0, 60.0)))
                     .append(text(" (", ChatFormatting.DARK_GRAY))
                     .append(text(count(s.hits()), ChatFormatting.WHITE))
                     .append(text(" / ", ChatFormatting.DARK_GRAY))
@@ -190,120 +163,75 @@ final class ServerStatsFormatter {
                     .append(text(")", ChatFormatting.DARK_GRAY));
         }
 
-        newline(out);
-        out.append(text("  累计生成 ", ChatFormatting.GRAY))
+        row(out, "  累计生成 ")
                 .append(text(count(s.completed()) + " 列", ChatFormatting.WHITE))
                 .append(text(String.format(Locale.ROOT, " (%.2f 列/秒)", cps), ChatFormatting.DARK_GRAY));
 
-        newline(out);
         MutableComponent generationActiveText = text(count(s.generationActive()),
-                s.generationActive() > 0 ? ChatFormatting.YELLOW : ChatFormatting.WHITE);
+                posColor(s.generationActive(), ChatFormatting.YELLOW, ChatFormatting.WHITE));
         if (s.waitingGeneration() > 0) {
             withHover(generationActiveText, "等待生成容量或节流解除的列数：" + count(s.waitingGeneration()));
         }
-        out.append(text("  并发 ", ChatFormatting.GRAY))
-                .append(text("读缓存 ", ChatFormatting.DARK_GRAY))
-                .append(text(count(s.cacheActive()), s.cacheActive() > 0 ? ChatFormatting.AQUA : ChatFormatting.WHITE))
-                .append(dot())
-                .append(text("生成 ", ChatFormatting.DARK_GRAY))
-                .append(generationActiveText)
-                .append(dot())
-                .append(text("后台 ", ChatFormatting.DARK_GRAY))
-                .append(text(count(s.backgroundActive()), s.backgroundActive() > 0 ? ChatFormatting.YELLOW : ChatFormatting.WHITE));
+        row(out, "  并发 ")
+                .dimKv("读缓存 ", s.cacheActive(), ChatFormatting.AQUA, ChatFormatting.WHITE)
+                .kv("生成 ", ChatFormatting.DARK_GRAY, generationActiveText)
+                .dimKv("后台 ", s.backgroundActive(), ChatFormatting.YELLOW, ChatFormatting.WHITE);
 
-        newline(out);
         ChatFormatting poolColor = s.workerThreads() > 0 && s.workerActive() >= s.workerThreads()
                 ? ChatFormatting.YELLOW : ChatFormatting.WHITE;
-        out.append(text("  工作池 ", ChatFormatting.GRAY))
-                .append(text(s.workerActive() + "/" + s.workerThreads(), poolColor))
+        row(out, "  ")
+                .kv("工作池 ", s.workerActive() + "/" + s.workerThreads(), poolColor)
                 .append(text(" (排队 ", ChatFormatting.DARK_GRAY))
                 .append(text(count(s.workerQueueSize()), queueColor(s.workerQueueSize(), s.queueLimit())))
                 .append(text(")", ChatFormatting.DARK_GRAY))
-                .append(dot())
-                .append(text("任务 ", ChatFormatting.GRAY))
-                .append(text(count(s.workSize()), queueColor(s.workSize(), s.queueLimit())))
+                .kv("任务 ", count(s.workSize()), queueColor(s.workSize(), s.queueLimit()))
                 .append(text("/" + count(s.queueLimit()), ChatFormatting.DARK_GRAY));
 
         if (s.refreshPending() > 0 || s.missingPending() > 0) {
-            newline(out);
-            out.append(text("  后台队列 ", ChatFormatting.GRAY))
-                    .append(text("刷新 ", ChatFormatting.DARK_GRAY))
-                    .append(text(count(s.refreshPending()), s.refreshPending() > 0 ? ChatFormatting.YELLOW : ChatFormatting.GRAY))
-                    .append(dot())
-                    .append(text("补生成 ", ChatFormatting.DARK_GRAY))
-                    .append(text(count(s.missingPending()), s.missingPending() > 0 ? ChatFormatting.YELLOW : ChatFormatting.GRAY));
+            row(out, "  后台队列 ")
+                    .dimKv("刷新 ", s.refreshPending(), ChatFormatting.YELLOW, ChatFormatting.GRAY)
+                    .dimKv("补生成 ", s.missingPending(), ChatFormatting.YELLOW, ChatFormatting.GRAY);
         }
 
         // 3. Memory & transfer
-        newline(out);
         section(out, "内存与传输");
-
-        newline(out);
-        out.append(text("  快照内存 ", ChatFormatting.GRAY))
-                .append(usageWithBar(s.snapshotMemoryBytes(), s.snapshotMemoryLimitBytes(), MEMORY_BAR_WIDTH));
-
-        newline(out);
-        out.append(text("  发送缓冲 ", ChatFormatting.GRAY))
-                .append(usageWithBar(s.queuedSendBytes(), s.totalSendLimitBytes(), MEMORY_BAR_WIDTH));
+        row(out, "  快照内存 ").append(usageWithBar(s.snapshotMemoryBytes(), s.snapshotMemoryLimitBytes(), MEMORY_BAR_WIDTH));
+        row(out, "  发送缓冲 ").append(usageWithBar(s.queuedSendBytes(), s.totalSendLimitBytes(), MEMORY_BAR_WIDTH));
 
         long[] sentLevels = s.sentLevels() == null ? new long[0] : s.sentLevels();
-        List<int[]> nonZeroLevels = new ArrayList<>();
-        for (int i = 0; i < sentLevels.length; i++) {
-            if (sentLevels[i] > 0) nonZeroLevels.add(new int[]{i});
-        }
+        List<Integer> nonZeroLevels = new ArrayList<>();
+        for (int i = 0; i < sentLevels.length; i++) if (sentLevels[i] > 0) nonZeroLevels.add(i);
 
-        newline(out);
         String sentHover = nonZeroLevels.isEmpty()
                 ? "累计发送精确字节：" + count(Math.max(0L, s.sentBytes())) + " B（单列分层均为 0 B，合批不拆分归属）"
                 : "累计发送精确字节：" + count(Math.max(0L, s.sentBytes())) + " B";
-        out.append(text("  累计发送 ", ChatFormatting.GRAY))
-                .append(withHover(text(formatBytes(s.sentBytes()), ChatFormatting.WHITE), sentHover));
+        row(out, "  累计发送 ").append(withHover(text(formatBytes(s.sentBytes()), ChatFormatting.WHITE), sentHover));
 
         long[] batches = s.batchFlushes();
-        long fullBatches = batches != null && batches.length > 0 ? batches[0] : 0;
-        long budgetBatches = batches != null && batches.length > 1 ? batches[1] : 0;
-        long tailBatches = batches != null && batches.length > 2 ? batches[2] : 0;
-        long tickBatches = batches != null && batches.length > 3 ? batches[3] : 0;
-        String fullStr = count(fullBatches);
-        String budgetStr = count(budgetBatches);
-        String tailStr = count(tailBatches);
-        String tickStr = count(tickBatches);
-        boolean wrapBatches = fullStr.length() + budgetStr.length() + tailStr.length() + tickStr.length() > 20;
-        newline(out);
-        out.append(text("  合批触发 ", ChatFormatting.GRAY))
-                .append(text("满 ", ChatFormatting.DARK_GRAY)).append(text(fullStr, ChatFormatting.WHITE))
-                .append(dot())
-                .append(text("预算 ", ChatFormatting.DARK_GRAY)).append(text(budgetStr, ChatFormatting.WHITE));
-        if (wrapBatches) {
-            newline(out);
-            out.append(text("           ", ChatFormatting.GRAY));
-        } else {
-            out.append(dot());
+        String[] batchStr = new String[4];
+        int batchChars = 0;
+        for (int i = 0; i < 4; i++) {
+            batchStr[i] = count(batches != null && batches.length > i ? batches[i] : 0L);
+            batchChars += batchStr[i].length();
         }
-        out.append(text("尾 ", ChatFormatting.DARK_GRAY)).append(text(tailStr, ChatFormatting.WHITE))
-                .append(dot())
-                .append(text("tick ", ChatFormatting.DARK_GRAY)).append(text(tickStr, ChatFormatting.WHITE));
+        var batchRow = row(out, "  合批触发 ")
+                .kv("满 ", ChatFormatting.DARK_GRAY, batchStr[0], ChatFormatting.WHITE)
+                .kv("预算 ", ChatFormatting.DARK_GRAY, batchStr[1], ChatFormatting.WHITE);
+        if (batchChars > 20) batchRow = row(out, "           ");
+        batchRow.kv("尾 ", ChatFormatting.DARK_GRAY, batchStr[2], ChatFormatting.WHITE)
+                .kv("tick ", ChatFormatting.DARK_GRAY, batchStr[3], ChatFormatting.WHITE);
 
         if (!nonZeroLevels.isEmpty()) {
-            newline(out);
-            out.append(text("  单列分层 ", ChatFormatting.GRAY));
+            var levelRow = row(out, "  单列分层 ");
             for (int idx = 0; idx < nonZeroLevels.size(); idx++) {
-                if (idx == 3) {
-                    newline(out);
-                    out.append(text("           ", ChatFormatting.GRAY));
-                } else if (idx > 0) {
-                    out.append(dot());
-                }
-                int level = nonZeroLevels.get(idx)[0];
-                out.append(text("L" + level + " ", ChatFormatting.DARK_GRAY))
-                        .append(text(formatBytes(sentLevels[level]), ChatFormatting.WHITE));
+                if (idx == 3) levelRow = row(out, "           ");
+                int level = nonZeroLevels.get(idx);
+                levelRow.kv("L" + level + " ", ChatFormatting.DARK_GRAY, formatBytes(sentLevels[level]), ChatFormatting.WHITE);
             }
         }
 
-        // 4. Maintenance task (only if active or finished previously)
-        if (s.maintenance() != null) {
-            appendMaintenance(out, s.maintenance());
-        }
+        // 4. Maintenance task
+        if (s.maintenance() != null) appendMaintenance(out, s.maintenance());
 
         // 5. Subscribed players
         List<PlayerSnapshot> players = s.players() == null ? List.of() : s.players();
@@ -312,113 +240,71 @@ final class ServerStatsFormatter {
             out.append(text("> ", ChatFormatting.GOLD))
                     .append(text("订阅玩家", ChatFormatting.WHITE))
                     .append(text(": 暂无", ChatFormatting.DARK_GRAY));
-        } else {
-            out.append(text("> ", ChatFormatting.GOLD))
-                    .append(text("订阅玩家 ", ChatFormatting.WHITE))
-                    .append(text("(" + players.size() + ")", ChatFormatting.DARK_GRAY));
-            for (var player : players) {
-                newline(out);
-                MutableComponent activeText = withHover(
-                        text(count(player.active()), player.active() > 0 ? ChatFormatting.WHITE : ChatFormatting.GRAY),
-                        String.format(Locale.ROOT, "读缓存 %s · 生成中 %s · 发送队列 %s · 在途包 %s",
-                                count(player.cacheActive()), count(player.generating()),
-                                count(player.sendQueue()), count(player.inflight())));
-                out.append(text("  " + player.name(), ChatFormatting.AQUA))
-                        .append(dot())
-                        .append(text("活跃 ", ChatFormatting.GRAY))
-                        .append(activeText)
-                        .append(dot())
-                        .append(text("待请求 ", ChatFormatting.GRAY))
-                        .append(text(count(player.pending()), player.pending() > 0 ? ChatFormatting.YELLOW : ChatFormatting.GRAY));
-
-                newline(out);
-                out.append(text("    已发 ", ChatFormatting.GRAY))
-                        .append(text(formatBytes(player.sentBytes()), ChatFormatting.WHITE))
-                        .append(dot())
-                        .append(text("排队 ", ChatFormatting.GRAY))
-                        .append(text(formatBytes(player.queuedBytes()), ChatFormatting.WHITE))
-                        .append(dot())
-                        .append(text("预留 ", ChatFormatting.GRAY))
-                        .append(playerCreditText(player.reservedBytes(), player.capacityBytes()));
-            }
+            return out;
         }
-
+        out.append(text("> ", ChatFormatting.GOLD))
+                .append(text("订阅玩家 ", ChatFormatting.WHITE))
+                .append(text("(" + players.size() + ")", ChatFormatting.DARK_GRAY));
+        for (var player : players) {
+            MutableComponent activeText = withHover(
+                    text(count(player.active()), posColor(player.active(), ChatFormatting.WHITE, ChatFormatting.GRAY)),
+                    String.format(Locale.ROOT, "读缓存 %s · 生成中 %s · 发送队列 %s · 在途包 %s",
+                            count(player.cacheActive()), count(player.generating()),
+                            count(player.sendQueue()), count(player.inflight())));
+            row(out, "  ")
+                    .append(text(player.name(), ChatFormatting.AQUA))
+                    .kv("活跃 ", activeText)
+                    .kv("待请求 ", count(player.pending()), posColor(player.pending(), ChatFormatting.YELLOW, ChatFormatting.GRAY));
+            row(out, "    ")
+                    .kv("已发 ", formatBytes(player.sentBytes()), ChatFormatting.WHITE)
+                    .kv("排队 ", formatBytes(player.queuedBytes()), ChatFormatting.WHITE)
+                    .kv("预留 ", playerCreditText(player.reservedBytes(), player.capacityBytes()));
+        }
         return out;
+    }
+
+    private static String importPrefix(boolean missingOnly) {
+        return missingOnly ? "Voxy Distant 补缺导入" : "Voxy Distant 导入";
     }
 
     static String formatImportInventoryProgressLog(boolean missingOnly, int regionsDone, int regionsTotal,
                                                    long discoveredColumns, long alreadyCovered) {
-        if (missingOnly) {
-            return String.format(Locale.ROOT,
-                    "Voxy Distant 补缺导入清点中：区域 %s/%s · 待补缺 %s 列 · 已有有效 %s 列",
-                    count(regionsDone), count(regionsTotal), count(discoveredColumns), count(alreadyCovered));
-        }
-        return String.format(Locale.ROOT,
-                "Voxy Distant 导入清点中：区域 %s/%s · 已发现 %s 列",
-                count(regionsDone), count(regionsTotal), count(discoveredColumns));
+        String base = String.format(Locale.ROOT, "%s清点中：区域 %s/%s · %s %s 列",
+                importPrefix(missingOnly), count(regionsDone), count(regionsTotal),
+                missingOnly ? "待补缺" : "已发现", count(discoveredColumns));
+        return missingOnly ? base + String.format(Locale.ROOT, " · 已有有效 %s 列", count(alreadyCovered)) : base;
     }
 
     static String formatImportInventoryLog(boolean missingOnly, int regionsTotal, long expectedColumns,
                                            long alreadyCovered, int threads) {
+        String prefix = importPrefix(missingOnly) + "清点完成：共 " + count(regionsTotal) + " 个区域文件，";
+        String threadSuffix = threads > 0 ? String.format(Locale.ROOT, "（%d 线程）", threads) : "";
         if (missingOnly) {
-            if (expectedColumns <= 0) {
-                return String.format(Locale.ROOT,
-                        "Voxy Distant 补缺导入清点完成：共 %s 个区域文件，已有有效 LOD %s 列，无需补缺",
-                        count(regionsTotal), count(alreadyCovered));
-            }
-            if (threads > 0) {
-                return String.format(Locale.ROOT,
-                        "Voxy Distant 补缺导入清点完成：共 %s 个区域文件，已有有效 LOD %s 列，待补缺 %s 列（%d 线程）",
-                        count(regionsTotal), count(alreadyCovered), count(expectedColumns), threads);
-            }
-            return String.format(Locale.ROOT,
-                    "Voxy Distant 补缺导入清点完成：共 %s 个区域文件，已有有效 LOD %s 列，待补缺 %s 列",
-                    count(regionsTotal), count(alreadyCovered), count(expectedColumns));
+            if (expectedColumns <= 0) return prefix + "已有有效 LOD " + count(alreadyCovered) + " 列，无需补缺";
+            return prefix + String.format(Locale.ROOT, "已有有效 LOD %s 列，待补缺 %s 列%s",
+                    count(alreadyCovered), count(expectedColumns), threadSuffix);
         }
-        if (expectedColumns <= 0) {
-            return String.format(Locale.ROOT,
-                    "Voxy Distant 导入清点完成：共 %s 个区域文件，未发现可导入区块",
-                    count(regionsTotal));
-        }
-        if (threads > 0) {
-            return String.format(Locale.ROOT,
-                    "Voxy Distant 导入清点完成：共 %s 个区域文件，预计 %s 列待处理（%d 线程）",
-                    count(regionsTotal), count(expectedColumns), threads);
-        }
-        return String.format(Locale.ROOT,
-                "Voxy Distant 导入清点完成：共 %s 个区域文件，预计 %s 列待处理",
-                count(regionsTotal), count(expectedColumns));
+        if (expectedColumns <= 0) return prefix + "未发现可导入区块";
+        return prefix + String.format(Locale.ROOT, "预计 %s 列待处理%s", count(expectedColumns), threadSuffix);
     }
 
     static String formatImportProgressLog(boolean missingOnly, long done, long total, int regionsDone, int regionsTotal,
                                           double rateColumnsPerSecond, double etaSeconds, double elapsedSeconds,
                                           long completed, long skipped, long failed) {
         double percent = total <= 0 ? 0.0 : clamp(100.0 * done / total, 0.0, 100.0);
-        String etaText = Double.isFinite(etaSeconds) && etaSeconds >= 0.0
-                ? "剩余约 " + formatDuration(etaSeconds)
-                : "剩余 估算中";
-        StringBuilder out = new StringBuilder();
-        out.append(String.format(Locale.ROOT,
-                "%s%s/%s 列 (%.1f%%)",
-                missingOnly ? "Voxy Distant 补缺导入进度：" : "Voxy Distant 导入进度：",
-                count(done), count(total), percent));
-        if (regionsTotal > 0) {
-            out.append(String.format(Locale.ROOT, " · 区域 %s/%s", count(regionsDone), count(regionsTotal)));
-        }
-        out.append(String.format(Locale.ROOT,
-                " · 速率 %.1f 列/秒 · %s · 已耗时 %s · 完成 %s 跳过 %s 失败 %s",
-                Math.max(0.0, finite(rateColumnsPerSecond)),
-                etaText,
-                formatElapsed(elapsedSeconds),
-                count(completed), count(skipped), count(failed)));
-        return out.toString();
+        String etaText = Double.isFinite(etaSeconds) && etaSeconds >= 0.0 ? "剩余约 " + formatDuration(etaSeconds) : "剩余 估算中";
+        String regionsText = regionsTotal > 0 ? String.format(Locale.ROOT, " · 区域 %s/%s", count(regionsDone), count(regionsTotal)) : "";
+        return String.format(Locale.ROOT,
+                "%s进度：%s/%s 列 (%.1f%%)%s · 速率 %.1f 列/秒 · %s · 已耗时 %s · 完成 %s 跳过 %s 失败 %s",
+                importPrefix(missingOnly), count(done), count(total), percent, regionsText,
+                Math.max(0.0, finite(rateColumnsPerSecond)), etaText, formatElapsed(elapsedSeconds),
+                count(completed), count(skipped), count(failed));
     }
 
     static String formatImportSyncLog(boolean missingOnly, long completed, long skipped, long failed, double elapsedSeconds) {
         return String.format(Locale.ROOT,
-                "%s（完成 %s，跳过 %s，失败 %s，耗时 %s），正在同步落盘...",
-                missingOnly ? "Voxy Distant 补缺导入数据已处理完毕" : "Voxy Distant 导入数据已处理完毕",
-                count(completed), count(skipped), count(failed), formatElapsed(elapsedSeconds));
+                "%s数据已处理完毕（完成 %s，跳过 %s，失败 %s，耗时 %s），正在同步落盘...",
+                importPrefix(missingOnly), count(completed), count(skipped), count(failed), formatElapsed(elapsedSeconds));
     }
 
     private static void appendMaintenance(MutableComponent out, MaintenanceSnapshot task) {
@@ -426,44 +312,33 @@ final class ServerStatsFormatter {
         String type = task.type() == null ? "task" : task.type();
         boolean isImport = type.equals("import") || type.equals("import missing");
         boolean isMissingImport = type.equals("import missing");
+        // Keep "维护任务 <type>" on one line so benchmark scripts matching it continue working.
+        out.append(text("> ", ChatFormatting.GOLD))
+                .append(text("维护任务 " + type, ChatFormatting.WHITE))
+                .append(text(" (", ChatFormatting.DARK_GRAY));
+
         if (isImport && task.running() && task.inventorying()) {
             double invPercent = task.regionsTotal() <= 0
-                    ? 0.0
-                    : clamp(100.0 * task.regionsDone() / task.regionsTotal(), 0.0, 100.0);
-            out.append(text("> ", ChatFormatting.GOLD))
-                    .append(text("维护任务 " + type, ChatFormatting.WHITE))
-                    .append(text(" (", ChatFormatting.DARK_GRAY))
-                    .append(text(task.paused() ? "清点 · 已暂停" : "清点中",
+                    ? 0.0 : clamp(100.0 * task.regionsDone() / task.regionsTotal(), 0.0, 100.0);
+            out.append(text(task.paused() ? "清点 · 已暂停" : "清点中",
                             task.paused() ? ChatFormatting.YELLOW : ChatFormatting.AQUA))
                     .append(text(")", ChatFormatting.DARK_GRAY));
             if (task.regionsTotal() > 0) {
                 out.append(text(" " + count(task.regionsDone()) + "/" + count(task.regionsTotal()) + " 文件", ChatFormatting.WHITE));
             }
-
-            newline(out);
-            out.append(text("  ", ChatFormatting.GRAY))
+            row(out, "  ")
                     .append(progressBar(invPercent, ChatFormatting.AQUA, MAINTENANCE_BAR_WIDTH))
                     .append(text(String.format(Locale.ROOT, " %.1f%%", invPercent), ChatFormatting.AQUA))
                     .append(dot())
                     .append(text(task.paused() ? "已暂停" : "估算中", task.paused() ? ChatFormatting.YELLOW : ChatFormatting.DARK_GRAY));
-
-            newline(out);
+            var footer = row(out, "  ");
             if (isMissingImport) {
-                out.append(text("  待补 ", ChatFormatting.GRAY))
-                        .append(text(count(Math.max(0L, task.total())), ChatFormatting.WHITE))
-                        .append(dot())
-                        .append(text("已有 ", ChatFormatting.GRAY))
-                        .append(text(count(Math.max(0L, task.alreadyCovered())), ChatFormatting.GREEN))
-                        .append(dot())
-                        .append(text("耗时 ", ChatFormatting.GRAY))
-                        .append(text(formatElapsed(task.elapsedSeconds()), ChatFormatting.WHITE));
+                footer.kv("待补 ", count(Math.max(0L, task.total())), ChatFormatting.WHITE)
+                        .kv("已有 ", count(Math.max(0L, task.alreadyCovered())), ChatFormatting.GREEN);
             } else {
-                out.append(text("  已发现 ", ChatFormatting.GRAY))
-                        .append(text(count(Math.max(0L, task.total())) + " 列", ChatFormatting.WHITE))
-                        .append(dot())
-                        .append(text("耗时 ", ChatFormatting.GRAY))
-                        .append(text(formatElapsed(task.elapsedSeconds()), ChatFormatting.WHITE));
+                footer.kv("已发现 ", count(Math.max(0L, task.total())) + " 列", ChatFormatting.WHITE);
             }
+            footer.kv("耗时 ", formatElapsed(task.elapsedSeconds()), ChatFormatting.WHITE);
             return;
         }
 
@@ -472,106 +347,103 @@ final class ServerStatsFormatter {
         String stateText = failedAbort ? "已失败"
                 : !task.running() ? "已结束"
                 : task.paused() ? "已暂停"
-                : (!isImport && task.scanning()) ? "扫描中"
-                : "进行中";
+                : (!isImport && task.scanning()) ? "扫描中" : "进行中";
         ChatFormatting stateColor = failedAbort ? ChatFormatting.RED
                 : !task.running() ? ChatFormatting.GRAY
                 : task.paused() ? ChatFormatting.YELLOW : ChatFormatting.GREEN;
-        double percent;
-        if (task.total() > 0) {
-            percent = clamp(100.0 * task.processed() / task.total(), 0.0, 100.0);
-        } else if (failedAbort || (isImport && !task.inventoryReady())) {
-            percent = 0.0;
-        } else if (!task.running() || (isImport && "收尾".equals(task.phase()))) {
-            percent = 100.0;
-        } else {
-            percent = 0.0;
-        }
+        double percent = task.total() > 0 ? clamp(100.0 * task.processed() / task.total(), 0.0, 100.0)
+                : (failedAbort || (isImport && !task.inventoryReady())) ? 0.0
+                : (!task.running() || (isImport && "收尾".equals(task.phase()))) ? 100.0 : 0.0;
 
-        // Keep "维护任务 <type>" on one line so benchmark scripts matching it continue working.
-        out.append(text("> ", ChatFormatting.GOLD))
-                .append(text("维护任务 " + type, ChatFormatting.WHITE))
-                .append(text(" (", ChatFormatting.DARK_GRAY));
         if (isImport && task.running() && task.phase() != null
                 && !task.phase().isEmpty() && !task.phase().equals(stateText)) {
             out.append(text(task.phase(), ChatFormatting.AQUA)).append(dot());
         }
-        out.append(text(stateText, stateColor))
-                .append(text(")", ChatFormatting.DARK_GRAY));
+        out.append(text(stateText, stateColor)).append(text(")", ChatFormatting.DARK_GRAY));
         if (!isImport || task.inventoryReady()) {
             out.append(text(" " + count(task.processed()) + "/" + count(task.total()), ChatFormatting.WHITE));
         }
 
-        newline(out);
-        ChatFormatting barColor = failedAbort ? ChatFormatting.RED
-                : task.failed() > 0 ? ChatFormatting.YELLOW : ChatFormatting.GREEN;
+        ChatFormatting barColor = failedAbort ? ChatFormatting.RED : task.failed() > 0 ? ChatFormatting.YELLOW : ChatFormatting.GREEN;
         String barTooltip = task.alreadyCovered() > 0
                 ? String.format(Locale.ROOT, "已有有效 %s · 扫描槽位 %s · 候选入队 %s",
                 count(task.alreadyCovered()), count(task.scanned()), count(task.queued()))
                 : String.format(Locale.ROOT, "扫描槽位 %s · 候选入队 %s", count(task.scanned()), count(task.queued()));
-        MutableComponent bar = withHover(progressBar(percent, barColor, MAINTENANCE_BAR_WIDTH), barTooltip);
-        out.append(text("  ", ChatFormatting.GRAY))
-                .append(bar)
+        var barRow = row(out, "  ")
+                .append(withHover(progressBar(percent, barColor, MAINTENANCE_BAR_WIDTH), barTooltip))
                 .append(text(String.format(Locale.ROOT, " %.1f%%", percent), barColor));
         if (task.running()) {
-            out.append(dot());
-            if (task.paused()) {
-                out.append(text("已暂停", ChatFormatting.YELLOW));
-            } else if (isImport && "收尾".equals(task.phase())) {
-                out.append(text("同步落盘中", ChatFormatting.AQUA));
-            } else if (isImport && !task.inventoryReady()) {
-                out.append(text("准备中", ChatFormatting.GRAY));
-            } else if (Double.isFinite(task.etaSeconds()) && task.etaSeconds() >= 0.0) {
-                out.append(text("剩余 ", ChatFormatting.GRAY))
-                        .append(text(formatDuration(task.etaSeconds()), ChatFormatting.AQUA));
+            barRow.append(dot());
+            if (task.paused()) barRow.append(text("已暂停", ChatFormatting.YELLOW));
+            else if (isImport && "收尾".equals(task.phase())) barRow.append(text("同步落盘中", ChatFormatting.AQUA));
+            else if (isImport && !task.inventoryReady()) barRow.append(text("准备中", ChatFormatting.GRAY));
+            else if (Double.isFinite(task.etaSeconds()) && task.etaSeconds() >= 0.0) {
+                barRow.append(text("剩余 ", ChatFormatting.GRAY)).append(text(formatDuration(task.etaSeconds()), ChatFormatting.AQUA));
             } else {
-                out.append(text("剩余 ", ChatFormatting.GRAY))
-                        .append(text("估算中", ChatFormatting.DARK_GRAY));
+                barRow.append(text("剩余 ", ChatFormatting.GRAY)).append(text("估算中", ChatFormatting.DARK_GRAY));
             }
         }
 
         if (isImport) {
-            double cps = Math.max(0.0, finite(task.columnsPerSecond()));
-            newline(out);
-            out.append(text("  ", ChatFormatting.GRAY));
+            var perfRow = row(out, "  ");
             if (task.regionsTotal() > 0) {
-                out.append(text("区域 ", ChatFormatting.GRAY))
-                        .append(text(count(task.regionsDone()) + "/" + count(task.regionsTotal()), ChatFormatting.WHITE))
-                        .append(dot());
+                perfRow.kv("区域 ", count(task.regionsDone()) + "/" + count(task.regionsTotal()), ChatFormatting.WHITE);
             }
-            out.append(text("速率 ", ChatFormatting.GRAY))
-                    .append(text(String.format(Locale.ROOT, "%.1f 列/秒", cps), ChatFormatting.WHITE))
-                    .append(dot())
-                    .append(text("耗时 ", ChatFormatting.GRAY))
-                    .append(text(formatElapsed(task.elapsedSeconds()), ChatFormatting.WHITE));
+            perfRow.kv("速率 ", String.format(Locale.ROOT, "%.1f 列/秒", Math.max(0.0, finite(task.columnsPerSecond()))), ChatFormatting.WHITE)
+                    .kv("耗时 ", formatElapsed(task.elapsedSeconds()), ChatFormatting.WHITE);
         }
 
-        newline(out);
-        out.append(text("  完成 ", ChatFormatting.GRAY))
-                .append(text(count(task.completed()), ChatFormatting.GREEN))
-                .append(dot())
-                .append(text("跳过 ", ChatFormatting.GRAY))
-                .append(text(count(task.skipped()), ChatFormatting.GRAY))
-                .append(dot())
-                .append(text("失败 ", ChatFormatting.GRAY))
-                .append(text(count(task.failed()), task.failed() > 0 ? ChatFormatting.RED : ChatFormatting.GRAY))
-                .append(dot())
-                .append(text("活动 ", ChatFormatting.GRAY))
-                .append(text(count(task.active()), task.active() > 0 ? ChatFormatting.AQUA : ChatFormatting.GRAY));
+        row(out, "  ")
+                .kv("完成 ", count(task.completed()), ChatFormatting.GREEN)
+                .kv("跳过 ", count(task.skipped()), ChatFormatting.GRAY)
+                .kv("失败 ", count(task.failed()), posColor(task.failed(), ChatFormatting.RED, ChatFormatting.GRAY))
+                .kv("活动 ", count(task.active()), posColor(task.active(), ChatFormatting.AQUA, ChatFormatting.GRAY));
 
         if (isImport) {
-            newline(out);
-            out.append(text("  线程 ", ChatFormatting.GRAY))
-                    .append(text(count(task.importThreads()), ChatFormatting.WHITE))
-                    .append(dot())
-                    .append(text("内存 ", ChatFormatting.GRAY))
-                    .append(usageText(task.importMemoryBytes(), task.importBudgetBytes()));
-            if (task.unreadable() > 0) {
-                out.append(dot())
-                        .append(text("异常 ", ChatFormatting.GRAY))
-                        .append(text(count(task.unreadable()), ChatFormatting.YELLOW));
-            }
+            var detailRow = row(out, "  ")
+                    .kv("线程 ", count(task.importThreads()), ChatFormatting.WHITE)
+                    .kv("内存 ", usageText(task.importMemoryBytes(), task.importBudgetBytes()));
+            if (task.unreadable() > 0) detailRow.kv("异常 ", count(task.unreadable()), ChatFormatting.YELLOW);
         }
+    }
+
+    private static final class Row {
+        private final MutableComponent out;
+        private boolean sep;
+        private Row(MutableComponent out) { this.out = out; }
+        private Row separate() {
+            if (sep) out.append(dot());
+            sep = true;
+            return this;
+        }
+        Row kv(String label, ChatFormatting labelColor, String value, ChatFormatting valueColor) {
+            return kv(label, labelColor, text(value, valueColor));
+        }
+        Row kv(String label, ChatFormatting labelColor, MutableComponent value) {
+            separate();
+            out.append(text(label, labelColor)).append(value);
+            return this;
+        }
+        Row kv(String label, String value, ChatFormatting valueColor) {
+            return kv(label, ChatFormatting.GRAY, value, valueColor);
+        }
+        Row kv(String label, MutableComponent value) {
+            return kv(label, ChatFormatting.GRAY, value);
+        }
+        Row dimKv(String label, long value, ChatFormatting activeColor, ChatFormatting idleColor) {
+            return kv(label, ChatFormatting.DARK_GRAY, count(value), posColor(value, activeColor, idleColor));
+        }
+        Row append(Component component) {
+            out.append(component);
+            sep = true;
+            return this;
+        }
+    }
+
+    private static Row row(MutableComponent out, String prefix) {
+        newline(out);
+        if (!prefix.isEmpty()) out.append(text(prefix, ChatFormatting.GRAY));
+        return new Row(out);
     }
 
     private static MutableComponent brandPrefix() {
@@ -582,21 +454,14 @@ final class ServerStatsFormatter {
     }
 
     private static void section(MutableComponent out, String title) {
-        out.append(text("> ", ChatFormatting.GOLD))
-                .append(text(title, ChatFormatting.WHITE));
+        newline(out);
+        out.append(text("> ", ChatFormatting.GOLD)).append(text(title, ChatFormatting.WHITE));
     }
 
-    private static void newline(MutableComponent out) {
-        out.append(Component.literal("\n"));
-    }
-
-    private static MutableComponent dot() {
-        return text(" · ", ChatFormatting.DARK_GRAY);
-    }
-
-    private static MutableComponent text(String value, ChatFormatting color) {
-        return Component.literal(value).withStyle(color);
-    }
+    private static void newline(MutableComponent out) { out.append(Component.literal("\n")); }
+    private static MutableComponent dot() { return text(" · ", ChatFormatting.DARK_GRAY); }
+    private static MutableComponent text(String value, ChatFormatting color) { return Component.literal(value).withStyle(color); }
+    private static ChatFormatting posColor(long value, ChatFormatting active, ChatFormatting idle) { return value > 0 ? active : idle; }
 
     private static MutableComponent withHover(MutableComponent component, String tooltip) {
         return component.withStyle(style -> style.withHoverEvent(new HoverEvent(
@@ -634,44 +499,33 @@ final class ServerStatsFormatter {
     }
 
     private static MutableComponent usageWithBar(long used, long limit, int barWidth) {
-        if (limit <= 0) {
-            return text(formatBytes(used), ChatFormatting.WHITE);
-        }
+        if (limit <= 0) return text(formatBytes(used), ChatFormatting.WHITE);
         long clampedUsed = Math.max(0L, used);
-        double ratio = (double) clampedUsed / limit;
-        double percent = ratio * 100.0;
-        ChatFormatting color = usageColor(ratio);
+        ChatFormatting color = usageColor((double) clampedUsed / limit);
         return Component.empty()
-                .append(progressBar(percent, color, barWidth))
+                .append(progressBar((double) clampedUsed / limit * 100.0, color, barWidth))
                 .append(text(" ", ChatFormatting.DARK_GRAY))
                 .append(usageText(clampedUsed, limit));
     }
 
     private static MutableComponent usageText(long used, long limit) {
-        if (limit <= 0) {
-            return text(formatBytes(used), ChatFormatting.WHITE);
-        }
+        if (limit <= 0) return text(formatBytes(used), ChatFormatting.WHITE);
         long clampedUsed = Math.max(0L, used);
         double ratio = (double) clampedUsed / limit;
-        long pct = Math.round(ratio * 100.0);
         ChatFormatting color = usageColor(ratio);
         String[] pair = formatUsagePair(clampedUsed, limit);
         return Component.empty()
                 .append(text(pair[0], color))
                 .append(text(" / " + pair[1], ChatFormatting.DARK_GRAY))
-                .append(text(" (" + pct + "%)", color));
+                .append(text(" (" + Math.round(ratio * 100.0) + "%)", color));
     }
 
     private static MutableComponent playerCreditText(long reserved, long capacity) {
         long clamped = Math.max(0L, reserved);
-        if (capacity <= 0) {
-            return text(formatBytes(clamped), clamped > 0 ? ChatFormatting.WHITE : ChatFormatting.GRAY);
-        }
+        if (capacity <= 0) return text(formatBytes(clamped), posColor(clamped, ChatFormatting.WHITE, ChatFormatting.GRAY));
         double ratio = (double) clamped / capacity;
         long pct = Math.round(ratio * 100.0);
-        ChatFormatting color = usageColor(ratio);
-        return withHover(
-                text(pct + "%", color),
+        return withHover(text(pct + "%", usageColor(ratio)),
                 String.format(Locale.ROOT, "接收预留 %s / %s (%d%%)", formatBytes(clamped), formatBytes(capacity), pct));
     }
 
@@ -686,18 +540,14 @@ final class ServerStatsFormatter {
 
     private static String[] formatUsagePair(long used, long limit) {
         int usedUnit = byteUnit(used);
-        int limitUnit = byteUnit(limit);
-        if (used > 0 && usedUnit == limitUnit) {
+        if (used > 0 && usedUnit == byteUnit(limit)) {
             return new String[]{formatBytesValue(used, usedUnit), formatBytes(limit)};
         }
         return new String[]{formatBytes(used), formatBytes(limit)};
     }
 
     private static int byteUnit(long bytes) {
-        if (bytes < KIB) return 0;
-        if (bytes < MIB) return 1;
-        if (bytes < GIB) return 2;
-        return 3;
+        return bytes < KIB ? 0 : bytes < MIB ? 1 : bytes < GIB ? 2 : 3;
     }
 
     private static String formatBytesValue(long bytes, int unit) {
@@ -720,40 +570,34 @@ final class ServerStatsFormatter {
 
     static String formatElapsed(double seconds) {
         double value = Math.max(0.0, finite(seconds));
-        if (value < 60.0) return String.format(Locale.ROOT, "%.1fs", value);
-        return formatDuration(value);
+        return value < 60.0 ? String.format(Locale.ROOT, "%.1fs", value) : formatDuration(value);
     }
 
     static String formatBytes(long bytes) {
         if (bytes <= 0) return "0 B";
-        if (bytes < KIB) return bytes + " B";
-        if (bytes < MIB) return String.format(Locale.ROOT, "%.1f KiB", bytes / (double) KIB);
-        if (bytes < GIB) return String.format(Locale.ROOT, "%.1f MiB", bytes / (double) MIB);
-        return String.format(Locale.ROOT, "%.2f GiB", bytes / (double) GIB);
+        int unit = byteUnit(bytes);
+        return formatBytesValue(bytes, unit) + " " + BYTE_UNITS[unit];
     }
 
-    private static String count(long value) {
-        return String.format(Locale.ROOT, "%,d", value);
+    private static String count(long value) { return String.format(Locale.ROOT, "%,d", value); }
+    private static double finite(double value) { return Double.isFinite(value) ? value : 0.0; }
+
+    private static ChatFormatting bandDesc(double value, double high, double mid) {
+        return value >= high ? ChatFormatting.GREEN : value >= mid ? ChatFormatting.YELLOW : ChatFormatting.RED;
     }
 
-    private static double finite(double value) {
-        return Double.isFinite(value) ? value : 0.0;
+    private static ChatFormatting bandAsc(double value, double low, double mid, ChatFormatting okColor) {
+        return value >= mid ? ChatFormatting.RED : value >= low ? ChatFormatting.YELLOW : okColor;
     }
 
     private static ChatFormatting tpsColor(double tps, LoadGovernor.Settings settings) {
-        double good = settings != null ? settings.resumeTps() : 19.5;
-        double bad = settings != null ? settings.pauseTps() : 19.0;
-        if (tps >= good) return ChatFormatting.GREEN;
-        if (tps >= bad) return ChatFormatting.YELLOW;
-        return ChatFormatting.RED;
+        return bandDesc(tps, settings != null ? settings.resumeTps() : 19.5, settings != null ? settings.pauseTps() : 19.0);
     }
 
     private static ChatFormatting msptColor(double mspt, LoadGovernor.Settings settings) {
         double good = settings != null ? settings.resumeMs() : 35.0;
         double bad = settings != null ? settings.pauseMs() : 45.0;
-        if (mspt <= good) return ChatFormatting.GREEN;
-        if (mspt <= bad) return ChatFormatting.YELLOW;
-        return ChatFormatting.RED;
+        return mspt <= good ? ChatFormatting.GREEN : mspt <= bad ? ChatFormatting.YELLOW : ChatFormatting.RED;
     }
 
     private static ChatFormatting reasonColor(String reason) {
@@ -765,41 +609,23 @@ final class ServerStatsFormatter {
         return ChatFormatting.YELLOW;
     }
 
-    private static ChatFormatting hitRateColor(double percent) {
-        if (percent >= 90.0) return ChatFormatting.GREEN;
-        if (percent >= 60.0) return ChatFormatting.YELLOW;
-        return ChatFormatting.RED;
-    }
-
-    private static ChatFormatting usageColor(double ratio) {
-        if (ratio >= 0.90) return ChatFormatting.RED;
-        if (ratio >= 0.75) return ChatFormatting.YELLOW;
-        return ChatFormatting.GREEN;
-    }
+    private static ChatFormatting usageColor(double ratio) { return bandAsc(ratio, 0.75, 0.90, ChatFormatting.GREEN); }
 
     private static ChatFormatting queueColor(int size, int limit) {
-        if (limit <= 0) return size > 0 ? ChatFormatting.WHITE : ChatFormatting.GRAY;
-        double ratio = (double) size / limit;
-        if (ratio >= 0.85) return ChatFormatting.RED;
-        if (ratio >= 0.50) return ChatFormatting.YELLOW;
-        return size > 0 ? ChatFormatting.WHITE : ChatFormatting.GRAY;
+        ChatFormatting ok = posColor(size, ChatFormatting.WHITE, ChatFormatting.GRAY);
+        return limit <= 0 ? ok : bandAsc((double) size / limit, 0.50, 0.85, ok);
     }
 
     private static String truncateForChat(String value, int maxUnits) {
         int units = 0;
         for (int i = 0; i < value.length(); i++) {
             int step = value.charAt(i) < 128 ? 1 : 2;
-            if (units + step > maxUnits) {
-                return value.substring(0, Math.max(0, i - 2)) + "...";
-            }
+            if (units + step > maxUnits) return value.substring(0, Math.max(0, i - 2)) + "...";
             units += step;
         }
         return value;
     }
 
-    private static double clamp(double value, double min, double max) {
-        return Math.max(min, Math.min(max, value));
-    }
-
+    private static double clamp(double value, double min, double max) { return Math.max(min, Math.min(max, value)); }
     private ServerStatsFormatter() {}
 }

@@ -1363,4 +1363,82 @@ class ClientIsolationTest {
         @Override public void releaseId() { this.id = 0; }
         @Override public void load(ResourceManager resources) {}
     }
+
+    @Test
+    void objectClientFaultIsolationAndInboxBoundsProperty() throws Exception {
+        dev.voxydistant.pbt.PropertyTestSupport.forAll("ObjectClient_FaultIsolationAndInboxBounds", 250, 0x87D04DDL, (rng, trial) -> {
+            method(ObjectClient.class, "closeScene").invoke(null);
+            method(ObjectClient.class, "clearWire").invoke(null);
+            set(ObjectClient.class, "wireEpoch", null, 0);
+            set(ObjectClient.class, "wireConnection", null, null);
+            set(ObjectClient.class, "epoch", null, 0);
+
+            int baseEpoch = 100 + trial * 4;
+            var p = new Connection(PacketFlow.CLIENTBOUND) { @Override public boolean isConnected() { return true; } };
+            ObjectClient.receive(p, new ObjectPackets.Reset(baseEpoch, DIMENSION, 0, 64));
+
+            var sample = new PoseTimeline.Sample(1, 1, 0, 64, 0, 0, 0, 0, 0, 0f);
+            boolean desyncExpected = false;
+            int fault = rng.nextInt(5);
+
+            var emptyArmor = new PlayerArmor(PlayerArmor.Piece.EMPTY, PlayerArmor.Piece.EMPTY, PlayerArmor.Piece.EMPTY, PlayerArmor.Piece.EMPTY);
+
+            // Send valid player & minecart handles
+            ObjectClient.receive(p, new ObjectPackets.PlayerAdded(baseEpoch, 1, UUID.randomUUID(), 10, 1, emptyArmor, sample));
+            ObjectClient.receive(p, new ObjectPackets.VehicleAdded(baseEpoch, 2, UUID.randomUUID(), 11,
+                    ObjectPackets.VehicleKind.MINECART, 0, sample, new ObjectPackets.VehicleVisual(0, 0, 0, 0, 0)));
+
+            // Inject bounded normal traffic & stale epoch packets
+            int staleEpoch = baseEpoch - 1;
+            ObjectClient.receive(p, new ObjectPackets.Removed(staleEpoch, 1, 1));
+            var ckey = new TrackData.CurveKey(OVERWORLD, 100 + trial, 101 + trial);
+            ObjectClient.receive(p, new TrackPackets.Removed(baseEpoch, ckey, 1));
+            ObjectClient.receive(p, new TrackPackets.Removed(baseEpoch, ckey, 2)); // coalesced on same key
+
+            if (fault == 1) {
+                // Wrong handle kind: Appearance packet targets a vehicle handle -> must desync cleanly
+                ObjectClient.receive(p, new ObjectPackets.Appearance(baseEpoch, 2, 1, emptyArmor));
+                desyncExpected = true;
+            } else if (fault == 2) {
+                // Wrong pose visual: Minecart handle receives null visual -> must desync cleanly
+                ObjectClient.receive(p, new ObjectPackets.Poses(baseEpoch,
+                        List.of(new ObjectPackets.Pose(2, sample, 0, null))));
+                desyncExpected = true;
+            } else if (fault == 3) {
+                // Control inbox overflow > 1024 -> must desync & clear controls cleanly
+                for (int i = 0; i < 1025; i++) {
+                    ObjectClient.receive(p, new ObjectPackets.Removed(baseEpoch, 1000 + i, 1));
+                }
+                desyncExpected = true;
+            } else if (fault == 4) {
+                // Track inbox overflow > 2048 unique keys -> must desync cleanly
+                for (int i = 0; i < 2050; i++) {
+                    ObjectClient.receive(p, new TrackPackets.Removed(baseEpoch, new TrackData.CurveKey(OVERWORLD, i * 2L, i * 2L + 1), 1));
+                }
+                desyncExpected = true;
+            }
+
+            assertEquals(desyncExpected, (boolean) read(ObjectClient.class, "wireDesynced", null),
+                    "Unexpected desync state for fault=" + fault);
+            if (desyncExpected) {
+                assertTrue(((ArrayDeque<?>) read(ObjectClient.class, "controls", null)).isEmpty());
+                assertTrue(((Map<?, ?>) read(ObjectClient.class, "trackControls", null)).isEmpty());
+                assertTrue(((Map<?, ?>) read(ObjectClient.class, "poses", null)).isEmpty());
+                assertTrue(((Set<?>) read(ObjectClient.class, "wireHandles", null)).isEmpty());
+                assertEquals(baseEpoch, (int) read(ObjectClient.class, "wireEpoch", null));
+            }
+
+            // Newer epoch Reset always clears prior desync and isolates subsequent state cleanly
+            int recoveryEpoch = baseEpoch + 1;
+            ObjectClient.receive(p, new ObjectPackets.Reset(recoveryEpoch, DIMENSION, 0, 64));
+            assertFalse((boolean) read(ObjectClient.class, "wireDesynced", null));
+            assertEquals(recoveryEpoch, (int) read(ObjectClient.class, "wireEpoch", null));
+            // Old failed-epoch packets after recovery Reset must be ignored
+            var controls = (ArrayDeque<?>) read(ObjectClient.class, "controls", null);
+            assertEquals(1, controls.size());
+            ObjectClient.receive(p, new ObjectPackets.Removed(baseEpoch, 1, 1));
+            assertEquals(1, controls.size());
+            assertInstanceOf(ObjectPackets.Reset.class, controls.peekFirst());
+        });
+    }
 }

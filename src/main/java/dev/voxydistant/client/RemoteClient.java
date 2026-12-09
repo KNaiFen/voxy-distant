@@ -56,16 +56,21 @@ public final class RemoteClient {
         maintenancePaused=message.paused();
         if(s!=null)s.receive(()->{try{maintenance(s,message.paused());}catch(RuntimeException e){failed(s,e);}});
     }
+    private static void clearAssemblies(Session s){
+        for(var a:s.assemblies.values())s.memory.addAndGet(-a.reservation);s.assemblies.clear();
+        for(var a:s.batchAssemblies.values())s.memory.addAndGet(-a.reservation);s.batchAssemblies.clear();
+        s.discardedBatches.clear();
+    }
+    private static void resetTransferState(Session s){
+        s.saves.finish();
+        s.epoch=sequence.incrementAndGet();s.pending.clear();s.checked.clear();s.invalid.clear();s.retries.clear();s.fullRetry.clear();s.budgetInsufficient.clear();
+        synchronized(s.assemblies){clearAssemblies(s);}
+        s.discovery.reset();s.regionQueries.clear();
+    }
     private static void maintenance(Session s,boolean paused){
         if(s.closed||s.failed.get())return;
-        s.saves.finish();
-        s.epoch=sequence.incrementAndGet();s.generation++;s.pending.clear();s.checked.clear();s.invalid.clear();s.retries.clear();s.fullRetry.clear();s.budgetInsufficient.clear();
-        synchronized(s.assemblies){
-            for(var a:s.assemblies.values())s.memory.addAndGet(-a.reservation);s.assemblies.clear();
-            for(var a:s.batchAssemblies.values())s.memory.addAndGet(-a.reservation);s.batchAssemblies.clear();
-            s.discardedBatches.clear();
-        }
-        s.x=Integer.MIN_VALUE;s.discovery.reset();s.regionQueries.clear();
+        s.generation++;s.x=Integer.MIN_VALUE;
+        resetTransferState(s);
         if(!paused)s.fullRetry.addAll(s.versions.keySet());
     }
     public static void indexRebuilt(WorldEngine world){
@@ -165,9 +170,7 @@ public final class RemoteClient {
             // Finish outside the executor lock, even if shutdownNow removed queued tasks.
             try{saves.finish();}
             finally{
-                pending.clear();pendingRemoteDirty.clear();
-                for(var a:assemblies.values())memory.addAndGet(-a.reservation);assemblies.clear();
-                for(var a:batchAssemblies.values())memory.addAndGet(-a.reservation);batchAssemblies.clear();discardedBatches.clear();
+                pending.clear();pendingRemoteDirty.clear();clearAssemblies(this);
                 try{
                     var coverage=VoxyBridge.coverage(engine);
                     synchronized(coverage){
@@ -356,14 +359,13 @@ public final class RemoteClient {
         if(s.x==Integer.MIN_VALUE||s.shape==null||teleport||s.radius!=radius||s.view!=view||s.movementRevision!=motion.revision()) {
             if(DebugLog.enabled())DebugLog.log("CLIENT move epoch={} from_x={} from_z={} x={} z={} generation={} radius={} view={}",s.epoch,s.x,s.z,x,z,s.generation+1,radius,view);
             s.x=x;s.z=z;s.radius=radius;s.view=view;s.generation++;s.preempted=0;
-            if(teleport){s.saves.finish();s.epoch=sequence.incrementAndGet();s.pending.clear();s.checked.clear();s.invalid.clear();s.retries.clear();s.fullRetry.clear();s.budgetInsufficient.clear();synchronized(s.assemblies){for(var a:s.assemblies.values())s.memory.addAndGet(-a.reservation);s.assemblies.clear();for(var a:s.batchAssemblies.values())s.memory.addAndGet(-a.reservation);s.batchAssemblies.clear();s.discardedBatches.clear();}}
-            if(teleport){s.discovery.reset();s.regionQueries.clear();}
+            if(teleport)resetTransferState(s);
             s.movementRevision=motion.revision();s.shape=motion.shape(radius,s.hello.radius()).precision(requested==0?1:(double)radius/requested);s.discovery.move(s.shape);
             var regionCancels=new ArrayList<Long>();for(var it=s.regionQueries.entrySet().iterator();it.hasNext();){var entry=it.next();var r=entry.getValue().region();if(s.discovery.regions.get(RegionDiscovery.key(r.x,r.z))!=r){regionCancels.add(entry.getKey());it.remove();}}
             if(!regionCancels.isEmpty())sendToServer(s,new Protocol.RegionCancel(s.epoch,List.copyOf(regionCancels)));
             if(DebugLog.verbose()&&!regionCancels.isEmpty())DebugLog.log("CLIENT region_cancel count={}",regionCancels.size());
             var cancels=new ArrayList<Protocol.Cancel>();for(var entry:s.pending.entrySet()){var request=entry.getValue();long p=entry.getKey();if(!inRange(s,ChunkPos.getX(p),ChunkPos.getZ(p)))synchronized(request){if(!request.receiving&&!request.applying&&s.pending.remove(p,request))cancels.add(new Protocol.Cancel(ChunkPos.getX(p),ChunkPos.getZ(p),request.id()));}}
-            for(int i=0;i<cancels.size();i+=16)send(s,List.of(),cancels.subList(i,Math.min(i+16,cancels.size())));
+            sendCancels(s,cancels);
             s.checked.keySet().removeIf((long p)->!inRange(s,ChunkPos.getX(p),ChunkPos.getZ(p)));
             // A prediction turn can exclude chunks that vanilla still keeps loaded.
             // Keep their revisions so local L0 captures remain eligible when they come back into view.
@@ -374,8 +376,7 @@ public final class RemoteClient {
             send(s,List.of());
             synchronized(coverage){if(ownsCoverage(s))coverage.active(x,z,radius);}
         }
-        var expired=expireRequests(s,System.nanoTime());
-        for(int i=0;i<expired.size();i+=16)send(s,List.of(),expired.subList(i,Math.min(i+16,expired.size())));
+        sendCancels(s,expireRequests(s,System.nanoTime()));
         s.requestBudget=DistantConfig.REQUEST_COLUMNS_PER_TICK.get();
         discoverRegions(s);
         requestMore(s);
@@ -631,6 +632,9 @@ public final class RemoteClient {
         }
         return cancels;
     }
+    private static void sendCancels(Session s,List<Protocol.Cancel> cancels){
+        for(int i=0;i<cancels.size();i+=16)send(s,List.of(),cancels.subList(i,Math.min(i+16,cancels.size())));
+    }
     private static void send(Session s,List<Protocol.Want> wants){send(s,wants,List.of());}
     private static void send(Session s,List<Protocol.Want> wants,List<Protocol.Cancel> cancels){if(session==s&&!s.closed&&!maintenancePaused){
         if(DebugLog.verbose())DebugLog.log("CLIENT request world={} dimension={} epoch={} wants={} cancels={} pending={} credit={} bandwidth_kib={}",s.hello.world(),s.hello.dimension(),s.epoch,wants.size(),cancels.size(),s.pending.size(),s.networkCapacity,DistantConfig.DOWNLOAD_KBPS.get());
@@ -658,6 +662,10 @@ public final class RemoteClient {
     private static boolean canApply(Session s,int epoch,long p,long requestId,long version){
         return ownsCoverage(s)&&s.epoch==epoch&&currentRequest(s,p,requestId)&&!s.loadedFull.contains(p)&&version>=s.versions.getOrDefault(p,0L);
     }
+    private static void checkFragmentBounds(int totalLength,int rawLength,int offset,int length,String message){
+        ColumnCodec.bounded(totalLength,1,ColumnCodec.MAX_BYTES);ColumnCodec.bounded(rawLength,1,ColumnCodec.MAX_BYTES);
+        ColumnCodec.bounded(offset,0,totalLength);if(length==0||length>totalLength-offset)throw new IllegalArgumentException(message);
+    }
     public static void fragment(Protocol.Fragment f) {
         Session s=session;if(s==null||s.closed||f.epoch()!=s.epoch){if(DebugLog.verbose())DebugLog.log("CLIENT discard epoch={} transfer={} reason=inactive_epoch",f.epoch(),f.transfer());return;}
         long queued=DebugLog.start();s.receive(()->{DebugLog.end(CLIENT_RECEIVE_QUEUE,queued);fragment(s,f);});
@@ -666,8 +674,7 @@ public final class RemoteClient {
         if(s.closed||f.epoch()!=s.epoch)return;
         try {
             boolean plot=s.plotFilter.test(f.x(),f.z());
-            ColumnCodec.bounded(f.level(),0,4);ColumnCodec.bounded(f.totalLength(),1,ColumnCodec.MAX_BYTES);ColumnCodec.bounded(f.rawLength(),1,ColumnCodec.MAX_BYTES);
-            ColumnCodec.bounded(f.offset(),0,f.totalLength());if(f.bytes().length==0||f.bytes().length>f.totalLength()-f.offset())throw new IllegalArgumentException("Invalid fragment range");
+            ColumnCodec.bounded(f.level(),0,4);checkFragmentBounds(f.totalLength(),f.rawLength(),f.offset(),f.bytes().length,"Invalid fragment range");
             Assembly complete;
             synchronized(s.assemblies) {
                 Assembly a=s.assemblies.get(f.transfer());
@@ -725,8 +732,7 @@ public final class RemoteClient {
     private static void batchFragment(Session s,Protocol.BatchFragment f){
         if(s.closed||s.failed.get()||f.epoch()!=s.epoch)return;
         try {
-            ColumnCodec.bounded(f.totalLength(),1,ColumnCodec.MAX_BYTES);ColumnCodec.bounded(f.rawLength(),1,ColumnCodec.MAX_BYTES);
-            ColumnCodec.bounded(f.offset(),0,f.totalLength());if(f.bytes().length==0||f.bytes().length>f.totalLength()-f.offset())throw new IllegalArgumentException("Invalid batch fragment range");
+            checkFragmentBounds(f.totalLength(),f.rawLength(),f.offset(),f.bytes().length,"Invalid batch fragment range");
             BatchAssembly complete;
             synchronized(s.assemblies){
                 if(s.closed||s.epoch!=f.epoch())return;
@@ -842,7 +848,21 @@ public final class RemoteClient {
         failed(s,e);
     }
     public static void abort(Protocol.Abort a){Session s=session;if(s!=null)s.receive(()->{try{abort(s,a);}catch(RuntimeException e){failed(s,e);}});}
-    private static void abort(Session s,Protocol.Abort a){if(s.closed||s.epoch!=a.epoch())return;synchronized(s.assemblies){s.discardedBatches.remove(a.transfer());Assembly removed=s.assemblies.remove(a.transfer());if(removed!=null){s.memory.addAndGet(-removed.reservation);long p=ChunkPos.asLong(removed.header.x(),removed.header.z());if(currentRequest(s,p,removed.header.requestId())){s.pending.remove(p);s.invalid.add(p);}}BatchAssembly batch=s.batchAssemblies.remove(a.transfer());if(batch!=null){s.memory.addAndGet(-batch.reservation);for(var m:batch.header.members()){long p=ChunkPos.asLong(m.x(),m.z());if(currentRequest(s,p,m.requestId())){s.pending.remove(p);s.invalid.add(p);}}}}sendToServer(s,new Protocol.Receipt(a.epoch(),a.transfer()));}
+    private static void invalidateAbortedRequest(Session s,int x,int z,long requestId){
+        long p=ChunkPos.asLong(x,z);
+        if(currentRequest(s,p,requestId)){s.pending.remove(p);s.invalid.add(p);}
+    }
+    private static void abort(Session s,Protocol.Abort a){
+        if(s.closed||s.epoch!=a.epoch())return;
+        synchronized(s.assemblies){
+            s.discardedBatches.remove(a.transfer());
+            Assembly removed=s.assemblies.remove(a.transfer());
+            if(removed!=null){s.memory.addAndGet(-removed.reservation);invalidateAbortedRequest(s,removed.header.x(),removed.header.z(),removed.header.requestId());}
+            BatchAssembly batch=s.batchAssemblies.remove(a.transfer());
+            if(batch!=null){s.memory.addAndGet(-batch.reservation);for(var m:batch.header.members())invalidateAbortedRequest(s,m.x(),m.z(),m.requestId());}
+        }
+        sendToServer(s,new Protocol.Receipt(a.epoch(),a.transfer()));
+    }
     public static void dirty(Protocol.Dirty d) {
         if(!DistantConfig.RECEIVE.get()){synchronized(initialVersions){initialVersions.clear();}return;}
         var hello=greeting;if(hello==null||!hello.dimension().equals(d.dimension())){
@@ -1044,10 +1064,7 @@ public final class RemoteClient {
         if(s.worker.getQueue().size()>=256)return false;
         long bytes=ChunkSnapshot.RESERVED_BYTES;
         if(s.snapshotMemory.addAndGet(bytes)>s.snapshotLimit){s.snapshotMemory.addAndGet(-bytes);return false;}s.memory.addAndGet(bytes);
-        var section=chunk.getSections()[y-chunk.getMinSection()];var pos=SectionPos.of(x,y,z);var light=s.level.getLightEngine();
-        var block=light.getLayerListener(LightLayer.BLOCK).getDataLayerData(pos);var sky=light.getLayerListener(LightLayer.SKY).getDataLayerData(pos);
-        var biomes=ChunkSnapshot.copyBiomes(section.getBiomes());
-        var snapshot=new ChunkSnapshot(x,y,z,section.getStates().copy(),biomes,block==null?null:block.copy(),sky==null?null:sky.copy());int epoch=s.epoch;
+        var snapshot=ChunkSnapshot.capture(s.level,chunk,y-chunk.getMinSection(),true);int epoch=s.epoch;
         // Retire only a queued predecessor after the new immutable capture exists.
         DebugLog.count(CLIENT_SNAPSHOT_CAPTURE);s.latestSnapshots.put(key,snapshot);
         if(!s.offer(()->{

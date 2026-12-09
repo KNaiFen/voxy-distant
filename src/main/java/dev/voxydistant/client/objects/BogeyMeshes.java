@@ -10,7 +10,6 @@ import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
 import org.joml.Vector3f;
-import org.lwjgl.system.MemoryUtil;
 import java.util.Iterator;
 import java.util.ArrayList;
 import java.util.List;
@@ -98,14 +97,9 @@ final class BogeyMeshes implements AutoCloseable {
         boolean groupFinished = this.part == Math.min(this.firstPart + 16, this.parts);
         boolean finished = this.part == this.parts;
         if (this.failure == null && !this.vertices.isEmpty() && (this.vertices.size() == CHUNK_FLOATS || groupFinished)) {
-            for (int i = 0; i < this.vertices.size(); i++) if (!Float.isFinite(this.vertices.getFloat(i)))
-                throw new IllegalArgumentException("Non-finite bogey mesh vertex");
-            var buffer = MemoryUtil.memAllocFloat(this.vertices.size());
-            try {
-                buffer.put(this.vertices.elements(), 0, this.vertices.size()).flip();
-                this.meshes.add(new Chunk(new ObjectMesh(buffer, Math.min(16, this.parts - this.firstPart), this.radius), this.firstPart));
-                this.bytes += this.vertices.size() * Float.BYTES;
-            } finally { MemoryUtil.memFree(buffer); }
+            int count = Math.min(16, this.parts - this.firstPart);
+            this.meshes.add(new Chunk(ObjectMeshUpload.upload(this.vertices, count, this.radius, "Non-finite bogey mesh vertex"), this.firstPart));
+            this.bytes += this.vertices.size() * Float.BYTES;
             this.vertices.clear();
         }
         if (groupFinished) this.firstPart = this.part;

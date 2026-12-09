@@ -460,19 +460,12 @@ public final class RemoteServer {
         warmingRegions.put(region,changes);
         submit(()->{
             try{
-                var entries=db.region(dimension.location().toString(),rx,rz);
                 long[] versions=new long[1024];byte[] masks=new byte[1024];
-                for(int i=0;i<1024;i++){
-                    var meta=entries[i];int x=rx*32+(i&31),z=rz*32+(i>>5);
-                    if(plotFilter.test(x,z))continue;
-                    long latest=Math.max(meta.invalid(),this.versions.getOrDefault(new Key(dimension,x,z),0L));
-                    versions[i]=meta.version();if(meta.mask()!=0&&meta.version()>=latest)masks[i]=(byte)meta.mask();
-                }
+                scanRegionMeta(db,dimension,rx,rz,plotFilter,versions,masks);
                 complete(()->{
                     boolean active=warmingRegions.remove(region,changes);
                     if(!active||generation!=databaseGeneration||exclusiveImport())return;
-                    for(var change:changes.int2LongEntrySet())if(change.getLongValue()>versions[change.getIntKey()])masks[change.getIntKey()]=0;
-                    regionMetaCache.put(region,versions,masks,changes);
+                    publishRegionMeta(region,versions,masks,changes);
                 });
             }catch(RuntimeException | LinkageError e){complete(()->{warmingRegions.remove(region,changes);fail(e);});}
         },()->warmingRegions.remove(region,changes));
@@ -645,6 +638,11 @@ public final class RemoteServer {
         personal.update(now, cap);
         return self.objectSends.trySend(player.getUUID(), lane, bytes, cap, self.totalBudget, personal, share, now, shapeRate, permitted);
     }
+    private void resetSessionQueues(Session s) {
+        clearDirectories(s);
+        s.pending.clear(); s.latestRequestIds.clear(); s.send.clear(); s.sendOrder = null; s.inflight.clear();
+        s.ready.clear(); s.batchCredit = 0; s.bytes = 0; s.reserved = 0; s.active = 0;
+    }
     private void accept(ServerPlayer player, Protocol.Requests r) {
         if(exclusiveImport()||importStorageFailed)return;
         Session s=players.get(player.getUUID()); if (s==null) return;
@@ -653,10 +651,10 @@ public final class RemoteServer {
         if(!acceptEpoch(r.epoch(),s.epoch,s.minEpoch))return;
         boolean newEpoch=s.epoch!=r.epoch();
         if (newEpoch) {
-            clearDirectories(s);
-            s.pending.clear();s.latestRequestIds.clear();s.latestRequestId=0; s.send.clear();s.sendOrder=null; s.inflight.clear();s.ready.clear();s.batchCredit=0; s.bytes=0; s.reserved=0;
+            resetSessionQueues(s);
+            s.latestRequestId=0;
             for (Work w:work.values()) w.demands.removeIf(d -> {if(d.session!=s)return false;detach(w,d);return true;});
-            s.epoch=r.epoch(); s.active=0;
+            s.epoch=r.epoch();
         }
         s.radius=Math.min(r.radius(),DistantConfig.SERVER_RADIUS.get()); s.view=view;
         if(newEpoch||shouldUpdateShape(s.shape,r.shape()))s.shape=r.shape();
@@ -759,6 +757,20 @@ public final class RemoteServer {
         long revision=sequence.get()+1;
         invalidateMeta(key,revision);
         directoryChanged(key,revision);
+    }
+    private void scanRegionMeta(LodDatabase db,ResourceKey<Level> dimension,int rx,int rz,
+                                SableBridge.ChunkPredicate plotFilter,long[] versions,byte[] masks){
+        var entries=db.region(dimension.location().toString(),rx,rz);
+        for(int i=0;i<1024;i++){
+            var meta=entries[i];int x=rx*32+(i&31),z=rz*32+(i>>5);
+            if(plotFilter.test(x,z))continue;
+            long latest=Math.max(meta.invalid(),this.versions.getOrDefault(new Key(dimension,x,z),0L));
+            versions[i]=meta.version();if(meta.mask()!=0&&meta.version()>=latest)masks[i]=(byte)meta.mask();
+        }
+    }
+    private void publishRegionMeta(Key region,long[] versions,byte[] masks,Int2LongOpenHashMap changes){
+        if(changes!=null)for(var change:changes.int2LongEntrySet())if(change.getLongValue()>versions[change.getIntKey()])masks[change.getIntKey()]=0;
+        regionMetaCache.put(region,versions,masks,changes);
     }
     private void invalidateMeta(Key key,long revision) {
         regionMetaCache.invalidate(key,revision);
@@ -1091,7 +1103,7 @@ public final class RemoteServer {
             var pending=s.pending.get(pos);if(pending!=null&&pending.requestId()==cancel.requestId())s.pending.remove(pos);
             Key key=new Key(s.dimension,cancel.x(),cancel.z());Work active=work.get(key);
             if(active!=null)active.demands.removeIf(d->{if(d.session!=s||d.want.requestId()!=cancel.requestId())return false;detach(active,d);return true;});
-            if(active!=null&&active.demands.isEmpty()&&active.maintenance==null&&active.backgroundKind==0&&active.stage!=0&&active.stage!=2&&active.stage!=3){release(active);finish(active,-1);}
+            if(active!=null&&!hasConsumer(active)&&active.stage!=0&&active.stage!=2&&active.stage!=3){release(active);finish(active,-1);}
             var ready=s.ready.get(pos);if(ready!=null&&ready.member().requestId()==cancel.requestId()){s.ready.remove(pos);s.bytes-=ready.charge();}
             s.latestRequestIds.remove(pos,cancel.requestId());
         }
@@ -1229,8 +1241,7 @@ public final class RemoteServer {
             for (int checks = 0; checks < 8 && query.sectionCursor < query.live.getSectionsCount() && System.nanoTime() < deadline; checks++) {
                 int index = query.sectionCursor++; var section = query.live.getSections()[index];
                 if (!StraightTrackReader.mayHaveTracks(section)) continue;
-                query.snapshots.add(new ChunkSnapshot(key.x, query.live.getMinSection() + index, key.z,
-                        section.getStates().copy(), null, null, null));
+                query.snapshots.add(ChunkSnapshot.capture(level, query.live, index, false));
                 break;
             }
             if (query.sectionCursor < query.live.getSectionsCount()) return;
@@ -1376,7 +1387,7 @@ public final class RemoteServer {
                 if(existing.stage==3){s.pending.put(key.pos(),want);continue;}
                 var previous=existing.demands.stream().filter(d->d.session==s).findFirst().orElse(null);
                 if(previous==null&&existing.generationSlot&&s.generating>=DistantConfig.PLAYER_CONCURRENCY.get()){reply(s,want,1,"generation_capacity");s.latestRequestIds.remove(key.pos(),want.requestId());idle=0;continue;}
-                if(previous==null&&existing.cacheSlot&&s.bytes+s.encodingBytes+s.cacheReadBytes+existing.bytes>DistantConfig.PLAYER_SEND_MIB.get()*1048576L){s.pending.put(key.pos(),want);continue;}
+                if(previous==null&&existing.cacheSlot&&playerSendBytes(s)+existing.bytes>playerSendLimit()){s.pending.put(key.pos(),want);continue;}
                 if(previous!=null){existing.demands.remove(previous);detach(existing,previous);}
                 attach(existing,new Demand(s,want));
                 if(existing.backgroundKind!=0&&existing.stage==5)existing.waitingForeground=true;
@@ -1384,7 +1395,7 @@ public final class RemoteServer {
             }
             long bytes=s.player.level().getSectionsCount()*ChunkSnapshot.RESERVED_BYTES;
             // Cache decoding uses the existing send memory budget, never snapshot slots.
-            if(totalQueuedBytes()+bytes>DistantConfig.TOTAL_SEND_MIB.get()*1048576L || s.bytes+s.encodingBytes+s.cacheReadBytes+bytes>DistantConfig.PLAYER_SEND_MIB.get()*1048576L){s.blocked("cache_read_memory");s.pending.put(key.pos(),want);continue;}
+            if(!withinSendBudget(s,bytes)){s.blocked("cache_read_memory");s.pending.put(key.pos(),want);continue;}
             Work w=new Work(key,bytes);w.cacheSlot=true;cacheActive++;cacheReadMemory+=bytes;
             idle=0;
             attach(w,new Demand(s,want));work.put(key,w);cacheTokens--;
@@ -1416,8 +1427,7 @@ public final class RemoteServer {
         for(int n=0;n<sessions.size();n++){
             var s=sessions.get(Math.floorMod(directoryCursor++,sessions.size()));
             if(s.directoryReading||s.directories.isEmpty()||cacheTokens<1||cacheActive>=limits.concurrency()
-                    ||s.cacheActive>=DistantConfig.PLAYER_CONCURRENCY.get()||totalQueuedBytes()+65536>DistantConfig.TOTAL_SEND_MIB.get()*1048576L
-                    ||s.bytes+s.encodingBytes+s.cacheReadBytes+65536>DistantConfig.PLAYER_SEND_MIB.get()*1048576L)continue;
+                    ||s.cacheActive>=DistantConfig.PLAYER_CONCURRENCY.get()||!withinSendBudget(s,65536))continue;
             var directory=s.directories.values().iterator().next();var query=directory.query;s.directoryReading=true;cacheActive++;s.cacheActive++;cacheTokens--;
             cacheReadMemory+=65536;s.cacheReadBytes+=65536;
             var dimension=s.dimension;var db=database;long generation=databaseGeneration;
@@ -1431,22 +1441,18 @@ public final class RemoteServer {
                     boolean ready=db.prepareRegion(dimension.location().toString(),query.x(),query.z());
                     DebugLog.end(SERVER_DIRECTORY_PREPARE,preparation);if(!ready)DebugLog.count(SERVER_DIRECTORY_MIGRATION);
                     long directoryRead=DebugLog.start();
-                    var entries=ready?db.region(dimension.location().toString(),query.x(),query.z()):null;
-                    if(ready)DebugLog.end(SERVER_DIRECTORY_READ,directoryRead);
                     long[] versions=ready?new long[1024]:null;byte[] masks=ready?new byte[1024]:null;
-                    if(ready)for(int i=0;i<1024;i++){
-                        var meta=entries[i];int x=query.x()*32+(i&31),z=query.z()*32+(i>>5);
-                        if(plotFilter.test(x,z))continue;
-                        long latest=Math.max(meta.invalid(),this.versions.getOrDefault(new Key(dimension,x,z),0L));
-                        versions[i]=meta.version();if(meta.mask()!=0&&meta.version()>=latest)masks[i]=(byte)meta.mask();
+                    if(ready){
+                        scanRegionMeta(db,dimension,query.x(),query.z(),plotFilter,versions,masks);
+                        DebugLog.end(SERVER_DIRECTORY_READ,directoryRead);
                     }
                     complete(()->{
                         releaseRead.run();
                         if(players.get(s.player.getUUID())!=s||query.epoch()!=s.epoch||s.directories.get(query.id())!=directory)return;
                         if(!ready){s.directories.remove(query.id());s.directories.put(query.id(),directory);return;}
                         s.directories.remove(query.id());
-                        if(directory.changes!=null)for(var change:directory.changes.int2LongEntrySet())if(change.getLongValue()>versions[change.getIntKey()])masks[change.getIntKey()]=0;
-                        if(generation==databaseGeneration&&!exclusiveImport())regionMetaCache.put(directory.region,versions,masks,directory.changes);
+                        if(generation==databaseGeneration&&!exclusiveImport())publishRegionMeta(directory.region,versions,masks,directory.changes);
+                        else if(directory.changes!=null)for(var change:directory.changes.int2LongEntrySet())if(change.getLongValue()>versions[change.getIntKey()])masks[change.getIntKey()]=0;
                         directory.changes=null;
                         directory.summary=new Protocol.RegionSummary(query.epoch(),query.id(),query.x(),query.z(),versions,masks);
                         s.directoryReplies.add(directory);s.bytes+=16384;
@@ -1524,7 +1530,7 @@ public final class RemoteServer {
                     DebugLog.end(SERVER_COMPLETION,ready);
                     if(work.get(key)!=w)return;
                     if(generation!=databaseGeneration){finish(w,1);return;}
-                    if(w.demands.isEmpty()&&w.maintenance==null&&w.backgroundKind==0){finish(w,-1);return;}
+                    if(!hasConsumer(w)){finish(w,-1);return;}
                     long latest=Math.max(meta.invalid(),versions.getOrDefault(key,0L));
                     boolean hit=(skipped||extracted!=null)&&version>=latest;
                     if(DebugLog.verbose())DebugLog.log("SERVER cache dimension={} x={} z={} request_ids={} result={} stored_bytes={} version={} latest={} read_ms={} decode_ms={} work_ms={}",key.dimension.location(),key.x,key.z,w.demands.stream().map(d->d.want.requestId()).toList(),hit?"hit":mask==0?"missing":"stale",storedBytes,version,latest,DebugLog.millis(readNanos),DebugLog.millis(decodeNanos),DebugLog.millis(System.nanoTime()-w.started));
@@ -1589,9 +1595,13 @@ public final class RemoteServer {
         for(Demand d:w.demands)d.session.generating++;
         w.stage=1;waiting(w,"generation_admission");
     }
+    private static boolean hasConsumer(Work w){return !w.demands.isEmpty()||w.maintenance!=null||w.backgroundKind!=0;}
+    private void pruneStaleDemands(Work w){
+        w.demands.removeIf(d->{boolean stale=players.get(d.session.player.getUUID())!=d.session||!inRange(d.session,w.key.x,w.key.z);if(stale)detach(w,d);return stale;});
+    }
     private void admitGeneration(DistantConfig.Limits limits){
         for(Work w:generationWaiters){
-            w.demands.removeIf(d->{boolean stale=players.get(d.session.player.getUUID())!=d.session||!inRange(d.session,w.key.x,w.key.z);if(stale)detach(w,d);return stale;});
+            pruneStaleDemands(w);
             if(w.demands.isEmpty()){finish(w,-1);continue;}
             if(generationCapacity(w,limits))startGeneration(w);
         }
@@ -1625,13 +1635,13 @@ public final class RemoteServer {
             boolean liveStage=w.stage==1||w.stage==5;
             var level=liveStage?server.getLevel(w.key.dimension):null;
             if(liveStage&&SableBridge.isPlotChunk(level,w.key.x,w.key.z)){finishPlotWork(w);continue;}
-            w.demands.removeIf(d -> {boolean stale=players.get(d.session.player.getUUID())!=d.session || !inRange(d.session,w.key.x,w.key.z);if(stale)detach(w,d);return stale;});
+            pruneStaleDemands(w);
             if(w.stage==5){processSavedChunk(w,level);continue;}
             if(w.stage!=1)continue;
             if(exclusiveImport()){release(w);finish(w,-1);continue;}
             var pos=new ChunkPos(w.key.x,w.key.z);
             if(w.maintenance != null && w.maintenance.cancelled) { release(w); finish(w,1); continue; }
-            if(w.demands.isEmpty() && w.maintenance == null && w.backgroundKind==0) { release(w);finish(w,1);continue; }
+            if(!hasConsumer(w)) { release(w);finish(w,1);continue; }
             if(w.generationStarted!=0 && System.nanoTime()-w.generationStarted>TimeUnit.SECONDS.toNanos(DistantConfig.GENERATION_TIMEOUT.get())) {
                 LOG.warn("LOD work timed out: dimension={} x={} z={} wait={} wait_ms={} ticket={} snapshot_sections={} chunk_status={}",w.key.dimension.location(),w.key.x,w.key.z,w.waitReason,DebugLog.millis(System.nanoTime()-w.waitSince),w.ticket,w.snapshots.size(),level.getChunkSource().getChunkDebugData(pos).replace('\n',' ').replaceAll("§.",""));
                 release(w);finish(w,1);continue;
@@ -1669,12 +1679,7 @@ public final class RemoteServer {
             }
             if(w.version!=versions.getOrDefault(w.key,0L)) { DebugLog.count(SERVER_SNAPSHOT_RESTART);w.snapshots.clear();w.version=versions.get(w.key); }
             while(w.snapshots.size()<chunk.getSectionsCount() && System.nanoTime()<deadline) {
-                int index=w.snapshots.size(), y=chunk.getMinSection()+index; var section=chunk.getSections()[index];
-                var light=level.getLightEngine(); var sectionPos=SectionPos.of(pos,y);
-                var block=light.getLayerListener(LightLayer.BLOCK).getDataLayerData(sectionPos);
-                var sky=light.getLayerListener(LightLayer.SKY).getDataLayerData(sectionPos);
-                var biomes=ChunkSnapshot.copyBiomes(section.getBiomes());
-                w.snapshots.add(new ChunkSnapshot(pos.x,y,pos.z,section.getStates().copy(),biomes,block==null?null:block.copy(),sky==null?null:sky.copy()));
+                w.snapshots.add(ChunkSnapshot.capture(level,chunk,w.snapshots.size(),true));
             }
             if(w.snapshots.size()==chunk.getSectionsCount()) { release(w);w.stage=2;submitConversion(w); }
         }
@@ -1717,7 +1722,7 @@ public final class RemoteServer {
     }
     private void encodeAndQueue(Work w,long version,int mask,LodColumn column,ColumnCodec.Encoded[] prepared,boolean batch) {
         if(work.get(w.key)!=w)return;
-        if(w.demands.isEmpty()&&w.maintenance==null&&w.backgroundKind==0){finish(w,-1);return;}
+        if(!hasConsumer(w)){finish(w,-1);return;}
         if(exclusiveImport()){finish(w,-1);return;}
         if(version<versions.getOrDefault(w.key,0L)) {finish(w,1);return;}
         w.stage=3;var bands=distanceBands();
@@ -1786,7 +1791,7 @@ public final class RemoteServer {
         if(players.get(s.player.getUUID())!=s)return;
         var readyColumn=batch?new Ready(new Protocol.Member(w.key.x,w.key.z,version,level,d.want.requestId(),data.rawLength()),data.bytes(),ticks,w.key):null;
         long charge=batch?readyColumn.charge():data.bytes().length;
-        if(s.bytes+s.encodingBytes+s.cacheReadBytes+charge>DistantConfig.PLAYER_SEND_MIB.get()*1048576L || totalQueuedBytes()+charge>DistantConfig.TOTAL_SEND_MIB.get()*1048576L) {reply(s,d.want,1,"send_memory");return;}
+        if(!withinSendBudget(s,charge)) {reply(s,d.want,1,"send_memory");return;}
         if(batch){var previous=s.ready.put(w.key.pos(),readyColumn);if(previous!=null)s.bytes-=previous.charge();}
         else queueTransfer(s,new Transfer(++transferSequence,w.key,level,version,s.epoch,d.want.requestId(),data));s.bytes+=charge;
         if(DebugLog.verbose())DebugLog.log("SERVER queued player={} epoch={} transfer={} x={} z={} request_id={} level={} payload_bytes={} raw_bytes={} work_ms={}",s.player.getUUID(),s.epoch,transferSequence,w.key.x,w.key.z,d.want.requestId(),level,data.bytes().length,data.rawLength(),(System.nanoTime()-w.started)/1e6);
@@ -1856,6 +1861,11 @@ public final class RemoteServer {
             fail(e);
         },rollback);
     }
+    private static long playerSendBytes(Session s){return s.bytes+s.encodingBytes+s.cacheReadBytes;}
+    private static long playerSendLimit(){return DistantConfig.PLAYER_SEND_MIB.get()*1048576L;}
+    private boolean withinSendBudget(Session s,long extra){
+        return playerSendBytes(s)+extra<=playerSendLimit() && totalQueuedBytes()+extra<=DistantConfig.TOTAL_SEND_MIB.get()*1048576L;
+    }
     private long totalQueuedBytes(){long n=batchMemory+cacheReadMemory;for(Session s:players.values())n+=s.bytes;return n;}
     private DistanceBands distanceBands(){
         var values=DistantConfig.BANDS.get();
@@ -1911,8 +1921,7 @@ public final class RemoteServer {
                         try{
                             var data=ColumnCodec.compress(r.raw(),compression);
                             complete(()->{
-                                var cancelled=s.encodingCancelled;s.batching=false;s.encodingMembers=null;s.encodingCancelled=null;
-                                s.encodingBytes-=held;batchMemory-=held;
+                                var cancelled=clearBatchEncoding(s,held,0);
                                 if(players.get(s.player.getUUID())!=s||s.epoch!=epoch)return;
                                 if(cancelled!=null&&cancelled.contains(m))return;
                                 var want=new Protocol.Want(m.x(),m.z(),m.version(),m.level(),m.requestId());
@@ -1949,10 +1958,8 @@ public final class RemoteServer {
                 long encoded=DebugLog.end(SERVER_BATCH_ENCODE,encode),ready=DebugLog.start();
                 complete(()->{
                     DebugLog.end(SERVER_COMPLETION,ready);
-                    var cancelled=s.encodingCancelled;s.batching=false;s.encodingMembers=null;s.encodingCancelled=null;
-                    s.encodingBytes-=held;batchMemory-=held;
+                    var cancelled=clearBatchEncoding(s,held,heldCredit);
                     if(players.get(s.player.getUUID())!=s||s.epoch!=epoch)return;
-                    s.batchCredit-=heldCredit;
                     if(cancelled!=null&&cancelled.size()==metadata.size())return;
                     s.bytes+=data.bytes().length;
                     var transfer=new Transfer(++transferSequence,s.dimension,epoch,metadata,data);
@@ -1966,10 +1973,14 @@ public final class RemoteServer {
         },()->retryEncoding(s,epoch,metadata,held,heldCredit));
     }
 
-    private void retryEncoding(Session s,int epoch,List<Protocol.Member> members,long held,long credit){
+    private Set<Protocol.Member> clearBatchEncoding(Session s,long held,long credit){
         var cancelled=s.encodingCancelled;
         s.batching=false;s.encodingMembers=null;s.encodingCancelled=null;
         s.encodingBytes-=held;batchMemory-=held;s.batchCredit-=credit;
+        return cancelled;
+    }
+    private void retryEncoding(Session s,int epoch,List<Protocol.Member> members,long held,long credit){
+        var cancelled=clearBatchEncoding(s,held,credit);
         if(players.get(s.player.getUUID())!=s||s.epoch!=epoch)return;
         for(var m:members)if((cancelled==null||!cancelled.contains(m))
                 &&s.latestRequestIds.getOrDefault(ChunkPos.asLong(m.x(),m.z()),-1L)==m.requestId())
@@ -2317,19 +2328,23 @@ public final class RemoteServer {
         var change=configChange;
         if(!change.allowed.getAsBoolean()){finishConfigChange("权限已撤销或连接已断开");return;}
         if(!importStorageFailed&&change.after.get(DistantConfig.SERVER_CACHE_MIB).equals(change.before.get(DistantConfig.SERVER_CACHE_MIB))){finishConfigChange(null);return;}
-        reopening=submit(()->{
+        reopening=submitReopen((int)change.after.number(DistantConfig.SERVER_CACHE_MIB), error -> {
+            String message="缓存重开失败："+error;
+            try{reopenDatabase((int)change.before.number(DistantConfig.SERVER_CACHE_MIB));}
+            catch(RuntimeException | LinkageError restore){error.addSuppressed(restore);message+="；恢复失败，远景服务已停止："+restore;}
+            LOG.error("Reopening LOD storage failed",error);
+            return message;
+        });
+    }
+    private boolean submitReopen(int mib,java.util.function.Function<Throwable,String> onFailure){
+        boolean accepted=submit(()->{
             String error=null;
-            try{reopenDatabase((int)change.after.number(DistantConfig.SERVER_CACHE_MIB));}
-            catch(RuntimeException | LinkageError ex){error="缓存重开失败："+ex;
-                try{reopenDatabase((int)change.before.number(DistantConfig.SERVER_CACHE_MIB));}
-                catch(RuntimeException | LinkageError restore){ex.addSuppressed(restore);error+="；恢复失败，远景服务已停止："+restore;}
-                LOG.error("Reopening LOD storage failed",ex);
-            }
-            String result=error;complete(()->{
-                finishConfigChange(result);
-            });
+            try{reopenDatabase(mib);}
+            catch(RuntimeException | LinkageError ex){error=onFailure.apply(ex);}
+            String result=error;complete(()->finishConfigChange(result));
         },()->{});
-        if(reopening)resetRegionMeta();
+        if(accepted)resetRegionMeta();
+        return accepted;
     }
     private void reopenDatabase(int mib) {
         if(database!=null){
@@ -2364,17 +2379,14 @@ public final class RemoteServer {
             // Equal greetings are ignored by clients, so transport-only edits preserve the session.
             for(Session s:players.values()){hello(s.player);Protocol.send(s.player,new Protocol.Maintenance(exclusiveImport()||importStorageFailed));}
             change.done.accept("");
-        }else{if(database==null){failure=error;importStorageFailed=true;if(exclusiveImport()){maintenance.failed();maintenance.error=error;maintenance.cancelled=true;}}change.done.accept(error);}
+        }else{if(database==null){failure=error;importStorageFailed=true;if(exclusiveImport())failTask(maintenance,error);}change.done.accept(error);}
     }
     private void restoreConfigurationCache(){
         String original=configRestoreError;
-        int mib=(int)configChange.before.number(DistantConfig.SERVER_CACHE_MIB);
-        if(submit(()->{
-            String restored=original;
-            try{reopenDatabase(mib);}
-            catch(RuntimeException | LinkageError e){restored+="；缓存恢复失败，远景服务已停止："+e;}
-            String result=restored;complete(()->finishConfigChange(result));
-        },()->{})){resetRegionMeta();configRestoreError=null;}
+        if(submitReopen((int)configChange.before.number(DistantConfig.SERVER_CACHE_MIB),e->original+"；缓存恢复失败，远景服务已停止："+e))configRestoreError=null;
+    }
+    private static void failTask(MaintenanceTask task,String error){
+        task.failed();task.error=error;task.cancelled=true;
     }
     private static Path regionPath(MinecraftServer server, ServerLevel level) {
         return DimensionType.getStorageFolder(level.dimension(), server.getWorldPath(LevelResource.ROOT)).resolve("region");
@@ -2414,9 +2426,8 @@ public final class RemoteServer {
             if(trackQuery!=null||!work.isEmpty()||workers.getActiveCount()!=0||!workers.getQueue().isEmpty()||batchMemory!=0||!completions.isEmpty()||dirtyInFlight!=null)return;
             refreshPending.clear();missingPending.clear();refreshCursor=null;missingCursor=null;
             for(Session s:players.values()){
-                clearDirectories(s);
-                s.pending.clear();s.latestRequestIds.clear();s.ready.clear();s.send.clear();s.sendOrder=null;s.inflight.clear();
-                s.bytes=s.reserved=s.batchCredit=s.encodingBytes=0;s.active=0;
+                resetSessionQueues(s);
+                s.encodingBytes=0;
             }
             task.version=sequence.incrementAndGet();
             lastChangeTick.clear();
@@ -2556,9 +2567,9 @@ public final class RemoteServer {
                     task.writeNanos.add(System.nanoTime()-start);task.completed();
                 }finally{synchronized(task){task.importMemory-=bytes;task.active--;task.notifyAll();}}
             }
-        }catch(CancellationException ex){if(!task.cancelled&&!stopping){task.failed();task.error=ex.toString();task.cancelled=true;LOG.error("Exclusive LOD import cancelled by I/O",ex);}}
-        catch(InterruptedException ex){Thread.currentThread().interrupt();if(!task.cancelled){task.failed();task.error=ex.toString();task.cancelled=true;}}
-        catch(RuntimeException | LinkageError ex){task.failed();task.error=ex.toString();task.cancelled=true;LOG.error("Exclusive LOD import failed",ex);}
+        }catch(CancellationException ex){if(!task.cancelled&&!stopping){failTask(task,ex.toString());LOG.error("Exclusive LOD import cancelled by I/O",ex);}}
+        catch(InterruptedException ex){Thread.currentThread().interrupt();if(!task.cancelled){failTask(task,ex.toString());}}
+        catch(RuntimeException | LinkageError ex){failTask(task,ex.toString());LOG.error("Exclusive LOD import failed",ex);}
     }
     private void startImportScanner(MaintenanceTask task) {
         var regions=new LinkedHashMap<ResourceKey<Level>,Path>();

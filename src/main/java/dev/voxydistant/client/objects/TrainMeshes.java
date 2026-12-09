@@ -22,7 +22,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import dev.voxydistant.platform.ModelDataAccess;
 import org.joml.Vector3f;
-import org.lwjgl.system.MemoryUtil;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -30,7 +29,7 @@ import java.util.List;
 import java.util.Map;
 
 /** Owner-thread bounded block-model capture. Each uploaded chunk stays private until the shape completes. */
-final class TrainMeshes implements AutoCloseable {
+final class TrainMeshes implements ShapeClientSupport.MeshSet {
     private static final org.slf4j.Logger LOG = com.mojang.logging.LogUtils.getLogger();
     static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final int CHUNK_FLOATS = 682 * 48; // Whole quads, strictly below 128 KiB per upload.
@@ -172,13 +171,9 @@ final class TrainMeshes implements AutoCloseable {
         }
         boolean finished = this.model == null && this.cursor == this.shape.shape.blocks().size();
         if (this.failure == null && (!this.vertices.isEmpty() && (this.vertices.size() == CHUNK_FLOATS || finished))) {
-            for (int i = 0; i < this.vertices.size(); i++) if (!Float.isFinite(this.vertices.getFloat(i)))
-                throw new IllegalArgumentException("Non-finite train mesh vertex");
-            var buffer = MemoryUtil.memAllocFloat(this.vertices.size());
-            try {
-                buffer.put(this.vertices.elements(), 0, this.vertices.size()).flip();
-                this.meshes.add(new ObjectMesh(buffer)); this.lastUploadBytes = this.vertices.size() * Float.BYTES; this.bytes += this.lastUploadBytes;
-            } finally { MemoryUtil.memFree(buffer); }
+            this.meshes.add(ObjectMeshUpload.upload(this.vertices, 0, 0f, "Non-finite train mesh vertex"));
+            this.lastUploadBytes = this.vertices.size() * Float.BYTES;
+            this.bytes += this.lastUploadBytes;
             this.vertices.clear();
         }
         this.complete = this.failure == null && finished;
@@ -187,13 +182,13 @@ final class TrainMeshes implements AutoCloseable {
         this.totalStepNanos += this.lastStepNanos;
         if (this.failure != null) this.close();
     }
-    boolean complete() { return this.complete; }
-    String failure() { return this.failure; }
-    int bytes() { return this.bytes; }
+    @Override public boolean complete() { return this.complete; }
+    @Override public String failure() { return this.failure; }
+    @Override public int bytes() { return this.bytes; }
     int unsupported() { return this.unsupported; }
     int culledFaces() { return this.culledFaces; }
     float radius() { return this.radius; }
-    List<ObjectMesh> meshes() { return this.meshes; }
+    @Override public List<ObjectMesh> meshes() { return this.meshes; }
     long lastStepNanos() { return this.lastStepNanos; }
     long maxItemNanos() { return this.maxItemNanos; }
     long steps() { return this.steps; }

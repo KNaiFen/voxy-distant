@@ -17,7 +17,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
-import org.lwjgl.system.MemoryUtil;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -376,10 +375,7 @@ final class TrackClient {
             if (entry.uploaded == entry.built.chunks().size()) { entry.ready = true; entry.built = null; continue; }
             var data = entry.built.chunks().get(entry.uploaded); long start = System.nanoTime();
             try {
-                for (float value : data) if (!Float.isFinite(value)) throw new IllegalArgumentException("Non-finite track mesh vertex");
-                var buffer = MemoryUtil.memAllocFloat(data.length);
-                try { buffer.put(data).flip(); entry.meshes.add(new ObjectMesh(buffer)); }
-                finally { MemoryUtil.memFree(buffer); }
+                entry.meshes.add(ObjectMeshUpload.upload(data, 0, 0f, "Non-finite track mesh vertex"));
             } catch (RuntimeException | LinkageError e) {
                 DebugLog.warnObject(LOG, "Track mesh upload failed at {}", entry.origin, e);
                 entry.failure = "mesh-upload";

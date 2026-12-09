@@ -1,5 +1,7 @@
 package dev.voxydistant.client.objects;
 
+import dev.voxydistant.api.client.BogeyModel;
+import dev.voxydistant.api.client.BogeyModels;
 import dev.voxydistant.compat.sable.ClientSableView;
 import dev.voxydistant.compat.sable.SableHandoff;
 import dev.voxydistant.objects.PoseTimeline;
@@ -8,15 +10,47 @@ import dev.voxydistant.objects.SubLevelPackets;
 import dev.voxydistant.objects.sable.SubLevelData;
 import dev.voxydistant.pbt.PropertyTestSupport;
 import io.netty.buffer.Unpooled;
+import it.unimi.dsi.fastutil.floats.FloatArrayList;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
 import java.util.*;
 import me.cortex.voxy.client.iris.IrisShaderPatch.WorldCurvature;
+import net.minecraft.SharedConstants;
+import net.minecraft.client.color.block.BlockTintCache;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.MappedRegistry;
+import net.minecraft.core.Registry;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.ColorResolver;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.AABB;
 import org.joml.FrustumIntersection;
 import org.joml.Matrix4f;
+import org.joml.Quaternionf;
 import org.joml.Vector3f;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import sun.misc.Unsafe;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -26,6 +60,20 @@ import static org.junit.jupiter.api.Assertions.*;
  * commits 3ed71cc, 96e1759, de6e330, ba372d4, 61db537, b935b98, 87d04dd, 9b0d8ed, f8b635e, 835cb71, d1e1780.
  */
 class HistoryBugObjectsPbtTest {
+    @BeforeAll
+    static void bootstrap() throws Exception {
+        //? if >=1.21.1 {
+        net.neoforged.fml.loading.LoadingModList.of(List.of(), List.of(), List.of(), List.of(), Map.of());
+        //?}
+        SharedConstants.tryDetectVersion();
+        Field boot = Bootstrap.class.getDeclaredField("isBootstrapped");
+        boot.setAccessible(true);
+        if (!boot.getBoolean(null)) {
+            boot.setBoolean(null, true);
+            BuiltInRegistries.bootStrap();
+        }
+    }
+
     @Test
     void objectFrustumWithPositiveCurvatureNeverCullsBoxContainingVisibleCurvedPoint() {
         Matrix4f mvp = new Matrix4f().perspective((float) Math.toRadians(70), 16f / 9f, 0.1f, 2000f)
@@ -237,5 +285,257 @@ class HistoryBugObjectsPbtTest {
                 assertFalse(decision.suppressVanilla(), "Untracked ship must not claim vanilla suppression");
             }
         });
+    }
+
+    @Test
+    void subLevelLightingBoundsSkyAndBlockOcclusionProperty() {
+        PropertyTestSupport.forAll("SubLevelLighting_BoundsAndOcclusion", 220, 0x96E1759_2L, (rng, trial) -> {
+            boolean hasSky = rng.nextBoolean();
+            BlockPos origin = new BlockPos(rng.nextInt(-10_000, 10_001), rng.nextInt(-500, 500), rng.nextInt(-10_000, 10_001));
+            var lighting = new SubLevelLighting(hasSky, origin);
+            var blocks = new HashMap<BlockPos, BlockState>();
+            BlockGetter view = new BlockGetter() {
+                @Override public BlockState getBlockState(BlockPos pos) { return blocks.getOrDefault(pos, Blocks.AIR.defaultBlockState()); }
+                @Override public FluidState getFluidState(BlockPos pos) { return getBlockState(pos).getFluidState(); }
+                @Override public BlockEntity getBlockEntity(BlockPos pos) { return null; }
+                @Override public int getHeight() { return 4096; }
+                @Override public int getMinBuildHeight() { return -2048; }
+            };
+
+            // Add opaque roof at local y=2 and test emissions inside and outside [-2048, 2047]
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    BlockPos roof = new BlockPos(dx, 2, dz);
+                    blocks.put(origin.offset(roof), Blocks.STONE.defaultBlockState());
+                    lighting.addBlock(roof);
+                }
+            }
+            BlockPos below = new BlockPos(0, 1, 0);
+            lighting.addBlock(below);
+            int seedVal = switch (rng.nextInt(4)) {
+                case 0 -> 0;
+                case 1 -> -7;
+                case 2 -> 250;
+                default -> 1 + rng.nextInt(15);
+            };
+            lighting.seed(below, seedVal);
+
+            // Out-of-Y-range seed must always remain ignored (0)
+            BlockPos outOfRange = new BlockPos(0, rng.nextBoolean() ? -2049 : 2048, 0);
+            lighting.seed(outOfRange, 15);
+            assertEquals(0, lighting.emission(outOfRange));
+
+            assertTrue(lighting.step(view, Long.MAX_VALUE));
+
+            assertEquals(0, lighting.brightness(LightLayer.BLOCK, outOfRange));
+            assertEquals(0, lighting.brightness(LightLayer.SKY, outOfRange));
+
+            int expectedBelow = Math.max(0, Math.min(15, seedVal));
+            assertEquals(expectedBelow, lighting.emission(below));
+            assertEquals(expectedBelow, lighting.brightness(LightLayer.BLOCK, below));
+            if (!hasSky) {
+                assertEquals(0, lighting.brightness(LightLayer.SKY, new BlockPos(0, 10, 0)));
+            } else {
+                // Cells strictly above column max (y=2) are exposed to direct skylight (15)
+                assertEquals(15, lighting.brightness(LightLayer.SKY, new BlockPos(0, 3, 0)));
+            }
+
+            int packed = lighting.sample(below, null, seedVal);
+            int bl = packed & 15, sl = (packed >>> 4) & 15;
+            assertEquals(packed, bl | (sl << 4), "Packed sample must fit two 4-bit nibbles");
+            assertTrue(bl >= expectedBelow && bl <= 15);
+            assertTrue(sl >= 0 && sl <= 15);
+        });
+    }
+
+    @Test
+    void bogeyMeshesLayerFilterRejectsUnsupportedAndPreservesPartNumbersProperty() throws Exception {
+        //? if >=1.21.1 {
+        var translucent = net.neoforged.neoforge.client.ChunkRenderTypeSet.of(RenderType.translucent());
+        var cutout = net.neoforged.neoforge.client.ChunkRenderTypeSet.of(RenderType.cutout(), RenderType.translucent());
+        var cutoutMipped = net.neoforged.neoforge.client.ChunkRenderTypeSet.of(RenderType.cutoutMipped(), RenderType.translucent());
+        //?} else {
+        /*var translucent = net.minecraftforge.client.ChunkRenderTypeSet.of(RenderType.translucent());
+        var cutout = net.minecraftforge.client.ChunkRenderTypeSet.of(RenderType.cutout(), RenderType.translucent());
+        var cutoutMipped = net.minecraftforge.client.ChunkRenderTypeSet.of(RenderType.cutoutMipped(), RenderType.translucent());
+        *///?}
+        Field verticesField = BogeyMeshes.class.getDeclaredField("vertices");
+        verticesField.setAccessible(true);
+
+        PropertyTestSupport.forAll("BogeyMeshes_LayerFilterAndPartIndexing", 220, 0x96E1759_3L, (rng, trial) -> {
+            int mode = rng.nextInt(3);
+            if (mode == 0) {
+                try (var empty = new BogeyMeshes(new BogeyModels.Entry(new BogeyModels.Key("t:e", "s", "z"),
+                        () -> bogeyModel(0, p -> { throw new AssertionError("0 parts never asks models"); })))) {
+                    empty.step();
+                    assertTrue(empty.complete());
+                    assertNull(empty.failure());
+                    assertTrue(empty.meshes().isEmpty());
+                }
+                return;
+            }
+            int parts = 1 + rng.nextInt(3);
+            var translucentProxy = (BakedModel) Proxy.newProxyInstance(BakedModel.class.getClassLoader(), new Class<?>[]{BakedModel.class},
+                    (p, m, a) -> {
+                        if (m.getName().equals("getRenderTypes")) return translucent;
+                        throw new AssertionError("Unsupported translucent layer must never query quads");
+                    });
+            if (mode == 1) {
+                try (var bad = new BogeyMeshes(new BogeyModels.Entry(new BogeyModels.Key("t:u", "s", "z"),
+                        () -> bogeyModel(parts, p -> translucentProxy)))) {
+                    for (int i = 0; i < 64 && bad.failure() == null; i++) bad.step();
+                    assertEquals("unsupported-bogey-layer", bad.failure());
+                    assertFalse(bad.complete());
+                }
+                return;
+            }
+
+            // Mixed: prefix unsupported parts + 1 supported cutout/cutoutMipped part + trailing guard part before GL upload
+            int supportedIndex = rng.nextInt(parts);
+            var supportedSet = rng.nextBoolean() ? cutout : cutoutMipped;
+            int[] quadRaw = new int[32];
+            for (int i = 0; i < 32; i += 8) { quadRaw[i + 3] = -1; quadRaw[i + 4] = Float.floatToRawIntBits(0.25f); }
+            var sampleQuad = new BakedQuad(quadRaw, -1, Direction.EAST, null, true);
+            var supportedProxy = (BakedModel) Proxy.newProxyInstance(BakedModel.class.getClassLoader(), new Class<?>[]{BakedModel.class},
+                    (p, m, a) -> switch (m.getName()) {
+                        case "getRenderTypes" -> supportedSet;
+                        case "getQuads" -> {
+                            RenderType layer = (RenderType) a[4];
+                            assertTrue(layer == RenderType.cutout() || layer == RenderType.cutoutMipped(),
+                                    "Translucent layer must be filtered before getQuads");
+                            yield a[1] == null ? List.of(sampleQuad) : List.of();
+                        }
+                        default -> throw new AssertionError(m);
+                    });
+            var stopBeforeUpload = new AssertionError("sentinel-stop");
+            try (var mixed = new BogeyMeshes(new BogeyModels.Entry(new BogeyModels.Key("t:m", "s", "z"),
+                    () -> bogeyModel(supportedIndex + 2, p -> {
+                        if (p == supportedIndex) return supportedProxy;
+                        if (p < supportedIndex) return translucentProxy;
+                        throw stopBeforeUpload;
+                    })))) {
+                assertSame(stopBeforeUpload, assertThrows(AssertionError.class, () -> {
+                    for (int i = 0; i < 64; i++) mixed.step();
+                }));
+                FloatArrayList verts = (FloatArrayList) verticesField.get(mixed);
+                assertEquals(54, verts.size());
+                for (int i = 8; i < verts.size(); i += 9) {
+                    assertEquals((float) supportedIndex, verts.getFloat(i),
+                            "Skipped unsupported prefix parts must preserve original part index");
+                }
+                assertNull(mixed.failure());
+            }
+        });
+    }
+
+    @Test
+    void subLevelMeshesShapeViewAndVirtualLevelAbsoluteCoordsProperty() throws Exception {
+        var unsafeField = Unsafe.class.getDeclaredField("theUnsafe");
+        unsafeField.setAccessible(true);
+        Unsafe unsafe = (Unsafe) unsafeField.get(null);
+        Field statesField = SubLevelMeshes.ShapeView.class.getDeclaredField("states");
+        statesField.setAccessible(true);
+
+        var lookup = VanillaRegistries.createLookup();
+        var dimensions = copyRegistry(lookup, Registries.DIMENSION_TYPE);
+        var access = new RegistryAccess.ImmutableRegistryAccess(List.of(dimensions,
+                copyRegistry(lookup, Registries.BIOME), copyRegistry(lookup, Registries.DAMAGE_TYPE)));
+
+        PropertyTestSupport.forAll("SubLevelMeshes_OfflineCoordRestorationAndLayers", 220, 0x3ED71CCL, (rng, trial) -> {
+            assertTrue(SubLevelMeshes.isStaticLayer(RenderType.solid()));
+            assertTrue(SubLevelMeshes.isStaticLayer(RenderType.cutout()));
+            assertTrue(SubLevelMeshes.isStaticLayer(RenderType.cutoutMipped()));
+            assertFalse(SubLevelMeshes.isStaticLayer(RenderType.translucent()));
+
+            var client = (ClientLevel) unsafe.allocateInstance(ClientLevel.class);
+            setField(Level.class, "registryAccess", client, access);
+            setField(Level.class, "dimensionTypeRegistration", client, dimensions.getHolderOrThrow(BuiltinDimensionTypes.OVERWORLD));
+            setField(Level.class, "dimension", client, Level.OVERWORLD);
+            setField(ClientLevel.class, "clientLevelData", client, new ClientLevel.ClientLevelData(Difficulty.NORMAL, false, false));
+            var queried = new ArrayList<BlockPos>();
+            ColorResolver resolver = (b, x, z) -> 0x112233;
+            var caches = new it.unimi.dsi.fastutil.objects.Object2ObjectArrayMap<ColorResolver, BlockTintCache>();
+            caches.put(resolver, new BlockTintCache(pos -> { queried.add(pos.immutable()); return 0x445566; }));
+            setField(ClientLevel.class, "tintCaches", client, caches);
+
+            try {
+                var virtual = VirtualShapeLevel.of(client);
+                assertSame(virtual, VirtualShapeLevel.of(client));
+                int ox = rng.nextInt(-25_000_000, 25_000_001);
+                int oy = rng.nextInt(-200, 200);
+                int oz = rng.nextInt(-25_000_000, 25_000_001);
+                int dx = rng.nextInt(-32, 33), dy = rng.nextInt(-16, 17), dz = rng.nextInt(-32, 33);
+                var block = new SubLevelData.Block(dx, dy, dz, Blocks.STONE.defaultBlockState());
+                var shape = new SubLevelData.Shape(UUID.randomUUID(), 1, ox, oy, oz,
+                        List.of(block), List.of(), List.of(), List.of());
+
+                var view = new SubLevelMeshes.ShapeView(shape);
+                @SuppressWarnings("unchecked")
+                var states = (Long2ObjectOpenHashMap<BlockState>) statesField.get(view);
+                states.put(block.pos(), block.state());
+
+                var light = new SubLevelLighting(false, view.origin);
+                BlockPos localPos = new BlockPos(dx, dy, dz);
+                int emiss = 1 + rng.nextInt(15);
+                light.seed(localPos, emiss);
+
+                virtual.attach(view, light);
+                BlockPos plotPos = new BlockPos(ox + dx, oy + dy, oz + dz);
+                assertSame(Blocks.STONE.defaultBlockState(), virtual.getBlockState(plotPos));
+                assertEquals(emiss, virtual.getBrightness(LightLayer.BLOCK, plotPos));
+                assertEquals(0x445566, virtual.getBlockTint(plotPos, resolver));
+                assertEquals(localPos, queried.getFirst(), "Root tint lookup must map back to plot-local coordinate");
+
+                // Out-of-bounds plot coordinates must safely return AIR rather than wrapping long key
+                BlockPos wayOutside = plotPos.offset(5000, 0, -5000);
+                assertTrue(virtual.getBlockState(wayOutside).isAir());
+
+                // Child subcontraption rigid transform restores parent light coordinates cleanly
+                float[] q = PropertyTestSupport.randomUnitQuaternion(rng);
+                float tx = rng.nextFloat(-8f, 8f), ty = rng.nextFloat(-8f, 8f), tz = rng.nextFloat(-8f, 8f);
+                var child = new SubLevelData.SubContraption(tx, ty, tz, q[0], q[1], q[2], q[3], List.of(block), List.of(), List.of());
+                var childView = new SubLevelMeshes.ShapeView(child);
+                @SuppressWarnings("unchecked")
+                var childStates = (Long2ObjectOpenHashMap<BlockState>) statesField.get(childView);
+                childStates.put(block.pos(), block.state());
+
+                Vector3f expectedParentVec = new Quaternionf(q[0], q[1], q[2], q[3])
+                        .transform(new Vector3f(dx + 0.5f, dy + 0.5f, dz + 0.5f)).add(tx, ty, tz);
+                BlockPos expectedParentPos = BlockPos.containing(expectedParentVec.x, expectedParentVec.y, expectedParentVec.z);
+                assertEquals(expectedParentPos, childView.parentPos(localPos));
+
+                light.seed(expectedParentPos, 11);
+                virtual.attach(childView, light);
+                assertSame(Blocks.STONE.defaultBlockState(), virtual.getBlockState(localPos));
+                assertEquals(11, virtual.getBrightness(LightLayer.BLOCK, localPos));
+                virtual.detach();
+                assertTrue(virtual.getBlockState(plotPos).isAir());
+                assertEquals(0, virtual.getBrightness(LightLayer.BLOCK, plotPos));
+            } finally {
+                VirtualShapeLevel.clearCache();
+            }
+        });
+    }
+
+    private static BogeyModel bogeyModel(int parts, java.util.function.IntFunction<BakedModel> models) {
+        return new BogeyModel() {
+            @Override public int parts() { return parts; }
+            @Override public float radius() { return 1f; }
+            @Override public BakedModel model(int part) { return models.apply(part); }
+            @Override public Pose pose(double radians) { throw new AssertionError("capture must not animate"); }
+        };
+    }
+
+    private static void setField(Class<?> owner, String name, Object target, Object value) throws Exception {
+        Field f = owner.getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(target, value);
+    }
+
+    private static <T> Registry<T> copyRegistry(net.minecraft.core.HolderLookup.Provider lookup,
+                                                ResourceKey<? extends Registry<T>> key) {
+        var registry = new MappedRegistry<T>(key, com.mojang.serialization.Lifecycle.stable());
+        lookup.lookupOrThrow(key).listElements().forEach(holder -> Registry.register(registry, holder.key(), holder.value()));
+        return registry.freeze();
     }
 }

@@ -3,8 +3,6 @@ package dev.voxydistant.objects;
 import dev.voxydistant.data.ColumnCodec;
 import dev.voxydistant.objects.create.CarriageData;
 import io.netty.buffer.Unpooled;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.nbt.NbtUtils;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.level.block.state.BlockState;
 import java.util.*;
@@ -21,21 +19,17 @@ public final class TrainShapeCodec {
             b.writeInt(2); b.writeVarInt(count); b.writeVarInt(shape.unsupportedDataBlocks());
             var palette = new LinkedHashMap<BlockState,Integer>();
             for (var block : shape.blocks()) palette.computeIfAbsent(block.state(), ignored -> palette.size());
-            b.writeVarInt(palette.size());
-            for (var state : palette.keySet()) b.writeNbt(NbtUtils.writeBlockState(state));
+            ObjectWireCodec.writeBlockPalette(b, palette.keySet());
             int requiresData=0;
             for (var block : shape.blocks()) { b.writeLong(block.pos()); b.writeVarInt(palette.get(block.state()));b.writeBoolean(block.requiresData());if(block.requiresData())requiresData++; }
             if(requiresData!=shape.unsupportedDataBlocks())throw new IllegalArgumentException("Train model-data count mismatch");
-            byte[] raw = new byte[b.readableBytes()]; b.readBytes(raw);
-            var encoded=ColumnCodec.compress(raw,1);
-            if(encoded.bytes().length>RAW_LIMIT)throw new LimitException();
-            return encoded;
+            return ObjectWireCodec.compressBuffer(b, RAW_LIMIT, LimitException::new);
         } catch(IndexOutOfBoundsException error) { throw new LimitException();
         } finally { b.release(); }
     }
     public static CarriageData.Shape decode(CarriageData.CarriageKey key, int version, ColumnCodec.Encoded encoded,
                                             int expectedBlocks, int expectedUnsupported) {
-        ColumnCodec.bounded(encoded.rawLength(),1,RAW_LIMIT); ColumnCodec.bounded(encoded.bytes().length,1,RAW_LIMIT);
+        ObjectWireCodec.checkEncodedBounds(encoded, RAW_LIMIT);
         byte[] raw = ColumnCodec.uncompress(encoded);
         var b = new FriendlyByteBuf(Unpooled.wrappedBuffer(raw));
         try {
@@ -43,8 +37,7 @@ public final class TrainShapeCodec {
             int count = ColumnCodec.bounded(b.readVarInt(),0,65536), unsupported = ColumnCodec.bounded(b.readVarInt(),0,count);
             if (count != expectedBlocks || unsupported != expectedUnsupported) throw new IllegalArgumentException("Train shape metadata mismatch");
             int states = ColumnCodec.bounded(b.readVarInt(),count == 0 ? 0 : 1,count);
-            var palette = new ArrayList<BlockState>(states);
-            for (int i=0;i<states;i++) palette.add(NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(),Objects.requireNonNull(b.readNbt())));
+            var palette = ObjectWireCodec.readBlockPalette(b, states);
             var blocks = new ArrayList<CarriageData.Block>(count);
             int requiresData=0;
             for (int i=0;i<count;i++) {

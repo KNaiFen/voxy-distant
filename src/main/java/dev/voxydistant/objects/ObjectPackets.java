@@ -1,9 +1,9 @@
 package dev.voxydistant.objects;
 
+import dev.voxydistant.data.ColumnCodec;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -38,10 +38,10 @@ public final class ObjectPackets {
         b.writeInt(m.epoch); b.writeUtf(m.dimension, 256); b.writeLong(m.tick); b.writeInt(m.capacity);
     }
     public static Reset readReset(FriendlyByteBuf b) {
-        int epoch = bounded(b.readInt(), 1, Integer.MAX_VALUE);
+        int epoch = ColumnCodec.bounded(b.readInt(), 1, Integer.MAX_VALUE);
         String dimension = b.readUtf(256);
         if (ResourceLocation.tryParse(dimension) == null) throw new IllegalArgumentException("Invalid object dimension");
-        return new Reset(epoch, dimension, nonnegative(b.readLong()), bounded(b.readInt(), 1, 256));
+        return new Reset(epoch, dimension, nonnegative(b.readLong()), ColumnCodec.bounded(b.readInt(), 1, 256));
     }
 
     public static void writeSubscription(Subscription m, FriendlyByteBuf b) {
@@ -49,8 +49,8 @@ public final class ObjectPackets {
         b.writeInt(m.capacity); b.writeInt(m.bandwidthKiB);
     }
     public static Subscription readSubscription(FriendlyByteBuf b) {
-        return new Subscription(bounded(b.readInt(), 1, Integer.MAX_VALUE), b.readBoolean(),
-                bounded(b.readInt(), 64, 8192), bounded(b.readInt(), 1, 256), bounded(b.readInt(), 0, 131072));
+        return new Subscription(ObjectWireCodec.positiveInt(b), b.readBoolean(),
+                ColumnCodec.bounded(b.readInt(), 64, 8192), ColumnCodec.bounded(b.readInt(), 1, 256), ColumnCodec.bounded(b.readInt(), 0, 131072));
     }
 
     public static void writePlayerAdded(PlayerAdded m, FriendlyByteBuf b) {
@@ -59,9 +59,9 @@ public final class ObjectPackets {
         b.writeInt(m.relationVersion); b.writeInt(m.parentHandle);
     }
     public static PlayerAdded readPlayerAdded(FriendlyByteBuf b) {
-        return new PlayerAdded(bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE),
-                b.readUUID(), bounded(b.readInt(), 0, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE), readArmor(b), readSample(b),
-                bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 0, Integer.MAX_VALUE));
+        return new PlayerAdded(ObjectWireCodec.positiveInt(b), ObjectWireCodec.positiveInt(b),
+                b.readUUID(), ColumnCodec.bounded(b.readInt(), 0, Integer.MAX_VALUE), ObjectWireCodec.positiveInt(b), readArmor(b), readSample(b),
+                ObjectWireCodec.positiveInt(b), ColumnCodec.bounded(b.readInt(), 0, Integer.MAX_VALUE));
     }
 
     public static void writeVehicleAdded(VehicleAdded m, FriendlyByteBuf b) {
@@ -69,10 +69,10 @@ public final class ObjectPackets {
         b.writeByte(m.kind.ordinal()); b.writeByte(m.variant); writeSample(m.pose, b); writeVisual(m.visual, b);
     }
     public static VehicleAdded readVehicleAdded(FriendlyByteBuf b) {
-        int epoch = bounded(b.readInt(), 1, Integer.MAX_VALUE), handle = bounded(b.readInt(), 1, Integer.MAX_VALUE);
-        UUID uuid = b.readUUID(); int entity = bounded(b.readInt(), 0, Integer.MAX_VALUE);
-        VehicleKind kind = VEHICLE_KINDS[bounded(b.readUnsignedByte(), 0, 2)];
-        int variant = bounded(b.readUnsignedByte(), 0, kind == VehicleKind.MINECART ? 0 : 8);
+        int epoch = ObjectWireCodec.positiveInt(b), handle = ObjectWireCodec.positiveInt(b);
+        UUID uuid = b.readUUID(); int entity = ColumnCodec.bounded(b.readInt(), 0, Integer.MAX_VALUE);
+        VehicleKind kind = ObjectWireCodec.readEnum(b, VEHICLE_KINDS);
+        int variant = ColumnCodec.bounded(b.readUnsignedByte(), 0, kind == VehicleKind.MINECART ? 0 : 8);
         var pose = readSample(b); var visual = readVisual(b);
         if ((kind == VehicleKind.MINECART) != (visual != null)) throw new IllegalArgumentException("Vehicle visual does not match its kind");
         return new VehicleAdded(epoch, handle, uuid, entity, kind, variant, pose, visual);
@@ -82,8 +82,8 @@ public final class ObjectPackets {
         writeSample(m.boundaryPose, b); b.writeBoolean(m.reset);
     }
     public static Relation readRelation(FriendlyByteBuf b) {
-        return new Relation(bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE),
-                bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 0, Integer.MAX_VALUE), readSample(b), b.readBoolean());
+        return new Relation(ObjectWireCodec.positiveInt(b), ObjectWireCodec.positiveInt(b),
+                ObjectWireCodec.positiveInt(b), ColumnCodec.bounded(b.readInt(), 0, Integer.MAX_VALUE), readSample(b), b.readBoolean());
     }
     private static final VehicleKind[] VEHICLE_KINDS = VehicleKind.values();
     private static void writeVisual(VehicleVisual m, FriendlyByteBuf b) {
@@ -100,8 +100,8 @@ public final class ObjectPackets {
         b.writeInt(m.epoch); b.writeInt(m.handle); b.writeInt(m.appearanceVersion); writeArmor(m.armor, b);
     }
     public static Appearance readAppearance(FriendlyByteBuf b) {
-        return new Appearance(bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE),
-                bounded(b.readInt(), 1, Integer.MAX_VALUE), readArmor(b));
+        return new Appearance(ObjectWireCodec.positiveInt(b), ObjectWireCodec.positiveInt(b),
+                ObjectWireCodec.positiveInt(b), readArmor(b));
     }
 
     private static final PlayerArmor.Slot[] ARMOR_SLOTS = PlayerArmor.Slot.values();
@@ -115,7 +115,7 @@ public final class ObjectPackets {
                 continue;
             }
             byte[] id = piece.itemId().toString().getBytes(StandardCharsets.UTF_8);
-            bounded(id.length, 1, PlayerArmor.MAX_ID_BYTES);
+            ColumnCodec.bounded(id.length, 1, PlayerArmor.MAX_ID_BYTES);
             if (piece.itemId().getPath().isEmpty()) throw new IllegalArgumentException("Invalid armor item ID");
             b.writeByte(piece.dyed() ? 2 : 1);
             b.writeVarInt(id.length);
@@ -139,9 +139,9 @@ public final class ObjectPackets {
         return new PlayerArmor(readArmorPiece(b), readArmorPiece(b), readArmorPiece(b), readArmorPiece(b));
     }
     private static PlayerArmor.Piece readArmorPiece(FriendlyByteBuf b) {
-        int flags = bounded(b.readUnsignedByte(), 0, 2);
+        int flags = ColumnCodec.bounded(b.readUnsignedByte(), 0, 2);
         if (flags == 0) return PlayerArmor.Piece.EMPTY;
-        byte[] bytes = new byte[bounded(b.readVarInt(), 1, PlayerArmor.MAX_ID_BYTES)];
+        byte[] bytes = new byte[ColumnCodec.bounded(b.readVarInt(), 1, PlayerArmor.MAX_ID_BYTES)];
         b.readBytes(bytes);
         var id = ResourceLocation.tryParse(new String(bytes, StandardCharsets.UTF_8));
         if (id == null || id.getPath().isEmpty()) throw new IllegalArgumentException("Invalid armor item ID");
@@ -150,13 +150,13 @@ public final class ObjectPackets {
 
     public static void writeRemoved(Removed m, FriendlyByteBuf b) { b.writeInt(m.epoch); b.writeInt(m.handle); b.writeLong(m.effectiveTick); }
     public static Removed readRemoved(FriendlyByteBuf b) {
-        return new Removed(bounded(b.readInt(), 1, Integer.MAX_VALUE), bounded(b.readInt(), 1, Integer.MAX_VALUE), nonnegative(b.readLong()));
+        return new Removed(ObjectWireCodec.positiveInt(b), ObjectWireCodec.positiveInt(b), nonnegative(b.readLong()));
     }
 
     /** Pose is 60 bytes for players/boats, 80 with minecart visual correction. */
     public static void writePose(Pose m, FriendlyByteBuf b) { b.writeInt(m.handle); writeSample(m.sample, b); b.writeInt(m.relationVersion); writeVisual(m.visual, b); }
     public static Pose readPose(FriendlyByteBuf b) {
-        return new Pose(bounded(b.readInt(), 1, Integer.MAX_VALUE), readSample(b), bounded(b.readInt(), 0, Integer.MAX_VALUE), readVisual(b));
+        return new Pose(ObjectWireCodec.positiveInt(b), readSample(b), ColumnCodec.bounded(b.readInt(), 0, Integer.MAX_VALUE), readVisual(b));
     }
 
     public static void writePoses(Poses m, FriendlyByteBuf b) {
@@ -164,10 +164,7 @@ public final class ObjectPackets {
         for (Pose pose : m.values) writePose(pose, b);
     }
     public static Poses readPoses(FriendlyByteBuf b) {
-        int epoch = bounded(b.readInt(), 1, Integer.MAX_VALUE), count = bounded(b.readVarInt(), 1, 64);
-        var values = new ArrayList<Pose>(count);
-        for (int i = 0; i < count; i++) values.add(readPose(b));
-        return new Poses(epoch, List.copyOf(values));
+        return new Poses(ObjectWireCodec.positiveInt(b), ObjectWireCodec.readList(b, 1, 64, ObjectPackets::readPose));
     }
 
     private static void writeSample(PoseTimeline.Sample m, FriendlyByteBuf b) {
@@ -181,19 +178,14 @@ public final class ObjectPackets {
         return new PoseTimeline.Sample(nonnegative(b.readLong()), nonnegative(b.readLong()),
                 coordinate(b.readDouble(), 30000000), coordinate(b.readDouble(), 20000000), coordinate(b.readDouble(), 30000000),
                 b.readShort() * (360f / 65536), b.readShort() * (360f / 65536), b.readShort() * (360f / 65536),
-                bounded(b.readUnsignedByte(), 0, 127),(float)coordinate(b.readFloat(),16));
-    }
-    private static int bounded(int value, int min, int max) {
-        if (value < min || value > max) throw new IllegalArgumentException("Object packet value out of range");
-        return value;
+                ColumnCodec.bounded(b.readUnsignedByte(), 0, 127), (float) coordinate(b.readFloat(), 16));
     }
     private static long nonnegative(long value) {
         if (value < 0) throw new IllegalArgumentException("Negative object sequence or tick");
         return value;
     }
     private static double coordinate(double value, double limit) {
-        if (!Double.isFinite(value) || Math.abs(value) > limit) throw new IllegalArgumentException("Invalid object position");
-        return value;
+        return ObjectWireCodec.finite(value, limit, "Invalid object position");
     }
     private ObjectPackets() {}
 }

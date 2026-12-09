@@ -12,7 +12,6 @@ import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.vehicle.Boat;
-import org.lwjgl.system.MemoryUtil;
 
 /** Small vanilla model captures owned by the render thread; no entity or renderer simulation. */
 final class VehicleMeshes implements AutoCloseable {
@@ -55,11 +54,7 @@ final class VehicleMeshes implements AutoCloseable {
         //?} else {
         /*model.renderToBuffer(new PoseStack(), capture, 0xF000F0, OverlayTexture.NO_OVERLAY, 1, 1, 1, 1);
         *///?}
-        var vertices = MemoryUtil.memAllocFloat(capture.triangles.size());
-        try {
-            vertices.put(capture.triangles.elements(), 0, capture.triangles.size()).flip();
-            return this.assets[index] = new Asset(new ObjectMesh(vertices), texture);
-        } finally { MemoryUtil.memFree(vertices); }
+        return this.assets[index] = new Asset(ObjectMeshUpload.upload(capture.triangles, 0, 0f, null), texture);
     }
 
     /** ModelPart emits quads; retain only position, normal and UV, and triangulate once. */

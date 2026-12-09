@@ -913,6 +913,10 @@ public final class ObjectClient {
         return result;
     }
     private static long reserveHistory() { nextHistoryKey = Math.addExact(nextHistoryKey, 64); return nextHistoryKey; }
+    static boolean connectionActive() {
+        var connection = Minecraft.getInstance().getConnection();
+        return connection != null && connection.getConnection().isConnected();
+    }
     private static int boundedTexture(net.minecraft.resources.ResourceLocation location) {
         var manager = Minecraft.getInstance().getTextureManager();
         var texture = manager.getTexture(location, null);

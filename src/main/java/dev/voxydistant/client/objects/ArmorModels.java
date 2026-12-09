@@ -29,7 +29,6 @@ import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
 import net.minecraftforge.client.ForgeHooksClient;
 *///?}
 import org.joml.Vector4f;
-import org.lwjgl.system.MemoryUtil;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -126,15 +125,8 @@ final class ArmorModels implements AutoCloseable {
             var geometry = ArmorModelExtractor.extract(humanoid, slot, part -> (ModelPartAccessor) (Object) part);
             if (geometry == null) throw new Rejected("no usable armor geometry");
             var shape = new ShapeKey(slot, piece.itemId(), geometry);
-            var allocation = meshes.retain(shape, geometry.bytes(), () -> {
-                var data = MemoryUtil.memAllocFloat(geometry.vertices().length);
-                try {
-                    data.put(geometry.vertices()).flip();
-                    return new ObjectMesh(data, PARTS.length, geometry.radius());
-                } finally {
-                    MemoryUtil.memFree(data);
-                }
-            });
+            var allocation = meshes.retain(shape, geometry.bytes(),
+                    () -> ObjectMeshUpload.upload(geometry.vertices(), PARTS.length, geometry.radius(), null));
             return allocation == null ? null : new Appearance(layers, allocation.mesh, allocation.key);
         } finally {
             inventory.set(index, ItemStack.EMPTY);

@@ -34,7 +34,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.function.Function;
 
@@ -130,18 +129,13 @@ public final class SubLevelClient {
         var resource = resources.get(new Key(chunk.id(), chunk.version()));
         if (resource == null || resource.request != chunk.requestId() || resource.offer == null
                 || resource.failure != null || resource.decode != null || resource.shape != null) return;
-        if (resource.encoded == null || chunk.offset() != resource.offset || chunk.bytes().length > resource.encoded.length - resource.offset) {
-            DebugLog.warnObject(LOG, "Discarded out-of-order sublevel shape for {} in epoch {}", resource.key, epoch);
-            resource.failure = "fragment-order";
-            resource.encoded = null; resource.request = 0;
-            reserved -= resource.receiveBytes; resource.receiveBytes = 0;
-            var connection = Minecraft.getInstance().getConnection();
-            if (connection != null && connection.getConnection().isConnected())
-                ObjectProtocol.sendToServer(new SubLevelPackets.ShapeCredit(epoch, chunk.id(), chunk.version(), chunk.requestId(), false));
-            return;
-        }
-        System.arraycopy(chunk.bytes(), 0, resource.encoded, resource.offset, chunk.bytes().length);
-        resource.offset += chunk.bytes().length;
+        int next = ShapeClientSupport.appendChunk(LOG, "sublevel", epoch, resource.key,
+                chunk.offset() == resource.offset ? resource.encoded : null, resource.offset, chunk.bytes(), () -> {
+                    resource.failure = "fragment-order"; resource.encoded = null; resource.request = 0;
+                    reserved -= resource.receiveBytes; resource.receiveBytes = 0;
+                    if (ObjectClient.connectionActive()) ObjectProtocol.sendToServer(new SubLevelPackets.ShapeCredit(epoch, chunk.id(), chunk.version(), chunk.requestId(), false));
+                });
+        if (next >= 0) resource.offset = next;
     }
 
     static void tick(boolean enabled) {
@@ -197,15 +191,7 @@ public final class SubLevelClient {
     }
 
     private static SubLevelData.Shape decoded(Resource resource) {
-        try { return resource.decode.get(); }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            DebugLog.warnObject(LOG, "Sublevel decode interrupted for {}", resource.key, e);
-        } catch (ExecutionException | RuntimeException e) {
-            DebugLog.warnObject(LOG, "Sublevel decode failed for {}", resource.key, e instanceof ExecutionException ? e.getCause() : e);
-        }
-        resource.failure = "decode";
-        return null;
+        return ShapeClientSupport.awaitDecoded(LOG, "sublevel", resource.key, resource.decode, reason -> resource.failure = reason);
     }
     static void drainRetired() {
         for (var it = retired.iterator(); it.hasNext();) {
@@ -371,14 +357,10 @@ public final class SubLevelClient {
         gpu = 0;
     }
     private static void release(Resource resource, boolean beforeDraw) {
-        var connection = Minecraft.getInstance().getConnection();
-        if (epoch != 0 && resource.request != 0 && resource.shape == null && connection != null && connection.getConnection().isConnected())
+        if (epoch != 0 && resource.request != 0 && resource.shape == null && ObjectClient.connectionActive())
             ObjectProtocol.sendToServer(new SubLevelPackets.ShapeCredit(epoch, resource.key.id(), resource.key.version(), resource.request, false));
-        if (resource.meshes != null) {
-            long bytes = resource.gpuBytes;
-            ObjectClient.releaseShapeMeshes(resource.meshes.meshes(), beforeDraw, () -> gpu -= bytes);
-            resource.meshes.close();
-        }
+        long bytes = resource.gpuBytes;
+        ShapeClientSupport.releaseMeshes(resource.meshes, beforeDraw, () -> gpu -= bytes);
         if (resource.decode == null) reserved -= resource.receiveBytes;
         else retired.add(resource);
     }

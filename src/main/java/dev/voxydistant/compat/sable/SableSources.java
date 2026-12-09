@@ -600,7 +600,7 @@ public final class SableSources {
         }
         private void recordLight(net.minecraft.world.level.block.state.BlockState state, BlockPos p) {
             if (!inside(p)) return;
-            int emission = state.getLightEmission(chunk.getLevel(), p);
+            int emission = Math.max(0, Math.min(15, state.getLightEmission(chunk.getLevel(), p)));
             if (emission == 0) emitters.remove(p.asLong());
             else if (emitters.size() < SubLevelShapeCodec.MAX_BLOCKS || emitters.containsKey(p.asLong()))
                 emitters.put(p.asLong(), new SubLevelData.LightEmitter(p.getX() - x, p.getY() - y, p.getZ() - z, emission));

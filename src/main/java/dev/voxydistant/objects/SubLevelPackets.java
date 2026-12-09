@@ -6,7 +6,6 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -44,7 +43,7 @@ public final class SubLevelPackets {
         float radius = b.readFloat(); int version = ColumnCodec.bounded(b.readInt(), 0, Integer.MAX_VALUE);
         double length = (double) qx*qx + (double) qy*qy + (double) qz*qz + (double) qw*qw;
         if (tick < 0 || dimension.isEmpty() || ResourceLocation.tryParse(dimension) == null
-                || !within(x, y, z, 30_000_000) || !within(rx, ry, rz, 1_000_000_000)
+                || !ObjectWireCodec.within(x, y, z, 30_000_000) || !ObjectWireCodec.within(rx, ry, rz, 1_000_000_000)
                 || !(length >= 0.9 && length <= 1.1) || !(radius >= 0 && radius <= 4096))
             throw new IllegalArgumentException("Invalid sublevel pose");
         double inv = 1.0 / Math.sqrt(length);
@@ -53,31 +52,23 @@ public final class SubLevelPackets {
                 radius, version, b.readBoolean());
     }
 
-    private static boolean within(double x, double y, double z, double limit) {
-        return Math.abs(x) <= limit && Math.abs(y) <= limit && Math.abs(z) <= limit;
-    }
-    private static int positive(FriendlyByteBuf b) { return ColumnCodec.bounded(b.readInt(), 1, Integer.MAX_VALUE); }
-
     public static void writeAdded(Added p, FriendlyByteBuf b) { b.writeInt(p.epoch()); b.writeInt(p.handle()); writePose(b, p.pose()); }
-    public static Added readAdded(FriendlyByteBuf b) { return new Added(positive(b), positive(b), readPose(b)); }
+    public static Added readAdded(FriendlyByteBuf b) { return new Added(ObjectWireCodec.positiveInt(b), ObjectWireCodec.positiveInt(b), readPose(b)); }
     public static void writePoses(Poses p, FriendlyByteBuf b) {
         b.writeInt(p.epoch()); b.writeVarInt(p.items().size());
         for (var i : p.items()) { b.writeInt(i.handle()); writePose(b, i.pose()); }
     }
     public static Poses readPoses(FriendlyByteBuf b) {
-        int epoch = positive(b), count = ColumnCodec.bounded(b.readVarInt(), 1, 32);
-        var items = new ArrayList<PoseItem>(count);
-        for (int i = 0; i < count; i++) items.add(new PoseItem(positive(b), readPose(b)));
-        return new Poses(epoch, List.copyOf(items));
+        return new Poses(ObjectWireCodec.positiveInt(b),
+                ObjectWireCodec.readList(b, 1, 32, buf -> new PoseItem(ObjectWireCodec.positiveInt(buf), readPose(buf))));
     }
 
     private static void writeTransfer(FriendlyByteBuf b, int epoch, UUID id, int version, long request) {
         b.writeInt(epoch); b.writeUUID(id); b.writeInt(version); b.writeLong(request);
     }
     private static Transfer readTransfer(FriendlyByteBuf b) {
-        int epoch = positive(b); UUID id = b.readUUID(); int version = positive(b); long request = b.readLong();
-        if (request <= 0) throw new IllegalArgumentException("Invalid sublevel request identity");
-        return new Transfer(epoch, id, version, request);
+        return new Transfer(ObjectWireCodec.positiveInt(b), b.readUUID(), ObjectWireCodec.positiveInt(b),
+                ObjectWireCodec.positiveLong(b, "Invalid sublevel request identity"));
     }
     public static void writeRequest(ShapeRequest p, FriendlyByteBuf b) { writeTransfer(b, p.epoch(), p.id(), p.version(), p.requestId()); }
     public static ShapeRequest readRequest(FriendlyByteBuf b) {
@@ -94,10 +85,8 @@ public final class SubLevelPackets {
         return new ShapeOffer(t.epoch, t.id, t.version, t.requestId, compressed, raw, encoded, blocks);
     }
     public static void validateShapeMetadata(boolean compressed, int raw, int encoded, int blocks) {
-        ColumnCodec.bounded(raw, 1, SubLevelShapeCodec.RAW_LIMIT);
-        ColumnCodec.bounded(encoded, 1, SubLevelShapeCodec.RAW_LIMIT);
-        ColumnCodec.bounded(blocks, 0, SubLevelShapeCodec.MAX_BLOCKS);
-        if (!compressed && raw != encoded) throw new IllegalArgumentException("Sublevel raw size mismatch");
+        ObjectWireCodec.validateShapeOffer(compressed, raw, encoded, blocks,
+                SubLevelShapeCodec.RAW_LIMIT, SubLevelShapeCodec.MAX_BLOCKS, "Sublevel raw size mismatch");
     }
     public static void writeCredit(ShapeCredit p, FriendlyByteBuf b) {
         writeTransfer(b, p.epoch(), p.id(), p.version(), p.requestId()); b.writeBoolean(p.accepted());
@@ -110,17 +99,16 @@ public final class SubLevelPackets {
     }
     public static ShapeChunk readChunk(FriendlyByteBuf b) {
         var t = readTransfer(b);
-        int offset = ColumnCodec.bounded(b.readInt(), 0, SubLevelShapeCodec.RAW_LIMIT - 1);
-        byte[] bytes = b.readByteArray(SubLevelShapeCodec.CHUNK_BYTES);
-        if (bytes.length == 0 || offset + bytes.length > SubLevelShapeCodec.RAW_LIMIT)
-            throw new IllegalArgumentException("Invalid sublevel fragment");
+        int offset = ObjectWireCodec.readChunkOffset(b, SubLevelShapeCodec.RAW_LIMIT);
+        byte[] bytes = ObjectWireCodec.readChunkPayload(b, offset, SubLevelShapeCodec.CHUNK_BYTES,
+                SubLevelShapeCodec.RAW_LIMIT, "Invalid sublevel fragment");
         return new ShapeChunk(t.epoch, t.id, t.version, t.requestId, offset, bytes);
     }
     public static void writeUnavailable(ShapeUnavailable p, FriendlyByteBuf b) {
         writeTransfer(b, p.epoch(), p.id(), p.version(), p.requestId()); b.writeByte(p.reason().ordinal());
     }
     public static ShapeUnavailable readUnavailable(FriendlyByteBuf b) {
-        var t = readTransfer(b); var reasons = UnavailableReason.values();
-        return new ShapeUnavailable(t.epoch, t.id, t.version, t.requestId, reasons[ColumnCodec.bounded(b.readUnsignedByte(), 0, reasons.length - 1)]);
+        var t = readTransfer(b);
+        return new ShapeUnavailable(t.epoch, t.id, t.version, t.requestId, ObjectWireCodec.readEnum(b, UnavailableReason.values()));
     }
 }

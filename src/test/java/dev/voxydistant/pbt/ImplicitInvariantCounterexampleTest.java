@@ -1,6 +1,10 @@
 package dev.voxydistant.pbt;
 
 import dev.voxydistant.config.DistanceBands;
+import dev.voxydistant.data.ColumnCodec;
+import dev.voxydistant.data.FlatWaterSummary;
+import dev.voxydistant.data.LodColumn;
+import dev.voxydistant.data.LodDatabase;
 import dev.voxydistant.movement.MovementPrediction;
 import dev.voxydistant.network.ByteBudget;
 import dev.voxydistant.network.Protocol;
@@ -9,11 +13,23 @@ import dev.voxydistant.objects.sable.SubLevelData;
 import dev.voxydistant.server.ObjectSendArbiter;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.file.Path;
 import java.util.*;
 import me.cortex.voxy.client.iris.IrisShaderPatch.WorldCurvature;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.FluidState;
 import org.joml.FrustumIntersection;
 import org.joml.Matrix4f;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -22,6 +38,20 @@ import static org.junit.jupiter.api.Assertions.*;
  * production voxy-distant code. VD-CE-8 remains a protocol-cap contract check.
  */
 class ImplicitInvariantCounterexampleTest {
+    @BeforeAll
+    static void bootstrap() throws Exception {
+        //? if >=1.21.1 {
+        net.neoforged.fml.loading.LoadingModList.of(List.of(), List.of(), List.of(), List.of(), Map.of());
+        //?}
+        net.minecraft.SharedConstants.tryDetectVersion();
+        var boot = net.minecraft.server.Bootstrap.class.getDeclaredField("isBootstrapped");
+        boot.setAccessible(true);
+        if (!boot.getBoolean(null)) {
+            boot.setBoolean(null, true);
+            net.minecraft.core.registries.BuiltInRegistries.bootStrap();
+        }
+    }
+
     @Test
     void vdCe1ByteBudgetZeroTimestampInitializesOnlyOnce() {
         var budget = new ByteBudget();
@@ -192,5 +222,105 @@ class ImplicitInvariantCounterexampleTest {
         long k6 = (w6.x() & 0xffffffffL) | ((long) w6.z() << 32);
         assertEquals(w6, pq.computeIfAbsent(k6, ignored -> w6));
         assertEquals(w6, poll.invoke(pq, null, 0, 0, false));
+    }
+
+    @Test
+    void vdCe11LodColumnVoxelMasksEveryFieldWithoutAdjacentOrWaterCodePollution() {
+        // Negative / out-of-range biome, light, or opacity previously leaked into upper bitfields including FlatWaterSummary.
+        long v1 = LodColumn.voxel(1, -1, 0, 0);
+        assertEquals(1, LodColumn.state(v1));
+        assertEquals(65535, LodColumn.biome(v1));
+        assertEquals(0, LodColumn.light(v1));
+        assertEquals(0L, (v1 >>> 48) & 15);
+        assertEquals(0, FlatWaterSummary.code(v1));
+
+        long v2 = LodColumn.voxel(7, 65537, 257, 31);
+        assertEquals(7, LodColumn.state(v2));
+        assertEquals(1, LodColumn.biome(v2));
+        assertEquals(1, LodColumn.light(v2));
+        assertEquals(15L, (v2 >>> 48) & 15);
+        assertEquals(0, FlatWaterSummary.code(v2));
+
+        long v3 = LodColumn.voxel(-1, -1, -1, -1);
+        assertEquals(0xffffff, LodColumn.state(v3));
+        assertEquals(65535, LodColumn.biome(v3));
+        assertEquals(255, LodColumn.light(v3));
+        assertEquals(15L, (v3 >>> 48) & 15);
+        assertEquals(0, FlatWaterSummary.code(v3));
+    }
+
+    @Test
+    void vdCe12LodDatabaseTruncatedLegacyColumnDoesNotCrashRecovery(@TempDir Path dir) {
+        byte[] emptyKey = LodDatabase.key("minecraft:overworld", 0L, 1);
+        byte[] shortKey = LodDatabase.key("minecraft:overworld", 1L, 1);
+        byte[] badZstdKey = LodDatabase.key("minecraft:overworld", 2L, 1);
+        try (var db = new LodDatabase(dir, 0)) {
+            db.put(emptyKey, new byte[0]);
+            db.put(shortKey, new byte[]{1, 2, 3, 4});
+            db.put(badZstdKey, new byte[]{1, 0, 0, 0, 25, 1, 2, 3});
+        }
+        try (var reopened = new LodDatabase(dir, 0)) {
+            boolean[] present = new boolean[1024];
+            present[0] = present[1] = present[2] = true;
+            boolean[] covered = assertDoesNotThrow(() -> reopened.regionCurrentColumns("minecraft:overworld", 0, 0, present));
+            assertFalse(covered[0], "VD-CE-12: 0-byte legacy value must be isolated as uncovered");
+            assertFalse(covered[1], "VD-CE-12: short legacy value must be isolated as uncovered");
+            assertFalse(covered[2], "VD-CE-12: corrupt compressed legacy value must be isolated as uncovered");
+
+            long columnsBeforeHeal = reopened.cacheStats().columns();
+            byte[] raw = ByteBuffer.allocate(25).putInt(1).putInt(0).putInt(0).putInt(-4).putLong(10L).put((byte) 31).array();
+            byte[] validPacked = LodDatabase.pack(ColumnCodec.compress(raw, 1));
+            assertTrue(reopened.storeColumn(emptyKey, validPacked, 10L, 31));
+            assertEquals(columnsBeforeHeal, reopened.cacheStats().columns(),
+                    "VD-CE-12: healing corrupt legacy column must not inflate cached column count");
+            assertTrue(reopened.regionCurrentColumns("minecraft:overworld", 0, 0, present)[0]);
+        }
+    }
+
+    @Test
+    void vdCe13SubLevelLightingClampsExtremeModdedLightAndOpacity() throws Exception {
+        Class<?> cls = Class.forName("dev.voxydistant.client.objects.SubLevelLighting");
+        Constructor<?> ctor = cls.getDeclaredConstructor(boolean.class);
+        ctor.setAccessible(true);
+        Method addBlock = cls.getDeclaredMethod("addBlock", BlockPos.class);
+        addBlock.setAccessible(true);
+        Method seed = cls.getDeclaredMethod("seed", BlockPos.class, int.class);
+        seed.setAccessible(true);
+        Method step = cls.getDeclaredMethod("step", BlockGetter.class, long.class);
+        step.setAccessible(true);
+        Method emission = cls.getDeclaredMethod("emission", BlockPos.class);
+        emission.setAccessible(true);
+        Method brightness = cls.getDeclaredMethod("brightness", LightLayer.class, BlockPos.class);
+        brightness.setAccessible(true);
+        Method sample = cls.getDeclaredMethod("sample", BlockPos.class, Direction.class, int.class);
+        sample.setAccessible(true);
+
+        BlockGetter emptyView = new BlockGetter() {
+            @Override public BlockState getBlockState(BlockPos pos) { return Blocks.AIR.defaultBlockState(); }
+            @Override public FluidState getFluidState(BlockPos pos) { return getBlockState(pos).getFluidState(); }
+            @Override public BlockEntity getBlockEntity(BlockPos pos) { return null; }
+            @Override public int getHeight() { return 4096; }
+            @Override public int getMinBuildHeight() { return -2048; }
+        };
+
+        Object light = ctor.newInstance(true);
+        BlockPos pOver = new BlockPos(1, 64, 1);
+        BlockPos pNeg = new BlockPos(5, 64, 5);
+        addBlock.invoke(light, pOver);
+        addBlock.invoke(light, pNeg);
+        seed.invoke(light, pOver, 200);
+        seed.invoke(light, pNeg, -5);
+        assertEquals(15, (int) emission.invoke(light, pOver), "VD-CE-13: emission > 15 must clamp to 15");
+        assertEquals(0, (int) emission.invoke(light, pNeg), "VD-CE-13: negative emission must clamp to 0");
+        assertTrue((boolean) step.invoke(light, emptyView, Long.MAX_VALUE));
+        assertEquals(15, (int) brightness.invoke(light, LightLayer.BLOCK, pOver));
+
+        int packedHigh = (int) sample.invoke(light, new BlockPos(10, 64, 10), Direction.UP, 200);
+        assertEquals(15, packedHigh & 15, "VD-CE-13: sample block light must never overflow sky nibble");
+        assertTrue(((packedHigh >>> 4) & 15) <= 15);
+        int packedNeg = (int) sample.invoke(light, pNeg, Direction.UP, -5);
+        assertEquals(6, packedNeg & 15, "VD-CE-13: negative emission clamps to 0 so diffused neighbor block light wins");
+        assertEquals(0, ((int) sample.invoke(light, new BlockPos(50, 64, 50), Direction.UP, -5)) & 15);
+        assertTrue(packedNeg >= 0 && packedNeg <= 255);
     }
 }

@@ -5,11 +5,9 @@ import dev.voxydistant.objects.sable.SubLevelData.*;
 import io.netty.buffer.ByteBufInputStream;
 import io.netty.buffer.ByteBufOutputStream;
 import io.netty.buffer.Unpooled;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
-import net.minecraft.nbt.NbtUtils;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -18,7 +16,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 
 public final class SubLevelShapeCodec {
@@ -40,11 +37,10 @@ public final class SubLevelShapeCodec {
         addPalette(palette, shape.blocks());
         for (var part : shape.contraptions()) addPalette(palette, part.blocks());
         var b = new FriendlyByteBuf(Unpooled.buffer(256, RAW_LIMIT));
-        byte[] raw;
         try {
             b.writeInt(2).writeInt(shape.originX()).writeInt(shape.originY()).writeInt(shape.originZ());
-            b.writeVarInt(count).writeVarInt(palette.size());
-            for (var state : palette.keySet()) b.writeNbt(NbtUtils.writeBlockState(state));
+            b.writeVarInt(count);
+            ObjectWireCodec.writeBlockPalette(b, palette.keySet());
             var tags = new TagBudget();
             writePart(b, palette, tags, shape.blocks(), shape.emitters(), shape.blockEntities());
             b.writeVarInt(shape.contraptions().size());
@@ -54,12 +50,10 @@ public final class SubLevelShapeCodec {
                 b.writeVarInt(part.blocks().size());
                 writePart(b, palette, tags, part.blocks(), part.emitters(), part.blockEntities());
             }
-            raw = new byte[b.readableBytes()];
-            b.readBytes(raw);
+            return ObjectWireCodec.compressBuffer(b, 0, null);
         } catch (IndexOutOfBoundsException error) {
             throw new LimitException();
         } finally { b.release(); }
-        return ColumnCodec.compress(raw, 1);
     }
 
     private static void addPalette(Map<BlockState, Integer> palette, List<Block> blocks) {
@@ -83,8 +77,7 @@ public final class SubLevelShapeCodec {
 
     public static Shape decode(UUID id, int version, ColumnCodec.Encoded encoded, int expectedBlocks) {
         limit(encoded.rawLength(), RAW_LIMIT); limit(encoded.bytes().length, RAW_LIMIT); limit(expectedBlocks, MAX_BLOCKS);
-        ColumnCodec.bounded(encoded.rawLength(), 1, RAW_LIMIT);
-        ColumnCodec.bounded(encoded.bytes().length, 1, RAW_LIMIT);
+        ObjectWireCodec.checkEncodedBounds(encoded, RAW_LIMIT);
         var b = new FriendlyByteBuf(Unpooled.wrappedBuffer(ColumnCodec.uncompress(encoded)));
         try {
             int schema = b.readInt();
@@ -93,9 +86,7 @@ public final class SubLevelShapeCodec {
             int count = limit(b.readVarInt(), MAX_BLOCKS);
             if (count != expectedBlocks) throw new IllegalArgumentException("Sublevel block count mismatch");
             int states = limit(b.readVarInt(), schema == 1 ? count : MAX_BLOCKS);
-            var palette = new ArrayList<BlockState>(states);
-            for (int i = 0; i < states; i++)
-                palette.add(NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(), Objects.requireNonNull(b.readNbt())));
+            var palette = ObjectWireCodec.readBlockPalette(b, states);
             var blocks = readBlocks(b, palette, count);
             if (schema == 1) {
                 end(b);

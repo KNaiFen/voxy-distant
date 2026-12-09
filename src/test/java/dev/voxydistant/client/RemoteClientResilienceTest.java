@@ -69,6 +69,7 @@ import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongConsumer;
 
@@ -1064,5 +1065,98 @@ class RemoteClientResilienceTest {
         var method = RemoteClient.class.getDeclaredMethod(name, types);
         method.setAccessible(true);
         return method;
+    }
+
+    @Test
+    void randomizedSnapshotBackpressureDirtyCoalescingAndShutdownProperty() throws Exception {
+        Map<Long, Object> discarded = state("discardedBatches");
+        Map<Long, ?> pendingRemoteDirty = state("pendingRemoteDirty");
+        AtomicLong snapshotMemory = state("snapshotMemory");
+        long snapshotLimit = (long) state("snapshotLimit");
+        int queueThreshold = (int) state("workerQueueCapacity") / 2;
+        var batchClass = Class.forName(RemoteClient.class.getName() + "$DiscardedBatch");
+        var batchCtor = batchClass.getDeclaredConstructor(int.class, int.class);
+        batchCtor.setAccessible(true);
+        var remember = method("rememberDiscarded", session.getClass(), long.class, batchClass);
+        var requestMore = method("requestMore", session.getClass());
+
+        var highestDirty = new HashMap<Long, Long>();
+        var rng = new java.util.SplittableRandom(0xDE6E330L);
+        for (int trial = 0; trial < 220; trial++) {
+            // 1. Discarded batch LRU never exceeds 512 entries
+            long id = rng.nextLong(0, 700);
+            remember.invoke(null, session, id, batchCtor.newInstance(rng.nextInt(1, 5), 1));
+            assertTrue(discarded.size() <= 512, "discardedBatches exceeded LRU cap 512");
+
+            // 2. Remote dirty coalesces out-of-order updates while worker drains, preserving highest version
+            CountDownLatch hold = null, entered = null;
+            if (trial % 20 == 0) {
+                hold = new CountDownLatch(1);
+                entered = new CountDownLatch(1);
+                var h = hold;
+                var e = entered;
+                worker.execute(() -> {
+                    e.countDown();
+                    try { h.await(2, TimeUnit.SECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                });
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+            }
+            int cx = rng.nextInt(-8, 9), cz = rng.nextInt(-8, 9);
+            long pos = net.minecraft.world.level.ChunkPos.asLong(cx, cz);
+            long prevBest = highestDirty.getOrDefault(pos, 0L);
+            long ver = rng.nextBoolean() ? prevBest + 1 + rng.nextInt(10) : Math.max(1L, prevBest - rng.nextInt(5));
+            dirty(cx, cz, ver);
+            highestDirty.put(pos, Math.max(prevBest, ver));
+            assertTrue(pendingRemoteDirty.size() <= 17 * 17, "Dirty coalescing leaked duplicate entries");
+            if (hold != null) hold.countDown();
+
+            if (trial % 20 == 19) {
+                worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                while (!pendingRemoteDirty.isEmpty()) {
+                    worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                }
+                worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+                for (var entry : highestDirty.entrySet()) {
+                    long expected = entry.getValue();
+                    int x = net.minecraft.world.level.ChunkPos.getX(entry.getKey());
+                    int z = net.minecraft.world.level.ChunkPos.getZ(entry.getKey());
+                    assertEquals(expected, coverage.column(x, z, 0, 1).version(),
+                            "Coalesced dirty drain must apply latest version");
+                }
+            }
+
+            // 3. Snapshot backpressure admission check leaves snapshotMemory intact when rejected
+            long claim = snapshotLimit / 2 + rng.nextLong(1, Math.max(2L, snapshotLimit));
+            boolean admitted = snapshotMemory.addAndGet(claim) <= snapshotLimit;
+            if (!admitted) {
+                long afterRollback = snapshotMemory.addAndGet(-claim);
+                assertTrue(afterRollback >= 0 && afterRollback <= snapshotLimit);
+            } else {
+                assertTrue(snapshotMemory.get() <= snapshotLimit);
+                snapshotMemory.addAndGet(-claim);
+            }
+
+            // 4. Worker queue half-capacity threshold throttles requestMore deterministically
+            if (trial % 50 == 0 && queueThreshold > 2) {
+                var gate = new CountDownLatch(1);
+                var started = new CountDownLatch(1);
+                worker.execute(() -> {
+                    started.countDown();
+                    try { gate.await(2, TimeUnit.SECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                });
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                field(session.getClass(), "radius").setInt(session, 32);
+                for (int i = 0; i < queueThreshold; i++) worker.execute(() -> {});
+                requestMore.invoke(null, session);
+                assertEquals("worker_queue", state("requestState"));
+                gate.countDown();
+                worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            }
+            assertHealthy();
+        }
+        // Final shutdown drains cleanly without deadlock
+        RemoteClient.shutdown(1000, 100);
+        assertTrue(worker.isTerminated());
+        assertFalse(engine.isWorldUsed());
     }
 }

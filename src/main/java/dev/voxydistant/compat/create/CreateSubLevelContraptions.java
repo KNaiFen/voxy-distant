@@ -159,6 +159,7 @@ public final class CreateSubLevelContraptions {
                 int emission = state.getLightEmission();
                 if (emission == 0 && nbt != null && nbt.contains("Material", Tag.TAG_COMPOUND))
                     emission = NbtUtils.readBlockState(BuiltInRegistries.BLOCK.asLookup(), nbt.getCompound("Material")).getLightEmission();
+                emission = Math.max(0, Math.min(15, emission));
                 if (emission > 0) emitters.add(new SubLevelData.LightEmitter(px, py, pz, emission));
                 var update = ((ContraptionShapeAccess) part.contraption).voxyDistant$updateTags().get(pos);
                 var tag = SableVisualTags.bounded(px, py, pz, update == null || update.isEmpty() ? nbt : update, budget);

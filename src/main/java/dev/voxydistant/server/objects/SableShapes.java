@@ -282,18 +282,20 @@ public final class SableShapes {
         return future;
     }
 
-    public void delete(SubLevelData.Key key, SableStore.Generation guard, long generation) {
+    private interface StoreDelete { void run() throws IOException; }
+    private void submitDelete(SubLevelData.Key key, StoreDelete action) {
         worker.submit(() -> {
-            try { store.delete(key, guard, generation); }
+            try { action.run(); }
             catch (IOException e) { LogUtils.getLogger().warn("Could not delete Sable LOD {}", key, e); }
         });
     }
 
+    public void delete(SubLevelData.Key key, SableStore.Generation guard, long generation) {
+        submitDelete(key, () -> store.delete(key, guard, generation));
+    }
+
     public void deleteIfCurrent(SubLevelData.Key key, SableStore.Generation guard, long generation) {
-        worker.submit(() -> {
-            try { store.deleteIfCurrent(key, guard, generation); }
-            catch (IOException e) { LogUtils.getLogger().warn("Could not delete Sable LOD {}", key, e); }
-        });
+        submitDelete(key, () -> store.deleteIfCurrent(key, guard, generation));
     }
 
     public boolean stop() {

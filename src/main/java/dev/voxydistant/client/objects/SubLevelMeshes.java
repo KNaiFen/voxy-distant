@@ -47,7 +47,7 @@ import java.util.Map;
 import java.util.Set;
 
 /** Builds meshes privately in slices; captured block entities only live while a part is baking. */
-final class SubLevelMeshes implements AutoCloseable {
+final class SubLevelMeshes implements ShapeClientSupport.MeshSet {
     private static final org.slf4j.Logger LOG = LogUtils.getLogger();
     static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final int STRIDE = ObjectMesh.RICH_STRIDE, CHUNK_BYTES = 496 * 6 * STRIDE;
@@ -442,12 +442,12 @@ final class SubLevelMeshes implements AutoCloseable {
         staging.clear();
     }
 
-    List<ObjectMesh> meshes() { return meshes; }
-    int bytes() { return bytes; }
-    boolean complete() { return complete; }
+    @Override public List<ObjectMesh> meshes() { return meshes; }
+    @Override public int bytes() { return bytes; }
+    @Override public boolean complete() { return complete; }
     boolean coversStaticLayers() { return emittedStatic && !missingStatic; }
     double radius() { return Math.sqrt(radiusSquared); }
-    String failure() { return failure; }
+    @Override public String failure() { return failure; }
     static void reload() { WARNED_MODELS.clear(); WARNED_ENTITIES.clear(); FAILED_BERS.clear(); OVERSIZED_BERS.clear(); }
     private void clearCapture() {
         view = null; lighting = null; staging = null; geometry.clear(); block = null;

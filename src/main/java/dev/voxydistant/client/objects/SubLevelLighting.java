@@ -47,6 +47,7 @@ final class SubLevelLighting {
     }
 
     void seed(BlockPos pos, int emission) {
+        emission = clampLight(emission);
         if (emission <= 0 || !validY(pos.getY())) return;
         long key = pos.asLong();
         if (emission <= emissions.get(key)) return;
@@ -106,8 +107,10 @@ final class SubLevelLighting {
 
     private int opacity(BlockGetter view, BlockPos pos) {
         logicalPos.setWithOffset(origin, pos);
-        return view.getBlockState(logicalPos).getLightBlock(view, logicalPos);
+        return clampLight(view.getBlockState(logicalPos).getLightBlock(view, logicalPos));
     }
+
+    private static int clampLight(int value) { return Math.max(0, Math.min(15, value)); }
     private static boolean validY(int y) { return y >= -2048 && y <= 2047; }
 
     int emission(BlockPos pos) { return validY(pos.getY()) ? emissions.get(pos.asLong()) : 0; }
@@ -121,7 +124,7 @@ final class SubLevelLighting {
     }
 
     int sample(BlockPos pos, Direction face, int emission) {
-        int bl = emission, sl = 0;
+        int bl = clampLight(emission), sl = 0;
         if (face != null) {
             var neighbor = pos.relative(face);
             return Math.max(bl, brightness(LightLayer.BLOCK, neighbor)) | (brightness(LightLayer.SKY, neighbor) << 4);
