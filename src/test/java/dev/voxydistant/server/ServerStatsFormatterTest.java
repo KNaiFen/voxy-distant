@@ -1,5 +1,6 @@
 package dev.voxydistant.server;
 
+import dev.voxydistant.pbt.PropertyTestSupport;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
@@ -324,6 +325,27 @@ class ServerStatsFormatterTest {
         assertEquals(longError, findHoverText(comp, "java.lang.IllegalStateException: LOD inv..."));
         assertTrue(text.contains("  合批触发 满 1,000,000 · 预算 1,000,000\n           尾 1,000,000 · tick 1,000,000"));
         assertLineWidthsFitDefaultChat(text);
+    }
+
+    @Test
+    void randomizedMaintenanceProgressFormattingClampsExtremeCountersAndRates() {
+        PropertyTestSupport.forAll("ServerStatsFormatter_ProgressBoundaries", 250, 0xD295207L, (rng, ignoredTrial) -> {
+            long[] counters = {Long.MIN_VALUE, -1, 0, 1, 16, 1_000, Long.MAX_VALUE};
+            long done = counters[rng.nextInt(counters.length)], total = counters[rng.nextInt(counters.length)];
+            double[] rates = {Double.NaN, Double.NEGATIVE_INFINITY, -1, 0, 1, 1_000_000, Double.POSITIVE_INFINITY, Double.MAX_VALUE};
+            double rate = rates[rng.nextInt(rates.length)], eta = rates[rng.nextInt(rates.length)], elapsed = rates[rng.nextInt(rates.length)];
+            var task = new ServerStatsFormatter.MaintenanceSnapshot("import", "导入", true, false, true,
+                    false, true, rng.nextInt(-1, Integer.MAX_VALUE), rng.nextInt(-1, Integer.MAX_VALUE),
+                    done, done, done, done, done, done, total, done,
+                    rng.nextInt(-1, Integer.MAX_VALUE), rng.nextInt(-1, Integer.MAX_VALUE), done, total,
+                    elapsed, rate, eta, done);
+            String formatted = ServerStatsFormatter.format(baseSnapshot("随机维护", task)).getString();
+            String log = ServerStatsFormatter.formatImportProgressLog(true, done, total, 0, 0, rate, eta, elapsed, done, done, done);
+            assertFalse(formatted.contains("NaN") || formatted.contains("Infinity"), formatted);
+            assertFalse(log.contains("NaN") || log.contains("Infinity"), log);
+            assertTrue(formatted.contains("%"));
+            assertTrue(log.contains("%"));
+        });
     }
 
     private static ServerStatsFormatter.Snapshot baseSnapshot(String reason, ServerStatsFormatter.MaintenanceSnapshot maintenance) {

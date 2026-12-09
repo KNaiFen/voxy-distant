@@ -1,5 +1,6 @@
 package dev.voxydistant.client.objects;
 
+import dev.voxydistant.pbt.PropertyTestSupport;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import dev.voxydistant.client.objects.ArmorModelExtractor.Geometry;
@@ -114,6 +115,45 @@ class ArmorModelExtractorTest {
             assertEquals(1f, geometry.vertices()[i + 5]);
         }
         assertEquals((float) Math.sqrt(37) + 1.5f, geometry.radius(), 1e-6);
+    }
+
+    @Test void randomizedGeometryBoundariesNeverEmitInvalidVerticesOrNormals() {
+        PropertyTestSupport.forAll("ArmorModelExtractor_QuadBoundaryInputs", 250, 0xBA372D4L, (rng, trial) -> {
+            var out = new QuadCollector();
+            int quads = rng.nextInt(1, 20);
+            for (int q = 0; q < quads; q++) {
+                if (rng.nextInt(4) == 0) {
+                    float invalid = switch (rng.nextInt(6)) {
+                        case 0 -> Float.NaN;
+                        case 1 -> Float.POSITIVE_INFINITY;
+                        case 2 -> Float.NEGATIVE_INFINITY;
+                        case 3 -> ArmorModelExtractor.MAX_COORDINATE + 0.001f;
+                        case 4 -> -ArmorModelExtractor.MAX_COORDINATE - 0.001f;
+                        default -> rng.nextFloat(-ArmorModelExtractor.MAX_COORDINATE, ArmorModelExtractor.MAX_COORDINATE);
+                    };
+                    vertex(out, invalid, 0, 0, Float.NaN);
+                    vertex(out, 1, 0, 0, Float.NaN);
+                    vertex(out, 1, 1, 0, Float.NaN);
+                    vertex(out, 0, 1, 0, Float.NaN);
+                } else {
+                    float x = rng.nextFloat(-7.5f, 6.5f), y = rng.nextFloat(-7.5f, 6.5f), size = rng.nextFloat(.01f, 1f);
+                    quadAt(out, x, y, rng.nextFloat(-8f, 8f), size);
+                }
+            }
+            Geometry geometry = out.finish();
+            if (geometry == null) return;
+            float[] vertices = geometry.vertices();
+            assertEquals(0, vertices.length % (3 * 9));
+            assertTrue(vertices.length <= ArmorModelExtractor.MAX_TRIANGLES * 3 * 9);
+            assertTrue(Float.isFinite(geometry.radius()) && geometry.radius() <= ArmorModelExtractor.MAX_ENVELOPE);
+            for (int i = 0; i < vertices.length; i += 9) {
+                assertTrue(Float.isFinite(vertices[i]) && Math.abs(vertices[i]) <= ArmorModelExtractor.MAX_COORDINATE);
+                assertTrue(Float.isFinite(vertices[i + 1]) && Math.abs(vertices[i + 1]) <= ArmorModelExtractor.MAX_COORDINATE);
+                assertTrue(Float.isFinite(vertices[i + 2]) && Math.abs(vertices[i + 2]) <= ArmorModelExtractor.MAX_COORDINATE);
+                assertTrue(Float.isFinite(vertices[i + 6]) && Float.isFinite(vertices[i + 7]));
+                assertTrue(MeshNormals.isUsable(vertices[i + 3], vertices[i + 4], vertices[i + 5]));
+            }
+        });
     }
 
     @Test void inputBudgetAndIncompleteQuadsFailBeforeUpload() {
@@ -255,6 +295,13 @@ class ArmorModelExtractorTest {
         vertex(out, x + 1, 0, 0, Float.NaN);
         vertex(out, x + 1, 1, 0, Float.NaN);
         vertex(out, x, 1, 0, Float.NaN);
+    }
+
+    private static void quadAt(QuadCollector out, float x, float y, float z, float size) {
+        out.vertex(x, y, z, 0, 0, 0, 0, 1);
+        out.vertex(x + size, y, z, 0, 0, 0, 0, 1);
+        out.vertex(x + size, y + size, z, 0, 0, 0, 0, 1);
+        out.vertex(x, y + size, z, 0, 0, 0, 0, 1);
     }
 
     private record PartData(List<ModelPart.Cube> voxyDistant$cubes, Map<String, ModelPart> voxyDistant$children) implements ModelPartAccessor {}

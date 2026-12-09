@@ -28,9 +28,12 @@ public final class MovementPrediction {
         sample(nextWorld,x,z,paused,nextSettings,ticks+1);
     }
     private void sample(Object nextWorld,double x,double z,boolean paused,Settings nextSettings,int tick){
+        boolean finitePosition=Double.isFinite(x)&&Double.isFinite(z);
+        if(!Double.isFinite(x))x=lastX;
+        if(!Double.isFinite(z))z=lastZ;
         int cx=(int)Math.floor(x/16),cz=(int)Math.floor(z/16);
         double dx=x-lastX,dz=z-lastZ;
-        boolean reset=world!=nextWorld||paused!=wasPaused||Math.abs(dx)>512||Math.abs(dz)>512;
+        boolean reset=!finitePosition||world!=nextWorld||paused!=wasPaused||Math.abs(dx)>512||Math.abs(dz)>512;
         boolean changed=!nextSettings.equals(settings);
         if(reset||changed){java.util.Arrays.fill(history,0);slot=0;moving=0;directionX=1;directionZ=0;}
         int elapsed=tick-ticks;double perSecond=20.0/elapsed;int previousTick=ticks;
@@ -39,7 +42,8 @@ public final class MovementPrediction {
         if(!nextSettings.enabled||reset||paused){dx=0;dz=0;speed=0;}
         if(speed>0){directionX=dx*perSecond/speed;directionZ=dz*perSecond/speed;}
         moving=speed>nextSettings.start?moving+elapsed:0;
-        for(int i=0;i<Math.min(elapsed,history.length);i++)history[slot++%6]=moving>=6?Math.min(1,(speed-nextSettings.start)/(nextSettings.maximum-nextSettings.start)):0;
+        double progress=nextSettings.maximum<=nextSettings.start?1:Math.clamp((speed-nextSettings.start)/(nextSettings.maximum-nextSettings.start),0,1);
+        for(int i=0;i<Math.min(elapsed,history.length);i++)history[slot++%6]=moving>=6?progress:0;
         double amount=0;for(double value:history)amount+=value/6;
         double centerX=boundedCenter(nextSettings.enabled?x/16+dx*perSecond*nextSettings.seconds/16:cx,cx);
         double centerZ=boundedCenter(nextSettings.enabled?z/16+dz*perSecond*nextSettings.seconds/16:cz,cz);

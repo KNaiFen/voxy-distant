@@ -26,9 +26,10 @@ final class MaintenanceProgress {
     /** Advances active elapsed time (ignoring paused intervals) and updates sliding-window samples. */
     synchronized void update(long nowNanos, long done, boolean paused) {
         long clampedDone = Math.max(0L, done);
-        if (lastTickNanos != 0L && nowNanos > lastTickNanos) {
+        long elapsed = nowNanos - lastTickNanos;
+        if (elapsed > 0L) {
             if (!paused) {
-                activeNanos += nowNanos - lastTickNanos;
+                activeNanos += elapsed;
             }
         }
         lastTickNanos = nowNanos;

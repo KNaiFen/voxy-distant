@@ -42,6 +42,7 @@ public final class QuaternionPoseTimeline {
 
     public Pose sample(double displayTick) {
         if (size == 0) return null;
+        if (!Double.isFinite(displayTick)) return latest();
         Pose from = at(0);
         if (size == 1 || displayTick <= from.tick()) return from;
         Pose to = at(1);
@@ -53,8 +54,10 @@ public final class QuaternionPoseTimeline {
         double amount = Math.min(displayTick - from.tick(), interval + Math.min(2, interval)) / interval;
         double dot = (double) from.qx() * to.qx() + (double) from.qy() * to.qy()
                 + (double) from.qz() * to.qz() + (double) from.qw() * to.qw();
-        double fromNorm = inverseLength(from.qx(), from.qy(), from.qz(), from.qw());
-        double toNorm = inverseLength(to.qx(), to.qy(), to.qz(), to.qw());
+        boolean validRotation = validQuaternion(from.qx(), from.qy(), from.qz(), from.qw())
+                && validQuaternion(to.qx(), to.qy(), to.qz(), to.qw());
+        double fromNorm = validRotation ? inverseLength(from.qx(), from.qy(), from.qz(), from.qw()) : 0;
+        double toNorm = validRotation ? inverseLength(to.qx(), to.qy(), to.qz(), to.qw()) : 0;
         dot *= fromNorm * toNorm;
         double angle = Math.acos(Math.min(1.0, Math.abs(dot)));
         double left = 1 - amount, right = amount;
@@ -68,14 +71,20 @@ public final class QuaternionPoseTimeline {
         double x = left * from.qx() + right * to.qx(), y = left * from.qy() + right * to.qy();
         double z = left * from.qz() + right * to.qz(), w = left * from.qw() + right * to.qw();
         double inv = inverseLength(x, y, z, w);
+        if (!validRotation || !Double.isFinite(inv)) { x = y = z = 0; w = 1; }
+        else { x *= inv; y *= inv; z *= inv; w *= inv; }
         Pose state = amount < 1 ? from : to;
         return new Pose(state.key(), state.tick(), lerp(from.x(), to.x(), amount), lerp(from.y(), to.y(), amount),
-                lerp(from.z(), to.z(), amount), (float) (x * inv), (float) (y * inv), (float) (z * inv), (float) (w * inv),
+                lerp(from.z(), to.z(), amount), (float) x, (float) y, (float) z, (float) w,
                 lerp(from.rx(), to.rx(), amount), lerp(from.ry(), to.ry(), amount), lerp(from.rz(), to.rz(), amount),
                 state.boundingRadius(), state.shapeVersion(), state.dormant());
     }
 
     private static double distanceSquared(double x, double y, double z) { return x*x + y*y + z*z; }
     private static double inverseLength(double x, double y, double z, double w) { return 1.0 / Math.sqrt(x*x + y*y + z*z + w*w); }
+    private static boolean validQuaternion(float x, float y, float z, float w) {
+        double lengthSquared = (double) x*x + (double) y*y + (double) z*z + (double) w*w;
+        return Double.isFinite(lengthSquared) && lengthSquared > 0;
+    }
     private static double lerp(double from, double to, double amount) { return from + (to - from) * amount; }
 }

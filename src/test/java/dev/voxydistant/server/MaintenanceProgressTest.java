@@ -1,11 +1,13 @@
 package dev.voxydistant.server;
 
+import dev.voxydistant.pbt.PropertyTestSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -116,6 +118,38 @@ class MaintenanceProgressTest {
         assertEquals(19.0, tracker.etaSeconds(3000, true, false), 0.5);
     }
 
+    @Test
+    void randomizedProgressAndCircularMaintenanceInputsStayFiniteAndConsistent() {
+        PropertyTestSupport.forAll("MaintenanceSupport_And_Progress_Boundaries", 250, 0x8627D70L, (rng, trial) -> {
+            var tracker = new MaintenanceProgress(0L);
+            long[] doneValues = {0, 1, 15, 16, 1_000, Long.MAX_VALUE, Long.MIN_VALUE};
+            long done = doneValues[rng.nextInt(doneValues.length)];
+            tracker.update(1_000_000_000L, done, false);
+            tracker.update(2_000_000_000L, done, false);
+            tracker.update(3_000_000_000L, done, false);
+            assertEquals(3.0, tracker.activeSeconds(), 1e-9, "timestamp zero must still accumulate active time");
+            assertTrue(Double.isFinite(tracker.recentRate()) && tracker.recentRate() >= 0);
+            for (long total : new long[]{0, 1, 15, 16, 1_000, Long.MAX_VALUE, Long.MIN_VALUE}) {
+                double eta = tracker.etaSeconds(total, true, false);
+                assertTrue(Double.isFinite(eta) || eta == -1.0, "invalid ETA: " + eta);
+                assertTrue(eta == -1.0 || eta >= 0.0);
+            }
+
+            int radius = rng.nextInt(1, 129);
+            long expected = MaintenanceSupport.circularCoordinateCount(radius);
+            var seen = new HashSet<Long>();
+            long actual = 0;
+            for (var coordinate : MaintenanceSupport.circularCoordinates(radius)) {
+                assertTrue((long) coordinate.dx() * coordinate.dx() + (long) coordinate.dz() * coordinate.dz() <= (long) radius * radius);
+                assertTrue(seen.add(key(coordinate.dx(), coordinate.dz())));
+                actual++;
+            }
+            assertEquals(expected, actual);
+            assertEquals(new MaintenanceSupport.Region(Integer.MIN_VALUE, Integer.MAX_VALUE),
+                    MaintenanceSupport.parseRegionFileName("r.-2147483648.2147483647.mca").orElseThrow());
+        });
+    }
+
     private static void putLocation(byte[] header, int localX, int localZ, int value) {
         int off = ((localZ << 5) + localX) << 2;
         header[off] = (byte) (value >>> 24);
@@ -123,4 +157,6 @@ class MaintenanceProgressTest {
         header[off + 2] = (byte) (value >>> 8);
         header[off + 3] = (byte) value;
     }
+
+    private static long key(int x, int z) { return (x & 0xffffffffL) | ((long) z << 32); }
 }

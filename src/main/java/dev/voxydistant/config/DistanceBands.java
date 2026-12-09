@@ -27,9 +27,10 @@ public record DistanceBands(int[] radii, int[] levels) {
             // Parent of the requested level covers 2^(level+2) vanilla chunks.
             int size = 1 << (levels[i] + 2);
             int bx = x & -size, bz = z & -size;
-            long dx = Math.max(Math.max(bx - playerX, playerX - (bx + size - 1)), 0);
-            long dz = Math.max(Math.max(bz - playerZ, playerZ - (bz + size - 1)), 0);
-            if (dx * dx + dz * dz <= (long) radii[i] * radii[i]) return levels[i];
+            long dx = Math.max(Math.max((long) bx - playerX, (long) playerX - ((long) bx + size - 1)), 0);
+            long dz = Math.max(Math.max((long) bz - playerZ, (long) playerZ - ((long) bz + size - 1)), 0);
+            long radius = radii[i];
+            if (dx <= radius && dz <= radius && dx * dx + dz * dz <= radius * radius) return levels[i];
         }
         return result;
     }

@@ -1,5 +1,6 @@
 package dev.voxydistant.compat.sable;
 
+import dev.voxydistant.pbt.PropertyTestSupport;
 import net.minecraft.world.level.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -60,6 +61,22 @@ class SableBridgeTest {
         assertArrayEquals(new Object[]{"a", "b"}, (Object[]) arrayIdentity.asCollector(Object[].class, 2).invokeExact(a, b));
         assertArrayEquals(new Object[]{"a", "b", "c"}, (Object[]) arrayIdentity.asCollector(Object[].class, 3).invokeExact(a, b, c));
         assertArrayEquals(new Object[]{"a", "b", "c", "d"}, (Object[]) arrayIdentity.asCollector(Object[].class, 4).invokeExact(a, b, c, d));
+    }
+
+    @Test void randomizedFixedArityMethodHandleAdaptersPreserveEachArgument() {
+        PropertyTestSupport.forAll("SableBridge_MethodHandleFixedArityAdapters", 250, 0xB935B98L, (rng, trial) -> {
+            int count = rng.nextInt(1, 17);
+            Object[] expected = new Object[count];
+            for (int i = 0; i < count; i++) expected[i] = i % 3 == 0 ? new Object() : "trial-" + trial + "-arg-" + i;
+            var adapted = MethodHandles.identity(Object[].class).asCollector(Object[].class, count).asSpreader(Object[].class, count);
+            try {
+                Object[] actual = (Object[]) adapted.invokeExact(expected);
+                assertEquals(expected.length, actual.length);
+                for (int i = 0; i < count; i++) assertSame(expected[i], actual[i]);
+            } catch (Throwable failure) {
+                throw new AssertionError(failure);
+            }
+        });
     }
 
     @Test void nestedCallsPassTheInnerResultAsOneArgument() throws Throwable {
