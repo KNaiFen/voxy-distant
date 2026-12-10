@@ -37,6 +37,10 @@ public final class DistantConfig {
     public static final ModConfigSpec.BooleanValue TRACKS, SERVER_TRACKS, TRACK_SIMPLIFY;
     public static final ModConfigSpec.IntValue TRACK_RADIUS, TRACK_LIMIT, SERVER_TRACK_RADIUS, SERVER_TRACK_LIMIT;
     public static final ModConfigSpec.IntValue TRACK_CHUNK_LIMIT, SERVER_TRACK_CHUNK_LIMIT;
+    //? if >=1.21.1 {
+    public static final ModConfigSpec.BooleanValue VETTURA_ROADS, VETTURA_SERVER_ENABLED;
+    public static final ModConfigSpec.IntValue VETTURA_ROAD_RADIUS, VETTURA_ROAD_LIMIT, VETTURA_SERVER_RADIUS, VETTURA_SERVER_LIMIT;
+    //?}
     public static final ModConfigSpec.IntValue RECEIVE_RADIUS, DOWNLOAD_KBPS, RECEIVE_MIB, INDEX_MIB, REQUEST_WINDOW,
             REQUEST_COLUMNS_PER_TICK, REGION_QUERY_WINDOW;
     public static final ModConfigSpec.IntValue SERVER_RADIUS, PLAYER_CONCURRENCY, SERVER_QUEUE, SERVER_MEMORY,
@@ -53,6 +57,13 @@ public final class DistantConfig {
         var b = new ModConfigSpec.Builder();
         CONFIG_VERSION = b.comment(ConfigLanguage.comment("configVersion")).defineInRange("configVersion", CURRENT_CONFIG_VERSION, 0, Integer.MAX_VALUE);
         CONFIG_LANGUAGE = b.comment(ConfigLanguage.comment("configLanguage")).define("configLanguage", "auto", value -> value instanceof String text && List.of("auto", "zh_cn", "en_us").contains(text));
+        //? if >=1.21.1 {
+        b.push("vettura");
+        VETTURA_SERVER_ENABLED = b.comment("同步 Vettura 赛道远景。服务端重启后生效。").define("serverEnabled", true);
+        VETTURA_SERVER_RADIUS = b.comment("服务端赛道订阅半径（方块）。重启后生效。").defineInRange("serverRadius", 2048, 64, 8192);
+        VETTURA_SERVER_LIMIT = b.comment("每个观察者最多订阅的赛道区块数。重启后生效。").defineInRange("serverMaximumChunks", 256, 1, 512);
+        b.pop();
+        //?}
         b.push("client");
         RECEIVE = b.comment(ConfigLanguage.comment("RECEIVE")).define("receiveServerLods", true);
         RECEIVE_RADIUS = b.comment(ConfigLanguage.comment("RECEIVE_RADIUS")).defineInRange("radius", 0, 0, 2048);
@@ -75,6 +86,13 @@ public final class DistantConfig {
         TRACK_LIMIT = b.comment("最多订阅的曲轨连接数；两端只计一次。").defineInRange("maximumCurves", 256, 1, 1024);
         TRACK_CHUNK_LIMIT = b.comment("最多订阅的真实直轨区块数。").defineInRange("maximumChunks", 128, 1, 128);
         b.pop();
+        //? if >=1.21.1 {
+        b.push("vetturaRoads");
+        VETTURA_ROADS = b.comment("显示 Vettura 赛道斜坡和标线远景。").define("enabled", true);
+        VETTURA_ROAD_RADIUS = b.defineInRange("radius", 2048, 64, 8192);
+        VETTURA_ROAD_LIMIT = b.defineInRange("maximumChunks", 256, 1, 512);
+        b.pop();
+        //?}
         b.push("movementPrediction");
         MOVEMENT_PREDICTION=b.comment(ConfigLanguage.comment("MOVEMENT_PREDICTION")).define("enabled",true);
         MOVEMENT_START=b.comment(ConfigLanguage.comment("MOVEMENT_START")).defineInRange("startSpeed",2.15,.1,200);

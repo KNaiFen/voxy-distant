@@ -87,6 +87,37 @@ class ObjectSendArbiterTest {
         assertEquals(7_500_000L,spent);assertEquals(0d,arbiter.diagnostics().get("bulkHeld"));
     }
 
+    @Test void roadRotatesWithEveryBulkLaneUnderTerrainAndTimelyPressure() {
+        var arbiter = new ObjectSendArbiter();
+        var id = new UUID(7, 1);
+        var total = new ByteBudget(); var personal = new ByteBudget();
+        var share = new ByteBudget(); var timely = new ByteBudget();
+        var lanes = new ObjectSendArbiter.Lane[]{ROAD, TRACK, TRAIN, SUBLEVEL};
+        var counts = new java.util.EnumMap<ObjectSendArbiter.Lane, Integer>(ObjectSendArbiter.Lane.class);
+        long terrain = 0;
+        for (int step = 0; step < 1600; step++) {
+            long now = 1 + step * 50_000_000L;
+            total.update(now, 262144); personal.update(now, 262144); share.update(now, 65536); timely.update(now, 16000);
+            int bytes = arbiter.terrainAvailable(id, total, personal, now, 65536);
+            total.spend(bytes); personal.spend(bytes); terrain += bytes;
+            arbiter.begin(id);
+            var owner = arbiter.bulkLane(id);
+            if (owner != null && arbiter.trySend(id, owner, 65536, 262144, total, personal, share, now, 65536))
+                counts.merge(owner, 1, Integer::sum);
+            if (arbiter.trySend(id, TIMELY, 256, 262144, total, personal, timely, now, 65536))
+                counts.merge(TIMELY, 1, Integer::sum);
+            for (var lane : lanes) if (arbiter.trySend(id, lane, 65536, 262144, total, personal, share, now, 65536, lane != owner))
+                counts.merge(lane, 1, Integer::sum);
+            arbiter.end(id);
+        }
+        assertTrue(terrain > 0);
+        assertTrue(counts.getOrDefault(TIMELY, 0) > 500);
+        for (var lane : lanes) {
+            assertTrue(counts.getOrDefault(lane, 0) > 4, "no bulk progression for " + lane);
+            assertTrue(Math.abs(counts.get(lane) - counts.get(ROAD)) <= 1);
+        }
+    }
+
     @Test void controlDenialKeepsDemandAndTimelyHeadUntilNextRound() {
         var arbiter=new ObjectSendArbiter();var id=new UUID(4,1);var total=new ByteBudget();var personal=new ByteBudget();var share=new ByteBudget();
         total.update(1,125000);personal.update(1,65536);share.update(1,12500);

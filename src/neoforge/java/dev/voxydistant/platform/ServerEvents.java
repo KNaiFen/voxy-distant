@@ -4,6 +4,7 @@ import dev.voxydistant.compat.create.CreateSources;
 import dev.voxydistant.compat.sable.SableSources;
 import dev.voxydistant.server.RemoteServer;
 import dev.voxydistant.server.objects.ObjectServer;
+import dev.voxydistant.server.objects.VetturaRoadServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
@@ -18,7 +19,10 @@ import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 public final class ServerEvents {
     public static void register() {
         var bus = NeoForge.EVENT_BUS;
-        bus.addListener((ServerStartedEvent e) -> { RemoteServer.start(e.getServer()); ObjectServer.start(e.getServer()); SableSources.start(e.getServer()); });
+        bus.addListener((ServerStartedEvent e) -> {
+            RemoteServer.start(e.getServer()); ObjectServer.start(e.getServer()); SableSources.start(e.getServer());
+            VetturaRoadServer.start(e.getServer());
+        });
         bus.addListener((ServerStoppingEvent e) -> ServerShutdown.stop(e.getServer(), false));
         bus.addListener((ServerStoppedEvent e) -> ServerShutdown.stop(e.getServer(), true));
         bus.addListener((ServerTickEvent.Post e) -> {

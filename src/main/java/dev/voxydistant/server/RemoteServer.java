@@ -1,5 +1,11 @@
 package dev.voxydistant.server;
 
+//? if >=1.21.1 {
+import dev.voxydistant.objects.VetturaRoadData;
+import dev.voxydistant.objects.VetturaRoadPackets;
+import dev.voxydistant.objects.VetturaRoadBlocks;
+import dev.voxydistant.server.objects.VetturaRoadServer;
+//?}
 import dev.voxydistant.DebugLog;
 import static dev.voxydistant.DebugLog.Metric.*;
 
@@ -79,6 +85,25 @@ public final class RemoteServer {
     public record TrackRead( dev.voxydistant.objects.create.TrackData.StraightChunk chunk, boolean available) {}
     public enum TrackReadAdmission { ACCEPTED, BUSY, DEFERRED, UNAVAILABLE }
     private TrackQuery trackQuery;
+    //? if >=1.21.1 {
+    private RoadQuery roadQuery;
+    private long roadOversizeLog;
+    public record RoadRead(VetturaRoadPackets.ChunkAdded packet, boolean available, boolean hasRoad) {}
+    private static final class RoadQuery {
+        final VetturaRoadData.ChunkKey key;
+        final long version, bytes;
+        final ServerLevel level;
+        final LevelChunk live;
+        final VetturaRoadReader.Live capture;
+        final java.util.function.Consumer<RoadRead> done;
+        CompletableFuture<Optional<net.minecraft.nbt.CompoundTag>> saved;
+        boolean submitted, invalidated;
+        RoadQuery(VetturaRoadData.ChunkKey key, long version, long bytes, ServerLevel level, LevelChunk live, java.util.function.Consumer<RoadRead> done) {
+            this.key = key; this.version = version; this.bytes = bytes; this.level = level; this.live = live; this.done = done;
+            this.capture = live == null ? null : new VetturaRoadReader.Live();
+        }
+    }
+    //?}
     private long trackReadBytes, trackReads, trackStale;
     private long trackMemoryDeferrals, trackLastDeferredBytes;
     private static final class TrackQuery {
@@ -533,6 +558,9 @@ public final class RemoteServer {
             if(SableBridge.isPlotChunk(l,c.getPos().x,c.getPos().z))return;
             instance.missingChecks.add(new Key(l.dimension(),c.getPos().x,c.getPos().z));
             dev.voxydistant.server.objects.StraightTrackSources.invalidate(new dev.voxydistant.objects.create.TrackData.ChunkKey(l.dimension().location(), c.getPos().x, c.getPos().z));
+            //? if >=1.21.1 {
+            VetturaRoadServer.chunkLoaded(l, c);
+            //?}
         }
     }
     private void addPlayer(ServerPlayer p) {
@@ -600,6 +628,11 @@ public final class RemoteServer {
     public static boolean tryTrackSend(ServerPlayer player, int bytes, int bandwidthKiB, boolean permitted) {
         return tryObjectSend(player,bytes,bandwidthKiB,ObjectSendArbiter.Lane.TRACK,permitted);
     }
+    //? if >=1.21.1 {
+    public static boolean tryRoadSend(ServerPlayer player, int bytes, int bandwidthKiB) {
+        return tryObjectSend(player, bytes, bandwidthKiB, ObjectSendArbiter.Lane.ROAD, true);
+    }
+    //?}
     public static void beginObjectSend(ServerPlayer player) {
         var self = instance; if (self == null) return;
         self.objectSendPeers.put(player.getUUID(), player); self.objectSends.begin(player.getUUID());
@@ -859,12 +892,22 @@ public final class RemoteServer {
             query.invalidated=true;
             if(query.savedRead!=null)query.savedRead.cancel(false);
         }
+        //? if >=1.21.1 {
+        var road = roadQuery;
+        if (road != null && road.live == null && road.key.x() == key.x && road.key.z() == key.z && road.key.dimension().equals(key.dimension.location())) {
+            road.invalidated = true;
+            if (road.saved != null) road.saved.cancel(false);
+        }
+        //?}
     }
     public static void chunkSaved(ServerLevel level,int x,int z){
         var s=instance;if(s==null||s.stopping)return;
         if(SableBridge.isPlotChunk(level,x,z))return;
         s.invalidateSavedRead(new Key(level.dimension(),x,z));
         dev.voxydistant.server.objects.StraightTrackSources.saved(new dev.voxydistant.objects.create.TrackData.ChunkKey(level.dimension().location(), x, z));
+        //? if >=1.21.1 {
+        VetturaRoadServer.saved(level, x, z);
+        //?}
     }
     private void pruneSavedUnloads(){
         for(int n=Math.min(128,savedUnloads.size());n>0;n--){
@@ -881,6 +924,9 @@ public final class RemoteServer {
         drainCompletions(Integer.MAX_VALUE);
         ticks++;
         processTrackQuery();
+        //? if >=1.21.1 {
+        processRoadQuery();
+        //?}
         pruneSavedUnloads();
         lastChangeTick.clear();
         // Light-engine storage removal also emits updates after a chunk has unloaded.
@@ -1298,6 +1344,98 @@ public final class RemoteServer {
     private static boolean ownsChunk(ServerLevel level,long pos){
         return ((ChunkSaveAccess)level.getChunkSource().chunkMap).distant$ownsChunk(pos);
     }
+    //? if >=1.21.1 {
+    public static TrackReadAdmission readRoadChunk(VetturaRoadData.ChunkKey key, long version, java.util.function.Consumer<RoadRead> done) {
+        var self = instance;
+        if (self == null || self.roadQuery != null || self.roadPaused()
+                || self.workers.getQueue().size() >= DistantConfig.SERVER_QUEUE.get())
+            return TrackReadAdmission.BUSY;
+        if (!VetturaRoadServer.current(key, version)) return TrackReadAdmission.DEFERRED;
+        var level = self.server.getLevel(ResourceKey.create(Registries.DIMENSION, key.dimension()));
+        if (level == null || SableBridge.isPlotChunk(level, key.x(), key.z())) return TrackReadAdmission.UNAVAILABLE;
+        var live = level.getChunkSource().getChunkNow(key.x(), key.z());
+        if (live == null && (self.governor.state() == LoadGovernor.State.PAUSED || ownsChunk(level, key.pos()))) return TrackReadAdmission.DEFERRED;
+        long bytes = 2L * VetturaRoadData.MAX_RAW_BYTES + (live == null ? 32L << 20 : 0);
+        if (self.memory + self.cacheReadMemory + bytes > DistantConfig.SERVER_MEMORY.get() * 1048576L) return TrackReadAdmission.DEFERRED;
+        self.roadQuery = new RoadQuery(key, version, bytes, level, live, done);
+        self.memory += bytes;
+        return TrackReadAdmission.ACCEPTED;
+    }
+    private boolean roadPaused() { return stopping || reopening || configChange != null || exclusiveImport() || importStorageFailed; }
+    private boolean roadStale(RoadQuery q) {
+        return q.invalidated || roadPaused() || SableBridge.isPlotChunk(q.level, q.key.x(), q.key.z())
+                || !VetturaRoadServer.current(q.key, q.version)
+                || q.level.getChunkSource().getChunkNow(q.key.x(), q.key.z()) != q.live
+                || q.live == null && ownsChunk(q.level, q.key.pos());
+    }
+    private void processRoadQuery() {
+        var q = roadQuery;
+        if (q == null || q.submitted) return;
+        if (roadStale(q)) { finishRoadQuery(q, null); return; }
+        VetturaRoadReader.Sample live = null;
+        net.minecraft.nbt.CompoundTag saved = null;
+        if (q.live != null) {
+            try {
+                if (!q.capture.step(q.level, q.live)) return;
+                live = q.capture.result();
+            } catch (RuntimeException | LinkageError e) {
+                LOG.warn("Could not capture live Vettura roads in {}", q.key, e);
+                finishRoadQuery(q, new RoadRead(null, false, false)); return;
+            }
+        } else {
+            try {
+                if (q.saved == null) {
+                    if (governor.state() == LoadGovernor.State.PAUSED) { finishRoadQuery(q, null); return; }
+                    q.saved = q.level.getChunkSource().chunkMap.read(new ChunkPos(q.key.x(), q.key.z()));
+                }
+                if (!q.saved.isDone()) return;
+                saved = q.saved.join().orElse(null);
+            } catch (RuntimeException e) {
+                LOG.warn("Could not read saved Vettura roads in {}", q.key, e);
+                finishRoadQuery(q, new RoadRead(null, false, false)); return;
+            }
+        }
+        var liveSample = live;
+        var savedTag = saved;
+        boolean hasSky = q.level.dimensionType().hasSkyLight();
+        int minSection = q.level.getMinSection(), sectionCount = q.level.getSectionsCount();
+        q.submitted = true;
+        submit(() -> {
+            try {
+                var sample = savedTag == null ? liveSample : VetturaRoadReader.saved(q.key, savedTag, minSection, sectionCount, hasSky);
+                if (sample == null || !sample.hasRoad()) {
+                    complete(() -> finishRoadQuery(q, new RoadRead(null, sample != null, false)));
+                    return;
+                }
+                var chunk = sample.chunk();
+                var encoded = VetturaRoadData.compress(chunk);
+                boolean oversized = encoded == null || !VetturaRoadPackets.fits(q.key, encoded.rawLength(), encoded.bytes().length);
+                if (oversized) encoded = VetturaRoadData.compress(new VetturaRoadData.Chunk(
+                        Math.max(1, Math.min(65536, chunk.skipped() + chunk.entries().size())), List.of()));
+                var packet = new VetturaRoadPackets.ChunkAdded(1, q.key, q.version, encoded.compressed(), encoded.rawLength(), encoded.bytes());
+                VetturaRoadPackets.bytes(packet);
+                complete(() -> {
+                    if (oversized && ticks >= roadOversizeLog) {
+                        roadOversizeLog = ticks + 1200;
+                        LOG.warn("Vettura road chunk {} exceeds one packet; skipped its {} appearances", q.key, chunk.entries().size());
+                    }
+                    finishRoadQuery(q, new RoadRead(packet, true, true));
+                });
+            } catch (RuntimeException | LinkageError e) {
+                complete(() -> {
+                    LOG.warn("Could not encode Vettura roads in {}", q.key, e);
+                    finishRoadQuery(q, new RoadRead(null, false, false));
+                });
+            }
+        }, () -> finishRoadQuery(q, null));
+    }
+    private void finishRoadQuery(RoadQuery q, RoadRead result) {
+        if (roadQuery != q) return;
+        roadQuery = null; memory -= q.bytes;
+        if (q.saved != null) q.saved.cancel(false);
+        q.done.accept(roadStale(q) ? null : result);
+    }
+    //?}
     public static Map<String, Object> trackDiagnostics() {
         var self = instance;
         return self == null ? Map.of() : Map.of("readBytes", self.trackReadBytes, "reading", self.trackQuery != null, "reads", self.trackReads, "stale", self.trackStale,
@@ -1330,11 +1468,17 @@ public final class RemoteServer {
             try{
                 var result=saved.isEmpty()?List.<ChunkSnapshot>of():RegionNbtImporter.read(level.registryAccess(),
                         level.getMinSection(),level.getSectionsCount(),w.key.x,w.key.z,saved.get()).orElse(List.of());
+                //? if >=1.21.1 {
+                boolean road = VetturaRoadServer.active() && result.stream().anyMatch(section -> section.blocks().maybeHas(VetturaRoadBlocks::isRoadBlock));
+                //?}
                 complete(()->{
                     if(work.get(w.key)!=w)return;
                     if(SableBridge.isPlotChunk(level,w.key.x,w.key.z)){finishPlotWork(w);return;}
                     memory-=w.savedReadBytes;w.savedReadBytes=0;
                     if(configChange!=null||exclusiveImport()||savedReadStale(w)){finish(w,1);return;}
+                    //? if >=1.21.1 {
+                    if (road) VetturaRoadServer.imported(level, w.key.x, w.key.z);
+                    //?}
                     w.backgroundReading=false;
                     if(!w.demands.isEmpty() && w.waitingForeground){
                         w.waitingForeground=false;w.stage=1;w.snapshots.clear();return;
@@ -2325,6 +2469,9 @@ public final class RemoteServer {
     }
     private void advanceConfigChange() {
         if(exclusiveImport() && (maintenance.scannerReadingDb || maintenance.importWorkers!=null && !maintenance.importWorkers.isTerminated()))return;
+        //? if >=1.21.1 {
+        if (roadQuery != null) return;
+        //?}
         if(trackQuery!=null||!work.isEmpty()||dirtyWrites.get()!=0||workers.getActiveCount()!=0||!workers.getQueue().isEmpty()||batchMemory!=0||!completions.isEmpty())return;
         var change=configChange;
         if(!change.allowed.getAsBoolean()){finishConfigChange("权限已撤销或连接已断开");return;}
@@ -2424,6 +2571,9 @@ public final class RemoteServer {
         if(task.cancelled&&task.phase.equals("准备")){completeMaintenance(task);return;}
         if(task.phase.equals("准备")){
             if(!canAssignVersion())return;
+            //? if >=1.21.1 {
+            if (roadQuery != null) return;
+            //?}
             if(trackQuery!=null||!work.isEmpty()||workers.getActiveCount()!=0||!workers.getQueue().isEmpty()||batchMemory!=0||!completions.isEmpty()||dirtyInFlight!=null)return;
             refreshPending.clear();missingPending.clear();refreshCursor=null;missingCursor=null;
             for(Session s:players.values()){
@@ -2552,6 +2702,12 @@ public final class RemoteServer {
                     }catch(IOException|RuntimeException ex){task.unreadable(entry,ex);continue;}
                     finally{task.readNanos.add(System.nanoTime()-start);}
                     if(snapshots.isEmpty()){task.skippedCandidate();continue;}
+                    //? if >=1.21.1 {
+                    if (VetturaRoadServer.active() && snapshots.stream().anyMatch(section -> section.blocks().maybeHas(VetturaRoadBlocks::isRoadBlock))) {
+                        var key = entry.key;
+                        complete(() -> VetturaRoadServer.imported(server.getLevel(key.dimension), key.x, key.z));
+                    }
+                    //?}
                     start=System.nanoTime();
                     var column=ColumnConverter.convert(entry.key.x,entry.key.z,task.version,snapshots);
                     task.convertNanos.add(System.nanoTime()-start);start=System.nanoTime();
@@ -2752,6 +2908,9 @@ public final class RemoteServer {
         var importer=task==null?null:task.importWorkers;
         for(Work w:s.work.values())if(w.savedRead!=null)w.savedRead.cancel(false);
         if(s.trackQuery!=null&&s.trackQuery.savedRead!=null)s.trackQuery.savedRead.cancel(false);
+        //? if >=1.21.1 {
+        if (s.roadQuery != null && s.roadQuery.saved != null) s.roadQuery.saved.cancel(false);
+        //?}
         s.workers.shutdown();
         boolean interrupted=false;
         try {

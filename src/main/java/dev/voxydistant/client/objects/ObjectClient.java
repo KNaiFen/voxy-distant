@@ -425,7 +425,12 @@ public final class ObjectClient {
             SubLevelClient.tick(enabled);
             TrackClient.tick(rendering);
             if (!enabled) {
-                clearDraws();
+                //? if >=1.21.1 {
+                if (VetturaRoadClient.active(mc)) SubLevelClient.clearDraws();
+                else clearDraws();
+                //?} else {
+                /*clearDraws();
+                *///?}
                 if (meshes != null) { meshes.close(); meshes = null; }
                 if (armorMeshes != null) { armorMeshes.close(); armorMeshes = null; }
                 armorModels.close();
@@ -527,37 +532,56 @@ public final class ObjectClient {
     /** Called at Noxy's current-frame viewport entry, before objects and vanilla entities draw. */
     public static void render(AbstractRenderPipeline current, Viewport<?> view) {
         var mc = Minecraft.getInstance();
-        if (epoch == 0 && !submitted) return;
+        boolean roads = false;
+        int lanes = 3;
+        //? if >=1.21.1 {
+        roads = VetturaRoadClient.active(mc);
+        if (roads) lanes = 4;
+        //?}
+        if (epoch == 0 && !roads && !submitted) return;
         if (current != pipeline) {
             clearDraws(); pipeline = current; SubLevelClient.reload();
+            //? if >=1.21.1 {
+            VetturaRoadClient.reload();
+            //?}
             if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
         }
         instances.clear(); freeRetiredShapeMeshes(); visible = 0; vanilla = 0;
         visibleVehicles = vanillaVehicles = 0;
         textureUploads = 0;
-        if (view == null || mc.level == null || mc.player == null || epoch != wireEpoch || subscription == null || wireDesynced
-                || !dev.voxydistant.compat.VoxyBridge.enabled() || !current.supportsObjects()
-                || !mc.level.dimension().location().toString().equals(dimension)) { clearDraws(); return; }
-        boolean dynamic = subscription.enabled() && localTick - lastArrival <= 100;
-        double displayTick = Math.min(newestServerTick + 2, localTick + (mc.isPaused() ? 0 : mc.getTimer().getGameTimeDeltaPartialTick(false)) + clockOffset - 4);
-        if (mc.isPaused() && Double.isFinite(lastDisplayTick)) displayTick = lastDisplayTick;
-        lastDisplayTick = displayTick;
-        retireObjects(displayTick);
-        SubLevelClient.beginFrame();
+        if (view == null || mc.level == null || mc.player == null || !dev.voxydistant.compat.VoxyBridge.enabled()
+                || !current.supportsObjects()) { clearDraws(); return; }
+        boolean objects = epoch == wireEpoch && subscription != null && !wireDesynced
+                && mc.level.dimension().location().toString().equals(dimension);
+        if (!objects && !roads) { clearDraws(); return; }
+        boolean dynamic = objects && subscription.enabled() && localTick - lastArrival <= 100;
+        double displayTick = 0;
+        if (objects) {
+            displayTick = Math.min(newestServerTick + 2, localTick + (mc.isPaused() ? 0 : mc.getTimer().getGameTimeDeltaPartialTick(false)) + clockOffset - 4);
+            if (mc.isPaused() && Double.isFinite(lastDisplayTick)) displayTick = lastDisplayTick;
+            lastDisplayTick = displayTick;
+            retireObjects(displayTick);
+            SubLevelClient.beginFrame();
+        }
         var frustum = new ObjectFrustum(view.frustum, current.worldCurvature());
         boolean captured = false;
-        for (int n = 0; n < 3; n++) {
-            switch ((captureLane + n) % 3) {
-                case 0 -> captured |= TrackClient.render(view, frustum, instances, !captured);
+        for (int n = 0; n < lanes; n++) {
+            switch ((captureLane + n) % lanes) {
+                case 0 -> captured |= objects && TrackClient.render(view, frustum, instances, !captured);
                 case 1 -> captured |= dynamic && renderObjects(view, frustum, displayTick, !captured);
-                case 2 -> captured |= subscription.enabled() && SubLevelClient.render(current, view, displayTick, localTick, instances, !captured);
+                case 2 -> captured |= objects && subscription.enabled() && SubLevelClient.render(current, view, displayTick, localTick, instances, !captured);
+                //? if >=1.21.1 {
+                case 3 -> captured |= VetturaRoadClient.render(current, view, frustum, instances, !captured);
+                //?}
             }
         }
-        captureLane = (captureLane + 1) % 3;
+        captureLane = (captureLane + 1) % lanes;
         if (!instances.isEmpty() || submitted) current.getObjectRenderer().setInstances(instances);
         submitted = !instances.isEmpty();
-        armorModels.submitted();
-        SubLevelClient.submitted(localTick);
+        if (objects) {
+            armorModels.submitted();
+            SubLevelClient.submitted(localTick);
+        }
     }
 
     /** Clears pending Sable vanilla suppression when a deferred Noxy frame is abandoned before drawing. */
@@ -823,6 +847,9 @@ public final class ObjectClient {
         TrainClient.reload();
         SubLevelClient.reload();
         TrackClient.reload();
+        //? if >=1.21.1 {
+        VetturaRoadClient.reload();
+        //?}
         armorModels.close();
         if (vehicleMeshes != null) { vehicleMeshes.close(); vehicleMeshes = null; }
         for (var player : players.values()) player.historyBase = reserveHistory();
@@ -872,6 +899,9 @@ public final class ObjectClient {
         result.putAll(TrainClient.diagnostics(localTick));
         result.putAll(SubLevelClient.diagnostics(localTick));
         result.putAll(TrackClient.diagnostics());
+        //? if >=1.21.1 {
+        result.putAll(VetturaRoadClient.diagnostics());
+        //?}
         result.put("players", players.size()); result.put("visiblePlayers", visible);
         result.put("vehicles", vehicles.size()); result.put("visibleVehicles", visibleVehicles); result.put("vanillaVehicles", vanillaVehicles);
         return result;

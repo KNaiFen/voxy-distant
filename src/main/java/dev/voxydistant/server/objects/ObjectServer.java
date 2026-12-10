@@ -141,11 +141,20 @@ public final class ObjectServer {
         final Map<SubLevelData.Key, SubLevelKnown> subLevels = new LinkedHashMap<>();
         final Map<SableShapes.Key, ShapeSend> subLevelShapes = new LinkedHashMap<>();
         final TrackServer.View tracks = new TrackServer.View();
+        //? if >=1.21.1 {
+        final VetturaRoadServer.View roads = new VetturaRoadServer.View();
+        final int roadEpoch;
+        //?}
         boolean reset = true, enabled;
         int radius, capacity = 1, bandwidth, nextHandle, controls, shapeCursor, subLevelShapeCursor;
         int poseLane, playerPoseCursor, trainPoseCursor, subLevelPoseCursor;
         boolean addFirst;
-        Observer(ServerPlayer player, int epoch) { this.player = player; this.epoch = epoch; }
+        Observer(ServerPlayer player, int epoch) {
+            this.player = player; this.epoch = epoch;
+            //? if >=1.21.1 {
+            this.roadEpoch = epoch;
+            //?}
+        }
         int size() { return known.size() + trains.size() + subLevels.size(); }
     }
 
@@ -170,7 +179,11 @@ public final class ObjectServer {
     public static void serverTick() { if(instance!=null)instance.tick(); }
 
     private void add(ServerPlayer player) {
-        if (ObjectProtocol.hasClientChannel(player)) {
+        boolean objects = ObjectProtocol.hasClientChannel(player);
+        //? if >=1.21.1 {
+        objects |= VetturaRoadServer.hasChannel(player);
+        //?}
+        if (objects) {
             this.nextEpoch = Math.incrementExact(this.nextEpoch);
             this.observers.put(player.getUUID(), new Observer(player, this.nextEpoch));
         }
@@ -226,6 +239,13 @@ public final class ObjectServer {
         return observer != null && observer.player == player && !observer.reset && observer.epoch == epoch ? observer : null;
     }
 
+    //? if >=1.21.1 {
+    static Observer roadObserver(ServerPlayer player, int epoch) {
+        var observer = instance == null ? null : instance.observers.get(player.getUUID());
+        return observer != null && observer.player == player && observer.roadEpoch == epoch ? observer : null;
+    }
+    //?}
+
     private void tick() {
         this.tick=this.server.getTickCount();
         if(this.create){
@@ -248,7 +268,16 @@ public final class ObjectServer {
             } finally { subLevelDemands.clear(); }
         }
         StraightTrackSources.begin();
-        if (this.observers.isEmpty()) { StraightTrackSources.tick(); return; }
+        //? if >=1.21.1 {
+        VetturaRoadServer.begin();
+        //?}
+        if (this.observers.isEmpty()) {
+            StraightTrackSources.tick();
+            //? if >=1.21.1 {
+            VetturaRoadServer.tick();
+            //?}
+            return;
+        }
         boolean sampling = DistantConfig.SERVER_OBJECTS.get() && this.observers.values().stream().anyMatch(observer -> observer.enabled);
         boolean samplePose = (this.tick & 3) == 0;
         if (sampling) {
@@ -331,6 +360,9 @@ public final class ObjectServer {
             this.playersByLevel.values().forEach(List::clear);
         }
         StraightTrackSources.tick();
+        //? if >=1.21.1 {
+        VetturaRoadServer.tick();
+        //?}
         if (dev.voxydistant.DebugLog.enabled()) {
             long now = System.nanoTime();
             if (now - this.diagnosticAt >= java.util.concurrent.TimeUnit.SECONDS.toNanos(DistantConfig.DEBUG_INTERVAL.get())) {
@@ -358,16 +390,26 @@ public final class ObjectServer {
         try {
             // An admitted bulk lane must remain reachable even when dynamic control/poses wait.
             var first = RemoteServer.objectBulkLane(observer.player);
-            if (observer.reset) first = null;
-            if (first == ObjectSendArbiter.Lane.TRACK) this.sendTracks(observer);
-            else if (first == ObjectSendArbiter.Lane.TRAIN) this.sendTrainShapes(observer);
-            else if (first == ObjectSendArbiter.Lane.SUBLEVEL) this.sendSubLevelShapes(observer);
-            this.sendDynamic(observer);
-            if (!observer.reset) {
-                if (first != ObjectSendArbiter.Lane.TRACK) this.sendTracks(observer);
-                if (first != ObjectSendArbiter.Lane.TRAIN) this.sendTrainShapes(observer);
-                if (first != ObjectSendArbiter.Lane.SUBLEVEL) this.sendSubLevelShapes(observer);
+            //? if >=1.21.1 {
+            if (first == ObjectSendArbiter.Lane.ROAD)
+                VetturaRoadServer.send(observer.roads, observer.player, observer.roadEpoch, observer.bandwidth);
+            if (ObjectProtocol.hasClientChannel(observer.player)) {
+            //?}
+                var objectFirst = observer.reset ? null : first;
+                if (objectFirst == ObjectSendArbiter.Lane.TRACK) this.sendTracks(observer);
+                else if (objectFirst == ObjectSendArbiter.Lane.TRAIN) this.sendTrainShapes(observer);
+                else if (objectFirst == ObjectSendArbiter.Lane.SUBLEVEL) this.sendSubLevelShapes(observer);
+                this.sendDynamic(observer);
+                if (!observer.reset) {
+                    if (objectFirst != ObjectSendArbiter.Lane.TRACK) this.sendTracks(observer);
+                    if (objectFirst != ObjectSendArbiter.Lane.TRAIN) this.sendTrainShapes(observer);
+                    if (objectFirst != ObjectSendArbiter.Lane.SUBLEVEL) this.sendSubLevelShapes(observer);
+                }
+            //? if >=1.21.1 {
             }
+            if (first != ObjectSendArbiter.Lane.ROAD)
+                VetturaRoadServer.send(observer.roads, observer.player, observer.roadEpoch, observer.bandwidth);
+            //?}
         } finally {
             this.desiredPlayers.clear(); this.desiredParents.clear(); this.relationSnapshot.clear();
             RemoteServer.endObjectSend(observer.player);

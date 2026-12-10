@@ -9,7 +9,7 @@ import java.util.UUID;
 
 /** Server-owner metadata only. Callers select current packets and commit them only after admission. */
 public final class ObjectSendArbiter {
-    public enum Lane { TIMELY, TRACK, TRAIN, SUBLEVEL }
+    public enum Lane { TIMELY, TRACK, TRAIN, SUBLEVEL, ROAD }
     private static final int QUANTUM = 32768;
     private static final class Peer {
         final UUID id;

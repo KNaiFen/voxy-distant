@@ -10,6 +10,9 @@ final class ServerShutdown {
     static void stop(MinecraftServer server, boolean worldsClosed) {
         stop("Sable LOD", () -> SableSources.stop(server, worldsClosed));
         stop("remote terrain", () -> RemoteServer.stop(server, worldsClosed));
+        //? if >=1.21.1 {
+        stop("Vettura roads", () -> dev.voxydistant.server.objects.VetturaRoadServer.stop(server));
+        //?}
         stop("distant objects", () -> ObjectServer.stop(server));
     }
 

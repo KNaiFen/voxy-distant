@@ -19,6 +19,9 @@ public abstract class ServerBlockMixin {
             int x = pos.getX() >> 4, z = pos.getZ() >> 4;
             RemoteServer.markDirty(server, x, z);
             dev.voxydistant.compat.sable.SableSources.blockChanged(server, x, z);
+            //? if >=1.21.1 {
+            dev.voxydistant.server.objects.VetturaRoadServer.blockChanged(server, (LevelChunk)(Object)this, pos, ci.getReturnValue(), state);
+            //?}
         }
     }
 }

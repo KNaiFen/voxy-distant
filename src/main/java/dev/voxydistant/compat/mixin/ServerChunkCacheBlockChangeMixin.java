@@ -22,5 +22,8 @@ public abstract class ServerChunkCacheBlockChangeMixin {
     *///?}
     private void voxyDistant$checkVisualTag(BlockPos pos, CallbackInfo ci) {
         SableSources.blockEntityChanged(level, pos);
+        //? if >=1.21.1 {
+        dev.voxydistant.server.objects.VetturaRoadServer.entityChanged(level, pos);
+        //?}
     }
 }

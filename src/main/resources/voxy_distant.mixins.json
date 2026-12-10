@@ -10,6 +10,8 @@
     "ChunkPriorityMixin",
     "SorterAccessor",
     "ServerChunkMapMixin",
+    //? if >=1.21.1
+    "RoadChunkMapAccessor",
     "RegionStorageMixin",
     "ServerBlockMixin",
     "ServerChunkCacheBlockChangeMixin",

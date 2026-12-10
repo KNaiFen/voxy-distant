@@ -5,6 +5,7 @@ import dev.voxydistant.config.ConfigLanguage;
 import dev.voxydistant.config.DistantConfig;
 import dev.voxydistant.network.Protocol;
 import dev.voxydistant.objects.ObjectProtocol;
+import dev.voxydistant.objects.VetturaRoadProtocol;
 import dev.voxydistant.platform.Platform;
 import dev.voxydistant.platform.ServerEvents;
 import java.util.TreeMap;
@@ -37,6 +38,7 @@ public final class VoxyDistant {
         bus.addListener((RegisterPayloadHandlersEvent e) -> {
             Protocol.TRANSPORT.register(e, Protocol::register);
             ObjectProtocol.TRANSPORT.register(e, ObjectProtocol::register);
+            if (Platform.isLoaded("vettura")) VetturaRoadProtocol.TRANSPORT.register(e, VetturaRoadProtocol::register);
         });
         ServerEvents.register();
         if (Platform.isClient()) ClientEvents.register(bus, container);
