@@ -117,7 +117,7 @@ if (railways) {
 } else {
     val voxyJar = providers.gradleProperty("voxyJar").map(rootProject::file)
         .orElse(rootProject.file("../noxy/versions/${project.name}/build/" + if (loader == "forge")
-            "devlibs/noxy-0.1.39+1.20.1-legacyforge-windows.jar" else "libs/noxy-0.1.39+1.21.1-neoforge-windows.jar"))
+            "devlibs/noxy-0.1.41+1.20.1-legacyforge-windows.jar" else "libs/noxy-0.1.41+1.21.1-neoforge-windows.jar"))
     extra["voxyJar"] = voxyJar
     dependencies {
         add("compileOnly", files(voxyJar))

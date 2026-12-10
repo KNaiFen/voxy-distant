@@ -32,7 +32,7 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 | S&R 转向架远景（客户端可选） | 独立 [Noxy Railways Compat](railways-compat/README.md)，配合已有 Create 和 Steam 'n' Rails |
 | 专用服务器 | Voxy Distant；无需安装 Noxy 或客户端渲染 Mod |
 
-把对应平台的安装版 JAR 放入游戏或服务器的 `mods/`：文件名以 `-windows.jar`、`-linux.jar` 或 `-macos-arm64.jar` 结尾。Windows 客户端配套 Noxy 推荐使用 `noxy-0.1.39+1.20.1-legacyforge-windows.jar` 或 `noxy-0.1.39+1.21.1-neoforge-windows.jar`，其他平台选择同名平台后缀；替换旧 Voxy/Noxy JAR，并移除已迁入本体的独立 Voxy SR/Shadows；开发包仅用于编译。服务器安装 Voxy Distant 不会强制客户端安装；未安装的客户端可正常进服，仅不接收服务端远景。多人远景传输需要两端安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
+把对应平台的安装版 JAR 放入游戏或服务器的 `mods/`：文件名以 `-windows.jar`、`-linux.jar` 或 `-macos-arm64.jar` 结尾。Windows 客户端配套 Noxy 推荐使用 `noxy-0.1.41+1.20.1-legacyforge-windows.jar` 或 `noxy-0.1.41+1.21.1-neoforge-windows.jar`，其他平台选择同名平台后缀；替换旧 Voxy/Noxy JAR，并移除已迁入本体的独立 Voxy SR/Shadows；开发包仅用于编译。服务器安装 Voxy Distant 不会强制客户端安装；未安装的客户端可正常进服，仅不接收服务端远景。多人远景传输需要两端安装兼容的 Voxy Distant；客户端仍可连接没有 Voxy Distant 的服务器，但不能从中下载服务端远景。
 
 当前源码已将 Voxy 内部的接收、网格、节点与保存修改迁入配套 Noxy，使用客户端 VD 时必须使用上述 Noxy 版本。公开发行的旧包仍按对应发行说明安装；本次迁移尚未发布。
 
@@ -53,7 +53,11 @@ LOD 从首片传输到末片约 **62.34 秒**，平均载荷吞吐 **15.13 Mbps*
 - 单人世界在玩家周围生成远景，复用已经保存的完整 LOD。
 - 多人服务端缓存 L0～L4，按距离选择精度并合批压缩；移动、转向和靠近时继续补齐。
 - 支持已有世界导入、预生成、带宽与内存预算、服务端负载节流，以及客户端手动重建覆盖索引。
-- 当前版本 **0.2.75**（支持 Forge 1.20.1 与 NeoForge 1.21.1），地形协议 **20**，独立对象频道 **8**。配套 Noxy（Forge 1.20.1 与 NeoForge 1.21.1 最低依赖 `0.1.39+`）仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+- 当前版本 **0.2.76**（支持 Forge 1.20.1 与 NeoForge 1.21.1），地形协议 **20**，独立对象频道 **8**（NeoForge 1.21.1 安装 Vettura 时额外启用可选赛道频道 `voxy_distant:vettura` v1）。配套 Noxy（Forge 1.20.1 与 NeoForge 1.21.1 最低依赖 `0.1.39+`，推荐 `0.1.41`）仅保留 RocksDB 数据库，原生依赖按平台分包；已包含原生 SR 深度、可选客户端握手、后台接收、接收节流修复，以及结构化诊断、高速移动恢复、节点与缓存版本一致性、死亡重生、维护后原地恢复、单人缓存识别修复。源码状态与公开发行包应分别核对，下载版本以发行页为准。
+
+`0.2.76` 新增 NeoForge 1.21.1 的 **Vettura 赛道斜坡与标线远景** 支持并按新开发标准完成安全与一致性加固，地形协议（`20`）、对象频道（`8`）、配置版本（`7`）与既有 RocksDB / `.voxy` 缓存格式均零破坏（`displayTest="IGNORE_ALL_VERSION"`，与 `0.2.71`～`0.2.75` 服务端/客户端及未装 Vettura 的环境**完全双向兼容**，老缓存无需清理）：
+- **Vettura 赛道斜坡与标线远景（仅 NeoForge 1.21.1 且检测到 `vettura` 时启用）**：新增独立可选网络频道 `voxy_distant:vettura`（`1`）与独立磁盘索引 `data/voxy-distant-vettura/road-index.bin`（与地形 RocksDB 隔离，支持异步读取 `vettura_road_pieces.dat` 种子），客户端在独立虚拟世界与 Noxy `GlStateGuard` 渲染隔离框架内分帧烘焙斜坡与标线远景网格，并随原版区块加载/编译状态自动近远交接、随资源包与光影热切换重建；未装 Vettura 时零依赖、零注册、零开销，Forge 1.20.1 变体完全裁除。
+- **审查加固与一致性修复**：修复 `ObjectServer.resetObserver()` 误清仲裁器整个玩家节点导致同 tick 紧接发送赛道包抛 `NullPointerException` 的回归；对齐 `VetturaRoadData` 编解码 `NbtAccounter(1 MiB)` 预算并将单列解码异常隔离在单列上，防止坏列拉崩整维赛道订阅；活区块与保存/导入路径改为精确核查 `BlockEntity` 消除 `GlobalPalette.maybeHas()` 误把复杂 Mod 区块塞进赛道索引的问题；放置/修改道路块立即登记索引防 10 tick 内卸载/停服丢段；服务端高载 `PAUSED` 态同步暂停活体赛道采集；新增同维度 >32 区块长距 TP 复用现有 `Reset` 即时清场重订与客户端超距即时裁除。双版本全量离线单测通过（Forge 1.20.1 **374/374** + Smoke 编译通过，NeoForge 1.21.1 **391/391**）。
 
 `0.2.75` 聚焦实机 JFR 热点降 GC/去卡顿、区域发现与队列算法提速、深水区稳定性不变量修复及大范围代码去重，协议、配置版本与 RocksDB 存储格式均零改动（`displayTest="IGNORE_ALL_VERSION"`，与 `0.2.71`～`0.2.74` 服务端/客户端**双向兼容**，老缓存无需清理；客户端需与 **`Noxy 0.1.39`** 同步升级）：
 - **实机 JFR 热点减配与接收/渲染减负**：`ColumnCodec` 新增可复用线程局部 `Scratch` 与 `decodeRawInto` 复用解码缓冲（消除绝大部分解码临时数组），`CoarseLodReceiver.applyPrepared` 增加同段行程缓存；`RetryQueue` 切至 fastutil `Long2ObjectOpenHashMap` 并跳过未变化重试项，彻底消除 `HashMap$TreeNode` 退化与反射开销；`RemoteClient` 将状态表迁至原始集合并限制追赶期单 tick 原生快照采集上限，`ChunkSnapshot.captureForClient` 复用共享空段/满天光数组并对全空气段返回 `biomes = null`（配合 `Noxy 0.1.39` 快路径）；`SubLevelLighting` / `SubLevelMeshes` / `SubLevelClient` 消除每帧光照集合分配并池化临时构建缓冲。
