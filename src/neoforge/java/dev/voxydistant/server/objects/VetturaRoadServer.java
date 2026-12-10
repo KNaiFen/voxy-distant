@@ -160,27 +160,39 @@ public final class VetturaRoadServer {
         var pos = chunk.getPos();
         if (SableBridge.isPlotChunk(level, pos.x, pos.z)) return;
         var dimension = level.dimension().location();
-        boolean present = false;
-        for (var section : chunk.getSections()) if (section.getStates().maybeHas(VetturaRoadBlocks::isRoadBlock)) { present = true; break; }
+        boolean present = hasRoadBlock(chunk);
         boolean changed = index.observe(dimension, pos.toLong(), present);
         if (present || changed) sources.invalidate(new ChunkKey(dimension, pos.x, pos.z));
+    }
+    private static boolean hasRoadBlock(LevelChunk chunk) {
+        for (var pos : chunk.getBlockEntitiesPos()) {
+            if (VetturaRoadBlocks.isRoadBlock(chunk.getBlockState(pos))) return true;
+        }
+        return false;
     }
     public static void blockChanged(ServerLevel level, LevelChunk chunk, BlockPos pos, BlockState old, BlockState state) {
         var self = instance;
         if (self == null) return;
         var cp = chunk.getPos();
         var dimension = level.dimension().location();
-        if ((VetturaRoadBlocks.isRoadBlock(old) || VetturaRoadBlocks.isRoadBlock(state)
+        boolean placed = VetturaRoadBlocks.isRoadBlock(state);
+        if ((placed || VetturaRoadBlocks.isRoadBlock(old)
                 || self.index.positions(dimension).contains(cp.toLong()) && VetturaRoadBlocks.isMarking(chunk.getBlockState(pos.above())))
-                && !SableBridge.isPlotChunk(level, cp.x, cp.z)) self.dirty.add(new ChunkKey(dimension, cp.x, cp.z));
+                && !SableBridge.isPlotChunk(level, cp.x, cp.z)) {
+            if (placed) self.index.observe(dimension, cp.toLong(), true);
+            self.dirty.add(new ChunkKey(dimension, cp.x, cp.z));
+        }
     }
     public static void entityChanged(ServerLevel level, BlockPos pos) {
         var self = instance;
         if (self == null) return;
         int x = pos.getX() >> 4, z = pos.getZ() >> 4;
         var chunk = level.getChunkSource().getChunkNow(x, z);
-        if (chunk != null && VetturaRoadBlocks.isRoadBlock(chunk.getBlockState(pos)) && !SableBridge.isPlotChunk(level, x, z))
-            self.dirty.add(new ChunkKey(level.dimension().location(), x, z));
+        if (chunk != null && VetturaRoadBlocks.isRoadBlock(chunk.getBlockState(pos)) && !SableBridge.isPlotChunk(level, x, z)) {
+            var dimension = level.dimension().location();
+            self.index.observe(dimension, ChunkPos.asLong(x, z), true);
+            self.dirty.add(new ChunkKey(dimension, x, z));
+        }
     }
     public static void imported(ServerLevel level, int x, int z) {
         var self = instance;
@@ -196,6 +208,27 @@ public final class VetturaRoadServer {
         return self != null && !self.dirty.contains(key) && self.sources.current(key, version);
     }
     void absent(ChunkKey key) { index.observe(key.dimension(), key.pos(), false); }
+
+    static boolean needsTeleportReset(View view, ServerPlayer player) {
+        if (view.reset || view.known.isEmpty() || view.dimension == null) return false;
+        var dimension = player.level().dimension().location();
+        return isTeleportJump(view.dimension, view.x, view.z, dimension, player.chunkPosition().x, player.chunkPosition().z);
+    }
+    static boolean isTeleportJump(ResourceLocation previousDimension, int previousX, int previousZ,
+                                  ResourceLocation currentDimension, int currentX, int currentZ) {
+        return previousDimension != null && previousDimension.equals(currentDimension)
+                && (Math.abs((long)currentX - previousX) > 32 || Math.abs((long)currentZ - previousZ) > 32);
+    }
+    static void resetView(View view) {
+        view.known.clear();
+        view.desired = List.of();
+        view.selected = Set.of();
+        view.subscription = null;
+        view.dimension = null;
+        view.generation = -1;
+        view.refresh = false;
+        view.reset = true;
+    }
 
     public static void subscribe(ServerPlayer player, VetturaRoadPackets.Subscription message) {
         if (!hasChannel(player)) return;

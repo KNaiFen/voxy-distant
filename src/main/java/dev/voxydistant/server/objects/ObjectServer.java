@@ -143,7 +143,7 @@ public final class ObjectServer {
         final TrackServer.View tracks = new TrackServer.View();
         //? if >=1.21.1 {
         final VetturaRoadServer.View roads = new VetturaRoadServer.View();
-        final int roadEpoch;
+        int roadEpoch;
         //?}
         boolean reset = true, enabled;
         int radius, capacity = 1, bandwidth, nextHandle, controls, shapeCursor, subLevelShapeCursor;
@@ -388,6 +388,9 @@ public final class ObjectServer {
         observer.controls = 0;
         RemoteServer.beginObjectSend(observer.player);
         try {
+            //? if >=1.21.1 {
+            if (VetturaRoadServer.needsTeleportReset(observer.roads, observer.player)) this.resetRoads(observer);
+            //?}
             // An admitted bulk lane must remain reachable even when dynamic control/poses wait.
             var first = RemoteServer.objectBulkLane(observer.player);
             //? if >=1.21.1 {
@@ -930,13 +933,23 @@ public final class ObjectServer {
         return true;
     }
     private void resetObserver(Observer observer) {
-        RemoteServer.clearObjectSends(observer.player.getUUID());
+        RemoteServer.clearObjectSends(observer.player, ObjectSendArbiter.Lane.TIMELY);
+        RemoteServer.clearObjectSends(observer.player, ObjectSendArbiter.Lane.TRACK);
+        RemoteServer.clearObjectSends(observer.player, ObjectSendArbiter.Lane.TRAIN);
+        RemoteServer.clearObjectSends(observer.player, ObjectSendArbiter.Lane.SUBLEVEL);
         observer.epoch = this.nextEpoch = Math.incrementExact(this.nextEpoch);
         observer.known.clear();observer.trains.clear();observer.shapes.clear(); observer.subLevels.clear(); observer.subLevelShapes.clear();
         observer.tracks.reset(); observer.nextHandle = 0; observer.reset = true;
         observer.poseLane = observer.playerPoseCursor = observer.trainPoseCursor = observer.subLevelPoseCursor = 0;
         observer.addFirst = false;
     }
+    //? if >=1.21.1 {
+    private void resetRoads(Observer observer) {
+        RemoteServer.clearObjectSends(observer.player, ObjectSendArbiter.Lane.ROAD);
+        observer.roadEpoch = this.nextEpoch = Math.incrementExact(this.nextEpoch);
+        VetturaRoadServer.resetView(observer.roads);
+    }
+    //?}
     private boolean usableVehicle(UUID uuid) {
         VehicleSource source = this.vehicles.get(uuid);
         return source != null && !source.entity.isRemoved();

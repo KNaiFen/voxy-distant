@@ -18,6 +18,8 @@ import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 
 public final class VetturaRoadData {
     public static final int MAX_ENTRIES = 4096, MAX_RAW_BYTES = 524288;
+    public static final long MAX_DECODE_NBT_BYTES = 2L * MAX_RAW_BYTES;
+    private static final int NBT_CHECK_THRESHOLD = 2048;
     private static final int MAX_LOCAL = (1 << 20) - 1;
     private static final Set<String> SHAPE_KEYS = Set.of("Shape", "Material", "Ground", "More", "Details", "Copies", "Marks");
     private static final Set<String> MARKING_KEYS = Set.of("Marks");
@@ -59,6 +61,7 @@ public final class VetturaRoadData {
             b.writeVarInt(ColumnCodec.bounded(chunk.skipped(), 0, 65536));
             ObjectWireCodec.writeBlockPalette(b, palette.keySet());
             b.writeVarInt(ColumnCodec.bounded(chunk.entries().size(), 0, MAX_ENTRIES));
+            int entriesStart = b.writerIndex(), nbtBytes = 0;
             var positions = new IntOpenHashSet();
             for (var entry : chunk.entries()) {
                 int pos = ColumnCodec.bounded(entry.packedLocal(), 0, MAX_LOCAL);
@@ -69,12 +72,33 @@ public final class VetturaRoadData {
                 b.writeVarInt(palette.get(entry.state()));
                 b.writeByte(ColumnCodec.bounded(entry.light(), 0, 255));
                 if (entry.below() != null) b.writeVarInt(palette.get(entry.below()));
+                int nbtStart = b.writerIndex();
                 b.writeNbt(entry.tag());
+                nbtBytes += b.writerIndex() - nbtStart;
                 if (b.readableBytes() > MAX_RAW_BYTES) return null;
             }
             if (b.readableBytes() > MAX_RAW_BYTES) return null;
+            if (nbtBytes > NBT_CHECK_THRESHOLD && !fitsDecodeNbtBudget(b, entriesStart, chunk.entries().size())) return null;
             return ObjectWireCodec.compressBuffer(b, 0, null);
         } finally { b.release(); }
+    }
+
+    private static boolean fitsDecodeNbtBudget(FriendlyByteBuf encoded, int entriesStart, int count) {
+        var check = new FriendlyByteBuf(encoded.slice(entriesStart, encoded.writerIndex() - entriesStart));
+        var nbt = NbtAccounter.create(MAX_DECODE_NBT_BYTES);
+        try {
+            for (int i = 0; i < count; i++) {
+                check.readVarInt();
+                int flags = check.readUnsignedByte();
+                check.readVarInt();
+                check.readUnsignedByte();
+                if ((flags & 2) != 0) check.readVarInt();
+                if (!(check.readNbt(nbt) instanceof CompoundTag)) return false;
+            }
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     public static Chunk decode(VetturaRoadPackets.ChunkAdded packet) {
@@ -87,7 +111,7 @@ public final class VetturaRoadData {
             int count = ColumnCodec.bounded(b.readVarInt(), 0, MAX_ENTRIES);
             var entries = new ArrayList<Entry>(count);
             var positions = new IntOpenHashSet(count);
-            var nbt = NbtAccounter.create(2L * MAX_RAW_BYTES);
+            var nbt = NbtAccounter.create(MAX_DECODE_NBT_BYTES);
             for (int i = 0; i < count; i++) {
                 int pos = ColumnCodec.bounded(b.readVarInt(), 0, MAX_LOCAL);
                 if (!positions.add(pos)) throw new IllegalArgumentException("Duplicate Vettura road position");

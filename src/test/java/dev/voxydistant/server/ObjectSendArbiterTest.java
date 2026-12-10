@@ -160,4 +160,26 @@ class ObjectSendArbiterTest {
         }
         assertTrue(trains>1);assertTrue(Math.abs(trackBytes-trainBytes)<=131072,"late arrival byte fairness tracks="+tracks+" trains="+trains);
     }
+
+    @Test void clearingObjectLanesMidTickPreservesPeerAndRoadLane() {
+        var arbiter = new ObjectSendArbiter();
+        var id = new UUID(8, 1);
+        var total = new ByteBudget(); var personal = new ByteBudget();
+        var share = new ByteBudget(); var timely = new ByteBudget();
+        for (var bucket : new ByteBudget[]{total, personal, share, timely}) {
+            bucket.update(1, 262144);
+            bucket.update(1_000_000_001L, 262144);
+        }
+        arbiter.begin(id);
+        assertFalse(arbiter.trySend(id, TRACK, 65536, 262144, total, personal, share, 1_000_000_001L, 65536, false));
+        assertFalse(arbiter.trySend(id, TIMELY, 256, 262144, total, personal, timely, 1_000_000_001L, 65536, false));
+        // ObjectServer.resetObserver clears only object lanes; peer and ROAD lane must survive in the same send().
+        arbiter.clear(id, TIMELY);
+        arbiter.clear(id, TRACK);
+        arbiter.clear(id, TRAIN);
+        arbiter.clear(id, SUBLEVEL);
+        assertTrue(arbiter.trySend(id, ROAD, 1024, 262144, total, personal, share, 1_000_000_001L, 65536));
+        arbiter.end(id);
+        assertEquals(0, arbiter.diagnostics().get("timelyWaiting"));
+    }
 }

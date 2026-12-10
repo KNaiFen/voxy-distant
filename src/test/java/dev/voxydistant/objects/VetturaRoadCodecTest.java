@@ -104,6 +104,25 @@ class VetturaRoadCodecTest {
         assertEquals(Set.of("Marks"), VetturaRoadData.appearance(tag, true).getAllKeys());
     }
 
+    @Test void compressRejectsChunkExceedingDecodeNbtAccounterBudget() {
+        // Dense nested empty compounds serialize compactly (< MAX_RAW_BYTES) but expand past the 1 MiB NbtAccounter limit.
+        var list = new java.util.ArrayList<Entry>();
+        var heavyList = new net.minecraft.nbt.ListTag();
+        for (int j = 0; j < 250; j++) heavyList.add(new CompoundTag());
+        for (int i = 0; i < 100; i++) {
+            var tag = new CompoundTag();
+            tag.put("Details", heavyList.copy());
+            list.add(new Entry(i, false, Blocks.STONE.defaultBlockState(), 0xF0, null, tag));
+        }
+        assertNull(VetturaRoadData.compress(new Chunk(0, List.copyOf(list))));
+        // A smaller slice under the same budget still compresses and round-trips through decode().
+        var small = new Chunk(0, List.copyOf(list.subList(0, 40)));
+        var encoded = VetturaRoadData.compress(small);
+        assertNotNull(encoded);
+        var packet = new ChunkAdded(1, KEY, 9, encoded.compressed(), encoded.rawLength(), encoded.bytes());
+        assertEquals(small, VetturaRoadData.decode(packet));
+    }
+
     @Test void existingChannelsAndSettingsKeepTheirVersions() throws Exception {
         var version = PacketTransport.class.getDeclaredField("version");
         version.setAccessible(true);

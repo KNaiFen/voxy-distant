@@ -1353,8 +1353,9 @@ public final class RemoteServer {
         if (!VetturaRoadServer.current(key, version)) return TrackReadAdmission.DEFERRED;
         var level = self.server.getLevel(ResourceKey.create(Registries.DIMENSION, key.dimension()));
         if (level == null || SableBridge.isPlotChunk(level, key.x(), key.z())) return TrackReadAdmission.UNAVAILABLE;
+        if (self.governor.state() == LoadGovernor.State.PAUSED) return TrackReadAdmission.DEFERRED;
         var live = level.getChunkSource().getChunkNow(key.x(), key.z());
-        if (live == null && (self.governor.state() == LoadGovernor.State.PAUSED || ownsChunk(level, key.pos()))) return TrackReadAdmission.DEFERRED;
+        if (live == null && ownsChunk(level, key.pos())) return TrackReadAdmission.DEFERRED;
         long bytes = 2L * VetturaRoadData.MAX_RAW_BYTES + (live == null ? 32L << 20 : 0);
         if (self.memory + self.cacheReadMemory + bytes > DistantConfig.SERVER_MEMORY.get() * 1048576L) return TrackReadAdmission.DEFERRED;
         self.roadQuery = new RoadQuery(key, version, bytes, level, live, done);
@@ -1375,6 +1376,7 @@ public final class RemoteServer {
         VetturaRoadReader.Sample live = null;
         net.minecraft.nbt.CompoundTag saved = null;
         if (q.live != null) {
+            if (governor.state() == LoadGovernor.State.PAUSED) { finishRoadQuery(q, null); return; }
             try {
                 if (!q.capture.step(q.level, q.live)) return;
                 live = q.capture.result();
@@ -1469,7 +1471,7 @@ public final class RemoteServer {
                 var result=saved.isEmpty()?List.<ChunkSnapshot>of():RegionNbtImporter.read(level.registryAccess(),
                         level.getMinSection(),level.getSectionsCount(),w.key.x,w.key.z,saved.get()).orElse(List.of());
                 //? if >=1.21.1 {
-                boolean road = VetturaRoadServer.active() && result.stream().anyMatch(section -> section.blocks().maybeHas(VetturaRoadBlocks::isRoadBlock));
+                boolean road = VetturaRoadServer.active() && saved.isPresent() && VetturaRoadBlocks.hasSavedRoad(saved.get());
                 //?}
                 complete(()->{
                     if(work.get(w.key)!=w)return;
@@ -2694,16 +2696,17 @@ public final class RemoteServer {
                 }
                 try{
                     List<ChunkSnapshot> snapshots;
+                    net.minecraft.nbt.CompoundTag tag;
                     long start=System.nanoTime();
                     try{
-                        var tag=scanChunk(task,dimension,entry.position,bytes/2).result();
+                        tag=scanChunk(task,dimension,entry.position,bytes/2).result();
                         snapshots=tag==null?List.of():dimension.parser.read(dimension.minSection,dimension.sections,entry.key.x,entry.key.z,tag).orElse(List.of());
                     }catch(CancellationException ex){if(task.cancelled||stopping)return;task.unreadable(entry,ex);continue;
                     }catch(IOException|RuntimeException ex){task.unreadable(entry,ex);continue;}
                     finally{task.readNanos.add(System.nanoTime()-start);}
                     if(snapshots.isEmpty()){task.skippedCandidate();continue;}
                     //? if >=1.21.1 {
-                    if (VetturaRoadServer.active() && snapshots.stream().anyMatch(section -> section.blocks().maybeHas(VetturaRoadBlocks::isRoadBlock))) {
+                    if (VetturaRoadServer.active() && VetturaRoadBlocks.hasSavedRoad(tag)) {
                         var key = entry.key;
                         complete(() -> VetturaRoadServer.imported(server.getLevel(key.dimension), key.x, key.z));
                     }

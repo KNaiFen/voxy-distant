@@ -43,7 +43,6 @@ public final class VetturaRoadClient {
     private static Reset reset;
     private static int wireEpoch, queuedBytes, epoch, retainedBytes, gpuBytes;
     private static boolean desynced;
-    private static int failedDecodeEpoch;
     private static ClientLevel level;
     private static LocalPlayer player;
     private static String dimension;
@@ -118,11 +117,6 @@ public final class VetturaRoadClient {
             }
         }
         if (connection == null || level == null || player == null || !VetturaRoadProtocol.isRemotePresent(connection)) return;
-        if (failedDecodeEpoch != 0) {
-            int failed = failedDecodeEpoch;
-            failedDecodeEpoch = 0;
-            if (epoch == failed) { fail(failed); return; }
-        }
         var currentDimension = level.dimension().location().toString();
         Reset accepted = null;
         var messages = new ArrayList<Object>();
@@ -191,11 +185,10 @@ public final class VetturaRoadClient {
     private static void stop(boolean currentConnection) {
         if (currentConnection && connection != null && connection.isConnected() && subscription != null && subscription.enabled())
             VetturaRoadProtocol.subscribe(connection, new Subscription(epoch, false, 64, 1));
-        clearColumns(); epoch = 0; failedDecodeEpoch = 0; dimension = null; subscription = null;
+        clearColumns(); epoch = 0; dimension = null; subscription = null;
     }
     static boolean active(Minecraft mc) {
         if (!loaded || subscription == null || !subscription.enabled() || level != mc.level || player != mc.player) return false;
-        if (failedDecodeEpoch != 0) return false;
         synchronized (LOCK) { return wire == connection && epoch == wireEpoch && !desynced; }
     }
     private static void remove(ChunkKey key) {
@@ -236,12 +229,19 @@ public final class VetturaRoadClient {
         var transform = new CameraTransform(camera.x, camera.y, camera.z);
         float nearDistance = TrackClient.nearDistance(mc);
         int atlas = mc.getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
+        double maxDistance = subscription == null ? Double.POSITIVE_INFINITY : subscription.radius() + 32.0;
+        double maxDistanceSq = maxDistance * maxDistance;
         Column candidate = null;
         double nearest = Double.POSITIVE_INFINITY;
         for (var column : columns.values()) {
             if (column.empty) continue;
             var key = column.packet.key();
             double x = (key.x() * 16.0 + 8) - view.cameraX, z = (key.z() * 16.0 + 8) - view.cameraZ;
+            double distance = x*x + z*z;
+            if (distance > maxDistanceSq) {
+                for (var s : column.sections.values()) s.wanted = false;
+                continue;
+            }
             boolean needs = column.sections.isEmpty();
             for (var s : column.sections.values()) {
                 var origin = s.origin;
@@ -258,7 +258,6 @@ public final class VetturaRoadClient {
                     output.add(new DistantObjectRenderer.Instance(s.meshes.get(i), origin.getX() + 8, origin.getY() + 8, origin.getZ() + 8,
                             IDENTITY, WHITE, atlas, 0, 1, 10000, s.history + i));
             }
-            double distance = x*x + z*z;
             if (needs && !column.failed && frame >= column.retryAfter && distance < nearest) { nearest = distance; candidate = column; }
         }
         return allowCapture && work(pipeline, candidate);
@@ -316,8 +315,8 @@ public final class VetturaRoadClient {
         } catch (RuntimeException | LinkageError e) {
             if (e instanceof CompletionException) {
                 LOG.warn("Could not decode Vettura roads in {}", target.packet.key(), e.getCause());
-                failedDecodeEpoch = epoch;
-                cancelCapture();
+                target.failed = true;
+                cancelCapture(); failed++;
             } else {
                 LOG.warn("Could not bake Vettura roads in {}", target.packet.key(), e);
                 target.failed = true;

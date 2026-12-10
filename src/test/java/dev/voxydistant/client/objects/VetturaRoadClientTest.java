@@ -43,5 +43,45 @@ class VetturaRoadClientTest {
             assertTrue(columns.containsKey(key));
         } finally { VetturaRoadClient.clearColumns(); }
     }
+
+    @Test void singleColumnDecodeFailureStaysIsolatedToThatColumn() throws Exception {
+        var badKey = new ChunkKey(ResourceLocation.parse("test:road"), 1, 0);
+        var goodKey = new ChunkKey(ResourceLocation.parse("test:road"), 2, 0);
+        var bad = new ChunkAdded(1, badKey, 5, false, 3, new byte[]{127, 127, 127});
+        var good = new ChunkAdded(1, goodKey, 5, false, 3, new byte[3]);
+        var columnsField = VetturaRoadClient.class.getDeclaredField("columns");
+        columnsField.setAccessible(true);
+        var columns = (java.util.Map<?, ?>)columnsField.get(null);
+        var desyncedField = VetturaRoadClient.class.getDeclaredField("desynced");
+        desyncedField.setAccessible(true);
+        var decodingField = VetturaRoadClient.class.getDeclaredField("decoding");
+        decodingField.setAccessible(true);
+        var columnClass = Class.forName(VetturaRoadClient.class.getName() + "$Column");
+        var failedFlag = columnClass.getDeclaredField("failed");
+        failedFlag.setAccessible(true);
+        var work = VetturaRoadClient.class.getDeclaredMethod("work", me.cortex.voxy.client.core.AbstractRenderPipeline.class, columnClass);
+        work.setAccessible(true);
+        try {
+            assertTrue(VetturaRoadClient.apply(bad));
+            assertTrue(VetturaRoadClient.apply(good));
+            var badColumn = columns.get(badKey);
+            assertTrue((boolean)work.invoke(null, null, badColumn));
+            var future = (java.util.concurrent.CompletableFuture<?>)decodingField.get(null);
+            assertNotNull(future);
+            future.handle((ok, err) -> null).join();
+            assertTrue((boolean)work.invoke(null, null, badColumn));
+            assertTrue(failedFlag.getBoolean(badColumn));
+            assertFalse(desyncedField.getBoolean(null));
+            assertTrue(columns.containsKey(goodKey));
+            assertFalse(failedFlag.getBoolean(columns.get(goodKey)));
+            // A newer version of the failed column replaces it and clears the failure flag.
+            assertTrue(VetturaRoadClient.apply(new ChunkAdded(1, badKey, 6, false, 3, new byte[3])));
+            assertFalse(failedFlag.getBoolean(columns.get(badKey)));
+        } finally {
+            decodingField.set(null, null);
+            desyncedField.setBoolean(null, false);
+            VetturaRoadClient.clearColumns();
+        }
+    }
 }
 //?}

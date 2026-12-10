@@ -89,6 +89,48 @@ class VetturaRoadServerTest {
         assertEquals(List.of(new ChunkKey(NETHER, 0, 0)), VetturaRoadServer.ranked(index, NETHER, origin, 64, 512));
     }
 
+    @Test void savedRoadDetectionUsesBlockEntitiesWithoutFalsePositives() {
+        assertFalse(dev.voxydistant.objects.VetturaRoadBlocks.hasSavedRoad(null));
+        var empty = new CompoundTag();
+        assertFalse(dev.voxydistant.objects.VetturaRoadBlocks.hasSavedRoad(empty));
+        var entities = new ListTag();
+        var chest = new CompoundTag(); chest.putString("id", "minecraft:chest"); entities.add(chest);
+        empty.put("block_entities", entities);
+        assertFalse(dev.voxydistant.objects.VetturaRoadBlocks.hasSavedRoad(empty));
+        var road = new CompoundTag(); road.putString("id", dev.voxydistant.objects.VetturaRoadBlocks.SHAPE_ID); entities.add(road);
+        assertTrue(dev.voxydistant.objects.VetturaRoadBlocks.hasSavedRoad(empty));
+        var markingOnly = new CompoundTag();
+        var markList = new ListTag();
+        var mark = new CompoundTag(); mark.putString("id", dev.voxydistant.objects.VetturaRoadBlocks.MARKING_ID); markList.add(mark);
+        markingOnly.put("block_entities", markList);
+        assertTrue(dev.voxydistant.objects.VetturaRoadBlocks.hasSavedRoad(markingOnly));
+    }
+
+    @Test void teleportJumpTriggersOnlyForSameDimensionLongJumpAndResetViewClearsState() {
+        assertFalse(VetturaRoadServer.isTeleportJump(null, 0, 0, OVERWORLD, 100, 0));
+        assertFalse(VetturaRoadServer.isTeleportJump(OVERWORLD, 0, 0, NETHER, 100, 0));
+        assertFalse(VetturaRoadServer.isTeleportJump(OVERWORLD, 0, 0, OVERWORLD, 32, -32));
+        assertTrue(VetturaRoadServer.isTeleportJump(OVERWORLD, 0, 0, OVERWORLD, 33, 0));
+        assertTrue(VetturaRoadServer.isTeleportJump(OVERWORLD, 0, 0, OVERWORLD, 0, -33));
+        var view = new VetturaRoadServer.View();
+        view.reset = false;
+        view.refresh = true;
+        view.dimension = OVERWORLD;
+        view.generation = 42;
+        view.known.put(key(0), 7L);
+        view.desired = List.of(key(0));
+        view.selected = Set.of(key(0));
+        VetturaRoadServer.resetView(view);
+        assertTrue(view.reset);
+        assertFalse(view.refresh);
+        assertNull(view.dimension);
+        assertNull(view.subscription);
+        assertEquals(-1, view.generation);
+        assertTrue(view.known.isEmpty());
+        assertTrue(view.desired.isEmpty());
+        assertTrue(view.selected.isEmpty());
+    }
+
     private static ChunkKey key(int x) { return new ChunkKey(OVERWORLD, x, 0); }
 }
 //?}
